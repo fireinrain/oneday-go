@@ -1,4 +1,4 @@
-.PHONY: run build test race vet fmt tidy clean
+.PHONY: run build web test race vet fmt tidy clean
 
 BIN := bin/server
 
@@ -7,6 +7,12 @@ run:
 
 build:
 	go build -o $(BIN) ./cmd/server
+
+# 构建前端并嵌入二进制（需要 node/npm）。
+web:
+	cd ../web && npm run build
+	rm -rf internal/webdist/dist
+	cp -R ../web/dist internal/webdist/dist
 
 test:
 	go test ./...

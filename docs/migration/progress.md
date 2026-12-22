@@ -1,5 +1,30 @@
 # 迁移进度
 
+## 2026-12-21（第一百零三轮：CI/CD、前端内嵌、容器镜像）
+
+### 已完成
+
+- **前端内嵌进二进制**：`internal/webdist` 用 `go:embed` 嵌入 `dist`，
+  路由用 `RouteNotFound("/*")` 托管 SPA（非 API 路径回退 index.html）；
+  仓库只提交占位 `index.html`。
+- **全站鉴权与静态资源**：全局登录中间件只约束 `/api/*`，静态前端公开。
+- **Docker 镜像**（根 `Dockerfile`）：Node 构建前端 → Go 编译（内嵌）→
+  **Alpine 运行，内置 Redis**（entrypoint 启动 127.0.0.1:6379，128MB，LRU，不持久化），
+  非 root 用户、健康检查。
+- **GitHub Actions**：
+  - `ci.yml`：后端 vet/test + 前端构建；
+  - `release.yml`：前端产物 → 5 个平台二进制 → GitHub Release（tag 触发）；
+  - `docker.yml`：构建并推送 `ghcr.io/fireinrain/onedaygo`。
+- **文档**：`docs/architecture/deployment.md`、`backend/README.md`。
+
+### 验证
+
+- 本地嵌入构建后访问 `http://localhost:8000/`：游客被引导到 `/login?redirect=/review`，
+  静态资源（11 个 `/assets/*`）全部由二进制返回 200。
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 全部通过（39 个测试包，
+  含新增 SPA 回退测试）。
+
+
 ## 2026-12-21（第一百零二轮：全站强制登录 + 现代化登录首页）
 
 ### 已完成

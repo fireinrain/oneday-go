@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -53,6 +54,7 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 	"github.com/fireinrain/fight-for-stock/backend/internal/transport/http/handler"
 	appmw "github.com/fireinrain/fight-for-stock/backend/internal/transport/http/middleware"
+	"github.com/fireinrain/fight-for-stock/backend/internal/webdist"
 )
 
 // RouterDeps 是路由层需要的依赖。模块通过构造函数注入，避免全局状态。
@@ -485,11 +487,17 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 	sentFetcher := sentiment.NewHTTPFetcher(time.Duration(deps.Config.Network.FetchTimeout) * time.Second)
 	sentiment.Register(api, sentiment.NewHandler(sentiment.NewService(sentFetcher.Fetch, deps.Cache)))
 
+	// 前端由二进制内嵌托管；未匹配的非 API 路径回退 index.html。
+	e.RouteNotFound("/*", serveSPA(webdist.FS()))
+
 	return e
 }
 
 // isPublicAPIPath 返回无需登录的路径（登录流程与运维探活）。
 func isPublicAPIPath(path string) bool {
+	if !strings.HasPrefix(path, "/api/") {
+		return true // 静态前端本身公开，由前端路由引导到登录页
+	}
 	switch path {
 	case "/api/health", "/api/ready", "/api/auth/login", "/api/auth/logout", "/api/auth/me":
 		return true

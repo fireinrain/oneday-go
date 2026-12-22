@@ -231,3 +231,29 @@ func TestGlobalAuthRequired(t *testing.T) {
 		t.Fatalf("review dates with token = %d", rec.Code)
 	}
 }
+
+func TestSPAFallback(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	e := NewRouter(RouterDeps{Config: configPtr(), Log: discardLogger(), DB: db})
+
+	// 根路径与未知前端路由都返回内嵌前端（仓库内为占位页）。
+	for _, p := range []string{"/", "/review", "/some/deep/route"} {
+		rec := doJSON(t, e, http.MethodGet, p, "", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d", p, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("%s content-type = %s", p, ct)
+		}
+		if !strings.Contains(rec.Body.String(), "前端尚未构建") {
+			t.Fatalf("%s body = %s", p, rec.Body.String()[:60])
+		}
+	}
+
+	// /api 下的未知路径仍是 JSON 404，不会被 SPA 吞掉。
+	rec := doJSON(t, e, http.MethodGet, "/api/nope", "", "")
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":404`) {
+		t.Fatalf("api 404 = %d %s", rec.Code, rec.Body.String())
+	}
+}

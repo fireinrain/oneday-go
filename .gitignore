@@ -13,3 +13,7 @@ web/dist/
 # 环境与临时文件
 .env
 .DS_Store
+
+# 内嵌前端：只保留占位 index.html，构建产物不入库
+backend/internal/webdist/dist/*
+!backend/internal/webdist/dist/index.html

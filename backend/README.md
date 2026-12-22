@@ -11,6 +11,19 @@
 - 配置：TOML + 环境变量覆盖
 - 日志：`log/slog` 结构化日志
 
+## 单二进制（前端内嵌）
+
+前端构建产物通过 `//go:embed` 打进二进制（`internal/webdist`）：
+
+```bash
+make web     # 构建 web/ 并复制到 internal/webdist/dist
+make build   # 产出 bin/server
+./bin/server # 访问 http://127.0.0.1:8080
+```
+
+仓库里的 `internal/webdist/dist/index.html` 只是占位页，保证未构建前端时也能编译。
+全栈容器镜像（内置 Redis）见根目录 `Dockerfile` 与 `docs/architecture/deployment.md`。
+
 ## 快速开始
 
 ```bash
