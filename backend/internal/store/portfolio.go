@@ -1,0 +1,257 @@
+package store
+
+import (
+	"context"
+	"strings"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+)
+
+// CreatePortfolio 新建组合，cash 初始等于 capital。
+func (s *Store) CreatePortfolio(ctx context.Context, name string, capital float64) (int64, error) {
+	now := s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO portfolio(name, capital, cash, realized, status, created_at, updated_at)
+		 VALUES(?, ?, ?, 0, 'active', ?, ?)`, name, capital, capital, now, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// GetPortfolio 返回组合；不存在返回 nil。
+func (s *Store) GetPortfolio(ctx context.Context, id int64) (map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT * FROM portfolio WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list, err := scanRows(rows)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return list[0], nil
+}
+
+// ListPortfolios 按 id 倒序返回组合。
+func (s *Store) ListPortfolios(ctx context.Context, limit, offset int) ([]map[string]any, error) {
+	query := `SELECT * FROM portfolio ORDER BY id DESC`
+	args := []any{}
+	if limit > 0 {
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}
+
+// CountPortfolios 返回组合总数。
+func (s *Store) CountPortfolios(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM portfolio`).Scan(&n)
+	return n, err
+}
+
+// UpdatePortfolio 更新白名单字段（name/cash/realized/status）并刷新 updated_at。
+func (s *Store) UpdatePortfolio(ctx context.Context, id int64, fields map[string]any) error {
+	allowed := map[string]bool{"name": true, "cash": true, "realized": true, "status": true}
+	sets := make([]string, 0, len(fields)+1)
+	args := make([]any, 0, len(fields)+2)
+	for k, v := range fields {
+		if allowed[k] {
+			sets = append(sets, k+" = ?")
+			args = append(args, v)
+		}
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	sets = append(sets, "updated_at = ?")
+	args = append(args, s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"), id)
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE portfolio SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	return err
+}
+
+// DeletePortfolio 删除组合及其持仓/交易/净值，返回删除的组合行数。
+func (s *Store) DeletePortfolio(ctx context.Context, id int64) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, q := range []string{
+		`DELETE FROM portfolio_position WHERE portfolio_id = ?`,
+		`DELETE FROM portfolio_trade WHERE portfolio_id = ?`,
+		`DELETE FROM portfolio_nav WHERE portfolio_id = ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return 0, err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM portfolio WHERE id = ?`, id)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// PortfolioPositions 返回组合持仓（按 id）。
+func (s *Store) PortfolioPositions(ctx context.Context, pid int64) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM portfolio_position WHERE portfolio_id = ? ORDER BY id`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}
+
+// UpsertPortfolioPosition 按 (portfolio_id, code) 幂等写入持仓。
+func (s *Store) UpsertPortfolioPosition(ctx context.Context, pid int64, code, name, kind string, shares int, avgCost float64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO portfolio_position(portfolio_id, code, name, kind, shares, avg_cost)
+		 VALUES(?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(portfolio_id, code) DO UPDATE SET
+		   name = excluded.name, kind = excluded.kind,
+		   shares = excluded.shares, avg_cost = excluded.avg_cost`,
+		pid, code, name, kind, shares, avgCost)
+	return err
+}
+
+// SetPortfolioPositionPrice 更新持仓最新价与日期。
+func (s *Store) SetPortfolioPositionPrice(ctx context.Context, pid int64, code string, price *float64, date *string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE portfolio_position SET last_price = ?, last_date = ?
+		 WHERE portfolio_id = ? AND code = ?`, price, date, pid, code)
+	return err
+}
+
+// RemovePortfolioPosition 删除持仓。
+func (s *Store) RemovePortfolioPosition(ctx context.Context, pid int64, code string) error {
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM portfolio_position WHERE portfolio_id = ? AND code = ?`, pid, code)
+	return err
+}
+
+// PortfolioTrade 是待写入的成交。
+type PortfolioTrade struct {
+	Code   string
+	Name   string
+	Side   string
+	Date   string
+	Price  float64
+	Shares int
+	Amount float64
+	Fee    float64
+	PnL    *float64
+}
+
+// AddPortfolioTrade 写入成交记录。
+func (s *Store) AddPortfolioTrade(ctx context.Context, pid int64, tr PortfolioTrade) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO portfolio_trade(portfolio_id, code, name, side, date, price, shares, amount, fee, pnl, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		pid, tr.Code, tr.Name, tr.Side, tr.Date, tr.Price, tr.Shares, tr.Amount, tr.Fee, tr.PnL,
+		s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"))
+	return err
+}
+
+// PortfolioTrades 返回组合成交（按 id 升序）。
+func (s *Store) PortfolioTrades(ctx context.Context, pid int64) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM portfolio_trade WHERE portfolio_id = ? ORDER BY id ASC`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}
+
+// SavePortfolioNAV 按 (portfolio_id, date) 幂等写入净值。
+func (s *Store) SavePortfolioNAV(ctx context.Context, pid int64, date string, nav, cash, positionValue float64) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO portfolio_nav(portfolio_id, date, nav, cash, position_value)
+		 VALUES(?, ?, ?, ?, ?)
+		 ON CONFLICT(portfolio_id, date) DO UPDATE SET
+		   nav = excluded.nav, cash = excluded.cash, position_value = excluded.position_value`,
+		pid, date, nav, cash, positionValue)
+	return err
+}
+
+// PortfolioNAV 返回净值曲线（日期升序）。
+func (s *Store) PortfolioNAV(ctx context.Context, pid int64) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM portfolio_nav WHERE portfolio_id = ? ORDER BY date ASC`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}
+
+// LatestKline 返回某票最新一根日 K；无数据返回 nil。
+func (s *Store) LatestKline(ctx context.Context, code string) (map[string]any, error) {
+	return s.oneKline(ctx,
+		`SELECT * FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT 1`, code)
+}
+
+// KlineOn 返回某票指定日期的日 K；无数据返回 nil。
+func (s *Store) KlineOn(ctx context.Context, code, date string) (map[string]any, error) {
+	return s.oneKline(ctx,
+		`SELECT * FROM daily_kline WHERE code = ? AND date = ? ORDER BY date DESC LIMIT 1`, code, date)
+}
+
+func (s *Store) oneKline(ctx context.Context, query string, args ...any) (map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list, err := scanRows(rows)
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return list[0], nil
+}
+
+// StockName 返回股票池中的名称（找不到为空串）。
+func (s *Store) StockName(ctx context.Context, code string) (string, error) {
+	var name *string
+	err := s.db.QueryRowContext(ctx, `SELECT name FROM stock_list WHERE code = ?`, code).Scan(&name)
+	if err != nil {
+		if isNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if name == nil {
+		return "", nil
+	}
+	return *name, nil
+}
+
+// SearchStockList 股票池模糊搜索：代码前缀或名称包含。
+func (s *Store) SearchStockList(ctx context.Context, q string, limit int) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT code, name FROM stock_list
+		 WHERE code LIKE ? OR name LIKE ? ORDER BY code LIMIT ?`,
+		q+"%", "%"+q+"%", limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}

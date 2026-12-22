@@ -1,0 +1,52 @@
+# 日盈一个点 · 后端运行配置（Go / Echo v5）
+# 优先级：环境变量 > 本文件 > 代码默认值
+# 相对路径以本文件所在目录为基准。
+
+[server]
+addr = ":8080"
+read_timeout_sec = 15
+write_timeout_sec = 60
+idle_timeout_sec = 60
+shutdown_sec = 10
+max_header_bytes = 1048576   # 1 MiB
+body_limit_bytes = 4194304   # 4 MiB
+
+[data]
+# SQLite 库与缓存目录；容器内用 STOCK_DATA_DIR 覆盖为 /app/data
+dir = "../data"
+
+[database]
+# 留空使用 <data>/stock.db；也可用 STOCK_DATABASE_URL 覆盖
+# 示例：sqlite:///data/stock.db
+url = ""
+
+[admin]
+# 内置超级管理员初始账号（生产环境务必用环境变量覆盖）
+email = "admin@admin.com"
+password = "admin123"
+
+[network]
+fetch_retry = 2
+fetch_timeout = 20
+
+[cors]
+# 生产环境请改为前端实际域名；"*" 仅适合本地开发
+allow_origins = ["*"]
+
+[cache]
+# Redis 缓存；不可用时自动降级为直接查库
+enabled = true
+addr = "127.0.0.1:6379"
+db = 0
+password = ""
+dial_timeout_sec = 2
+probe_cooldown_sec = 30
+
+[reports]
+# 每日报告目录；留空自动探测 ../stock-report、/app/stock-report
+dir = ""
+# 本地目录缺失时回退 GitHub API
+github_repo = "fireinrain/fight-for-stock"
+github_branch = "master"
+# 私有仓库需要 token（也可用环境变量 GITHUB_TOKEN）
+github_token = ""

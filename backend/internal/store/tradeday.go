@@ -1,0 +1,154 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+)
+
+// 两套「交易日」语义（不可混用）：
+//
+//   - PoolDates：涨停池里有数据的日期（原 store.trading_dates）。
+//     策略/复盘/选股假设这些日期都有池数据。
+//   - TradeCalendar：真实开市日（原 trade_calendar / is_trading_day）。
+//     计算数据滞后、缺报检查等必须用它，不能用池日期。
+
+// PoolDates 返回全部「有池数据」的交易日（升序、去重）。
+func (s *Store) PoolDates(ctx context.Context) ([]string, error) {
+	return s.queryStrings(ctx,
+		`SELECT DISTINCT date FROM limit_up_pool ORDER BY date`)
+}
+
+// IsTradingDay 查询某日是否开市。
+// 返回 nil 表示日历尚未收录该日（调用方自行决定如何降级）。
+func (s *Store) IsTradingDay(ctx context.Context, date string) (*bool, error) {
+	var isOpen int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT is_open FROM trade_calendar WHERE cal_date = ?`, date).Scan(&isOpen)
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	v := isOpen == 1
+	return &v, nil
+}
+
+// TradingDaysBetween 返回半开区间 (start, end) 内的交易日（升序）。
+// 日历未覆盖的年份直接缺失，不猜测。
+func (s *Store) TradingDaysBetween(ctx context.Context, start, end string) ([]string, error) {
+	if start == "" || end == "" || start >= end {
+		return []string{}, nil
+	}
+	return s.queryStrings(ctx,
+		`SELECT cal_date FROM trade_calendar
+		 WHERE cal_date > ? AND cal_date < ? AND is_open = 1
+		 ORDER BY cal_date`, start, end)
+}
+
+// PrevTradingDay 返回 date 之前最近的交易日；无数据时返回空字符串。
+func (s *Store) PrevTradingDay(ctx context.Context, date string) (string, error) {
+	if date == "" {
+		return "", nil
+	}
+	var d *string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(cal_date) FROM trade_calendar WHERE cal_date < ? AND is_open = 1`,
+		date).Scan(&d); err != nil {
+		return "", err
+	}
+	if d == nil {
+		return "", nil
+	}
+	return *d, nil
+}
+
+// RecentTradingDays 返回 end（含）之前最近 n 个交易日，新 → 旧。
+// 日历未覆盖时返回空切片。
+func (s *Store) RecentTradingDays(ctx context.Context, end string, n int) ([]string, error) {
+	if end == "" || n <= 0 {
+		return []string{}, nil
+	}
+	return s.queryStrings(ctx,
+		`SELECT cal_date FROM trade_calendar
+		 WHERE cal_date <= ? AND is_open = 1
+		 ORDER BY cal_date DESC LIMIT ?`, end, n)
+}
+
+// CalendarYear 返回某年所有开市日（升序）。
+func (s *Store) CalendarYear(ctx context.Context, year int) ([]string, error) {
+	prefix := fmt.Sprintf("%04d", year)
+	return s.queryStrings(ctx,
+		`SELECT cal_date FROM trade_calendar
+		 WHERE cal_date LIKE ? AND is_open = 1
+		 ORDER BY cal_date`, prefix+"%")
+}
+
+// CalendarYearExists 表示某年日历是否已收录（收录了休市日也算）。
+func (s *Store) CalendarYearExists(ctx context.Context, year int) (bool, error) {
+	prefix := fmt.Sprintf("%04d", year)
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(1) FROM trade_calendar WHERE cal_date LIKE ?`, prefix+"%").Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *Store) queryStrings(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0, 64)
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// HolidayLengthWithin 返回未来 days 个自然日内最近的连续休市天数（无则 0）。
+//
+// 从第一个「工作日休市」起连续统计 is_open=0 的自然日（自然包含周末），
+// 日历缺失视为开市并终止计数（与原实现一致）。
+func (s *Store) HolidayLengthWithin(ctx context.Context, days int, fromDate string) (int, error) {
+	start, err := timeutil.ParseDate(fromDate)
+	if err != nil {
+		return 0, nil
+	}
+	for i := 1; i <= days; i++ {
+		d := start.AddDate(0, 0, i)
+		if d.Weekday() == time.Saturday || d.Weekday() == time.Sunday {
+			continue
+		}
+		open, err := s.IsTradingDay(ctx, d.Format(timeutil.DateLayout))
+		if err != nil {
+			return 0, err
+		}
+		if open == nil || *open {
+			continue
+		}
+		length := 0
+		for cur := d; ; cur = cur.AddDate(0, 0, 1) {
+			o, err := s.IsTradingDay(ctx, cur.Format(timeutil.DateLayout))
+			if err != nil {
+				return 0, err
+			}
+			if o == nil || *o {
+				break
+			}
+			length++
+		}
+		return length, nil
+	}
+	return 0, nil
+}

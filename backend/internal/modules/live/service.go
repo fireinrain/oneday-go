@@ -1,0 +1,95 @@
+package live
+
+import (
+	"context"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+)
+
+// Service 是盘面动态业务逻辑。
+type Service struct {
+	store     *store.Store
+	changes   *ChangesSource
+	telegraph *TelegraphSource
+	yesterday *YesterdaySource
+	now       func() time.Time
+}
+
+// NewService 创建服务。
+func NewService(st *store.Store, changes *ChangesSource) *Service {
+	return &Service{store: st, changes: changes, now: time.Now}
+}
+
+// WithTelegraph 注入电报数据源。
+func (s *Service) WithTelegraph(t *TelegraphSource) *Service {
+	s.telegraph = t
+	return s
+}
+
+// WithYesterday 注入昨涨停数据源。
+func (s *Service) WithYesterday(y *YesterdaySource) *Service {
+	s.yesterday = y
+	return s
+}
+
+// Telegraph 返回财联社当日电报（带市场状态）。
+func (s *Service) Telegraph(ctx context.Context, category, before string, pages int) (TelegraphResult, error) {
+	if s.telegraph == nil {
+		return TelegraphResult{}, apperr.New(502, 502, "财联社电报数据源未配置")
+	}
+	res, err := s.telegraph.Fetch(ctx, category, before, pages)
+	if err != nil {
+		return TelegraphResult{}, apperr.New(502, 502, "财联社电报获取失败: "+err.Error())
+	}
+	res.N = MarketStatus(s.now())
+	return res, nil
+}
+
+// YesterdayZT 返回昨日涨停今日表现（带市场状态）。
+func (s *Service) YesterdayZT(ctx context.Context, date string) (YesterdayResult, error) {
+	if s.yesterday == nil {
+		return YesterdayResult{}, apperr.New(502, 502, "东财昨涨停数据源未配置")
+	}
+	res, err := s.yesterday.Fetch(ctx, date, 7)
+	if err != nil {
+		return YesterdayResult{}, apperr.New(502, 502, "东财昨日涨停表现获取失败: "+err.Error())
+	}
+	res.N = MarketStatus(s.now())
+	return res, nil
+}
+
+// Changes 返回东财盘口异动（带市场状态）。
+func (s *Service) Changes(ctx context.Context, changeType string, filterST bool, limit int) (ChangesResult, error) {
+	if _, ok := ChangeTypeMap[changeType]; !ok {
+		return ChangesResult{}, apperr.Validation("不支持的异动类型: " + changeType)
+	}
+	if s.changes == nil {
+		return ChangesResult{}, apperr.New(502, 502, "东财盘口异动数据源未配置")
+	}
+	res, err := s.changes.Fetch(ctx, changeType, filterST, limit)
+	if err != nil {
+		return ChangesResult{}, apperr.New(502, 502, "东财盘口异动获取失败: "+err.Error())
+	}
+	res.N = MarketStatus(s.now())
+	return res, nil
+}
+
+// YesterdayZTStats 返回落库的昨涨停按日聚合。
+func (s *Service) YesterdayZTStats(ctx context.Context, days int) (map[string]any, error) {
+	series, err := s.store.YesterdayZTPerfStats(ctx, days)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return map[string]any{"series": series}, nil
+}
+
+// YesterdayZTDetail 返回某日昨涨停明细。
+func (s *Service) YesterdayZTDetail(ctx context.Context, date string) (map[string]any, error) {
+	items, err := s.store.GetYesterdayZTPerf(ctx, date)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return map[string]any{"date": date, "items": items}, nil
+}

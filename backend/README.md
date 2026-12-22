@@ -1,0 +1,65 @@
+# fight-for-stock backend（Go + Echo v5）
+
+「日盈一个点 · 复盘与选股回测系统」的 Go 重构后端。架构与迁移计划见仓库根目录
+`AGENTS.md`、`DESIGN.md` 与 `docs/`。
+
+## 技术栈
+
+- Go 1.27，Echo v5（`github.com/labstack/echo/v5`）
+- 标准库 `database/sql` + SQLite（纯 Go 驱动，无 cgo）
+- 行情数据源：首选 `github.com/injoyai/tdx`（通达信协议），其他源作为兜底
+- 配置：TOML + 环境变量覆盖
+- 日志：`log/slog` 结构化日志
+
+## 快速开始
+
+```bash
+cp .env.example .env          # 按需修改；不要提交真实密钥
+make run                     # 或 go run ./cmd/server
+```
+
+默认监听 `:8080`：
+
+```bash
+curl http://127.0.0.1:8080/api/health
+curl http://127.0.0.1:8080/api/ready
+```
+
+## 目录结构
+
+```
+backend/
+├── cmd/server/              # 入口
+├── internal/
+│   ├── bootstrap/           # 依赖组装与生命周期
+│   ├── config/              # 配置加载
+│   ├── platform/            # 基础设施适配（database / logger / marketdata）
+│   ├── shared/              # 跨模块共享类型（apperr / httpx）
+│   ├── transport/http/      # Echo 服务、路由、中间件、通用 handler
+│   └── modules/             # 业务模块（按领域一个目录）
+├── configs/config.toml
+└── migrations/              # 数据库迁移脚本
+```
+
+业务模块统一遵循以下结构（详见 `docs/architecture/backend.md`）：
+
+```
+modules/<domain>/
+├── model.go        # 领域模型
+├── dto.go          # 请求/响应结构
+├── repository.go   # 持久化接口与实现
+├── service.go      # 业务规则
+├── handler.go      # Echo HTTP 处理器
+├── routes.go       # 路由注册
+└── service_test.go
+```
+
+## 质量门禁
+
+```bash
+gofmt -w .
+go vet ./...
+go test ./...
+go test -race ./...
+go build ./...
+```

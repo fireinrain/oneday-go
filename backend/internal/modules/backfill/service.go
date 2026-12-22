@@ -1,0 +1,318 @@
+// Package backfill 迁移 K 线历史回补管理。
+//
+// 已迁移：状态/覆盖度查询、整年删除、重建覆盖度、成交额导入。
+// 未迁移：回补开关的后台 worker、日更手动补跑（依赖调度器）。
+package backfill
+
+import (
+	"context"
+	"strconv"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+)
+
+// YearFrom 是支持的最早年份。
+const YearFrom = 2008
+
+// Config 是回补配置。
+type Config struct {
+	YearFrom int
+}
+
+// Service 是回补管理业务逻辑。
+type Service struct {
+	store *store.Store
+	cache *cache.Cache
+	now   func() time.Time
+	cfg   Config
+}
+
+// NewService 创建服务；cache 可为 nil。
+func NewService(st *store.Store, c *cache.Cache) *Service {
+	return &Service{store: st, cache: c, now: time.Now, cfg: Config{YearFrom: YearFrom}}
+}
+
+// PendingYears 返回未打完成标记的年份（force 时全部返回）。
+func (s *Service) PendingYears(ctx context.Context, years []int, force bool) ([]int, error) {
+	out := make([]int, 0, len(years))
+	for _, y := range years {
+		if force {
+			out = append(out, y)
+			continue
+		}
+		v, ok, err := s.store.GetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+		if err != nil {
+			return nil, err
+		}
+		if !ok || v == "" {
+			out = append(out, y)
+		}
+	}
+	return out, nil
+}
+
+// Status 返回开关状态、进度、待补年份，可选覆盖度。
+func (s *Service) Status(ctx context.Context, withCoverage bool) (map[string]any, error) {
+	on := s.meta(ctx, "history_backfill") == "1"
+	force := s.meta(ctx, "history_backfill_force") == "1"
+	nowYear := s.now().In(timeutil.CN).Year()
+
+	from := s.yearMeta(ctx, "history_backfill_from", s.cfg.YearFrom)
+	to := s.yearMeta(ctx, "history_backfill_to", nowYear)
+	if from < s.cfg.YearFrom {
+		from = s.cfg.YearFrom
+	}
+	years := make([]int, 0, nowYear-s.cfg.YearFrom+1)
+	for y := s.cfg.YearFrom; y <= nowYear; y++ {
+		years = append(years, y)
+	}
+
+	pending, err := s.PendingYears(ctx, years, force)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if pending == nil {
+		pending = []int{}
+	}
+
+	var coverage, refreshed any
+	if withCoverage {
+		coverage, refreshed, err = s.coverage(ctx, years)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+	}
+
+	// 原实现的 running() 来自回补 worker 的内存状态；worker 尚未迁移，
+	// 这里用开关值表示 on，其余字段保持原结构。
+	running := map[string]any{
+		"on": on, "year": nil, "done": 0, "total": 0, "code": "", "cancelled": false,
+	}
+	return map[string]any{
+		"on": on, "force": force,
+		"range":         map[string]any{"from": from, "to": to},
+		"running":       running,
+		"pending":       pending,
+		"pending_count": len(pending),
+		"coverage":      coverage,
+		"refreshed_at":  refreshed,
+	}, nil
+}
+
+// coverage 计算各年份覆盖度（读物化汇总表，不在热路径聚合 daily_kline）。
+func (s *Service) coverage(ctx context.Context, years []int) ([]map[string]any, any, error) {
+	per := make(map[string]map[string]int)
+	rows, err := s.store.KlineYearCodeCounts(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rows {
+		y := dbval.String(r, "year")
+		if per[y] == nil {
+			per[y] = make(map[string]int)
+		}
+		per[y][dbval.String(r, "code")] = dbval.Int(r, "cnt")
+	}
+	totalCodes, err := s.store.StockCodeCount(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	today := s.now().In(timeutil.CN).Format(timeutil.DateLayout)
+
+	out := make([]map[string]any, 0, len(years))
+	for _, y := range years {
+		cal, err := s.store.CalendarYear(ctx, y)
+		if err != nil {
+			return nil, nil, err
+		}
+		tradingDays := 0
+		for _, d := range cal {
+			if d <= today {
+				tradingDays++
+			}
+		}
+		present, covered := 0, 0
+		for _, cnt := range per[strconv.Itoa(y)] {
+			present++
+			if cnt >= tradingDays {
+				covered++
+			}
+		}
+		var td any
+		if tradingDays > 0 {
+			td = tradingDays
+		}
+		v, ok, _ := s.store.GetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+		out = append(out, map[string]any{
+			"year": y, "trading_days": td, "present": present, "covered": covered,
+			"total_codes": totalCodes, "done": ok && v != "",
+		})
+	}
+
+	var refreshed any
+	stats, err := s.store.KlineYearStatRows(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range stats {
+		if v := r["refreshed_at"]; v != nil {
+			refreshed = v
+			break
+		}
+	}
+	return out, refreshed, nil
+}
+
+// Delete 删除某年的全部日线并清除完成标记。
+func (s *Service) Delete(ctx context.Context, year int) (map[string]any, error) {
+	nowYear := s.now().In(timeutil.CN).Year()
+	if year < 1990 || year > nowYear {
+		return map[string]any{
+			"deleted": 0,
+			"message": "年份 " + strconv.Itoa(year) + " 不在支持范围（1990~" + strconv.Itoa(nowYear) + "）",
+		}, nil
+	}
+
+	n, err := s.store.DeleteKlineYear(ctx, year)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if err := s.store.SetMeta(ctx, store.FetchMetaKey("backfill", strconv.Itoa(year)), ""); err != nil {
+		return nil, apperr.Internal(err)
+	}
+	cleared := s.invalidate(ctx, "bf") + s.invalidate(ctx, "api:review")
+
+	msg := strconv.Itoa(year) + " 年没有日K数据"
+	if n > 0 {
+		msg = "已删除 " + strconv.Itoa(year) + " 年 " + strconv.Itoa(n) + " 行日K数据"
+	}
+	return map[string]any{"deleted": n, "cache_cleared": cleared, "message": msg}, nil
+}
+
+// RebuildCoverage 重算按年汇总表。
+func (s *Service) RebuildCoverage(ctx context.Context) (map[string]any, error) {
+	years, codeYears, err := s.store.RefreshKlineYearStat(ctx)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	cleared := s.invalidate(ctx, "bf")
+	return map[string]any{
+		"years": years, "code_years": codeYears, "cache_cleared": cleared,
+		"message": "已重算按年汇总：" + strconv.Itoa(years) + " 个年份、" + strconv.Itoa(codeYears) + " 个票年",
+	}, nil
+}
+
+// MarketAmountRow 是成交额导入行（单位：亿元）。
+type MarketAmountRow struct {
+	Date        string   `json:"date"`
+	ShAmount    *float64 `json:"sh_amount"`
+	SzAmount    *float64 `json:"sz_amount"`
+	TotalAmount *float64 `json:"total_amount"`
+}
+
+// ImportMarketAmount 校验并写入外部核对过的两市成交额。
+func (s *Service) ImportMarketAmount(ctx context.Context, rows []MarketAmountRow) (map[string]any, error) {
+	if len(rows) == 0 {
+		return nil, apperr.BadRequest("需要 rows 数组")
+	}
+	if len(rows) > 500 {
+		return nil, apperr.BadRequest("单次最多 500 行")
+	}
+
+	cleaned := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		d := r.Date
+		if len(d) != 8 || !allDigits(d) {
+			return nil, apperr.BadRequest("日期须为 YYYYMMDD：" + d)
+		}
+		vals := make(map[string]float64, 3)
+		for _, item := range []struct {
+			key string
+			v   *float64
+		}{
+			{"sh_amount", r.ShAmount}, {"sz_amount", r.SzAmount}, {"total_amount", r.TotalAmount},
+		} {
+			if item.v == nil {
+				continue
+			}
+			if *item.v <= 0 || *item.v > 100000 {
+				return nil, apperr.BadRequest(d + " " + item.key + " 超出合理范围：" + strconv.FormatFloat(*item.v, 'f', -1, 64))
+			}
+			vals[item.key] = numutil.Round(*item.v, 2)
+		}
+		total, hasTotal := vals["total_amount"]
+		sh, hasSH := vals["sh_amount"]
+		sz, hasSZ := vals["sz_amount"]
+		if !hasTotal && hasSH && hasSZ {
+			total = numutil.Round(sh+sz, 2)
+			vals["total_amount"] = total
+		} else if !hasTotal {
+			return nil, apperr.BadRequest(d + " 缺少可计算的总成交额")
+		}
+
+		row := map[string]any{"date": d}
+		for k, v := range vals {
+			row[k] = v
+		}
+		cleaned = append(cleaned, row)
+
+		var shPtr, szPtr *float64
+		if hasSH {
+			v := vals["sh_amount"]
+			shPtr = &v
+		}
+		if hasSZ {
+			v := vals["sz_amount"]
+			szPtr = &v
+		}
+		t := total
+		if err := s.store.SetMarketAmount(ctx, d, shPtr, szPtr, &t); err != nil {
+			return nil, apperr.Internal(err)
+		}
+	}
+	s.invalidate(ctx, "api:review")
+	return map[string]any{"imported": len(cleaned), "rows": cleaned}, nil
+}
+
+func (s *Service) meta(ctx context.Context, key string) string {
+	v, _, err := s.store.GetMeta(ctx, key)
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
+func (s *Service) yearMeta(ctx context.Context, key string, def int) int {
+	raw := s.meta(ctx, key)
+	if raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func (s *Service) invalidate(ctx context.Context, prefix string) int {
+	if s.cache == nil {
+		return 0
+	}
+	n, _ := s.cache.InvalidatePrefix(ctx, prefix)
+	return n
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}

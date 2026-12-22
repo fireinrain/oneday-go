@@ -1,0 +1,311 @@
+package dataadmin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+)
+
+// ErrJobNotFound 表示任务不存在或已过期。
+var ErrJobNotFound = errors.New("job not found")
+
+// KlineFetcher 按日期区间拉取某票日线。
+type KlineFetcher func(ctx context.Context, code, start, end string) ([]marketdata.DailyBar, error)
+
+// KlineJob 是一次全市场日线补全任务。
+type KlineJob struct {
+	JobID       string
+	Kind        string
+	Start       string
+	End         string
+	Requested   int
+	Total       int
+	Detail      []map[string]any
+	Done        int
+	Fetched     int
+	Cached      int
+	FailedCount int
+	Failed      []map[string]any
+	Current     string
+	Finished    bool
+	Cancelled   bool
+	Created     time.Time
+}
+
+// KlineJobManager 管理进程内的日线补全任务（最多保留 20 个 / 完成 60 分钟）。
+type KlineJobManager struct {
+	mu         sync.Mutex
+	jobs       map[string]*KlineJob
+	seq        int
+	store      *store.Store
+	fetch      KlineFetcher
+	poolFetch  PoolFetcher
+	delay      time.Duration
+	fetchDelay time.Duration
+	now        func() time.Time
+	keep       time.Duration
+}
+
+// NewKlineJobManager 创建管理器；fetch 为 nil 时任务不可用。
+func NewKlineJobManager(st *store.Store, fetch KlineFetcher, delay time.Duration) *KlineJobManager {
+	return &KlineJobManager{
+		jobs: make(map[string]*KlineJob), store: st, fetch: fetch,
+		delay: delay, fetchDelay: 300 * time.Millisecond, now: time.Now, keep: 60 * time.Minute,
+	}
+}
+
+// Start 提交任务。
+func (m *KlineJobManager) Start(ctx context.Context, start, end string) (map[string]any, error) {
+	if m.fetch == nil {
+		return nil, errors.New("日线数据源未配置")
+	}
+	codes, err := m.store.StockCodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(codes) == 0 {
+		return map[string]any{"job_id": nil, "total": 0, "message": "股票仓库为空，请先抓取股票列表"}, nil
+	}
+
+	m.mu.Lock()
+	m.pruneLocked()
+	m.seq++
+	job := &KlineJob{
+		JobID: fmt.Sprintf("f%d", m.seq), Kind: "kline", Start: start, End: end,
+		Total: len(codes), Created: m.now(),
+	}
+	m.jobs[job.JobID] = job
+	m.mu.Unlock()
+
+	go m.worker(job)
+	return map[string]any{"job_id": job.JobID, "total": len(codes), "started": true}, nil
+}
+
+// Get 返回任务进度。
+func (m *KlineJobManager) Get(jobID string) (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job := m.jobs[jobID]
+	if job == nil {
+		return nil, ErrJobNotFound
+	}
+	if job.Finished && m.now().Sub(job.Created) > m.keep {
+		delete(m.jobs, jobID)
+		return nil, ErrJobNotFound
+	}
+	return klineJobView(job), nil
+}
+
+// Cancel 取消任务。
+func (m *KlineJobManager) Cancel(jobID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job := m.jobs[jobID]
+	if job == nil {
+		return ErrJobNotFound
+	}
+	job.Cancelled = true
+	return nil
+}
+
+func (m *KlineJobManager) worker(job *KlineJob) {
+	ctx := context.Background()
+	codes, err := m.store.StockCodes(ctx)
+	if err != nil {
+		m.finish(job)
+		return
+	}
+	m.mu.Lock()
+	job.Total = len(codes)
+	m.mu.Unlock()
+
+	maxDates, _ := m.store.KlineMaxDates(ctx)
+	for idx, code := range codes {
+		if m.cancelled(job) {
+			break
+		}
+		m.mu.Lock()
+		job.Current = code
+		m.mu.Unlock()
+
+		maxD := maxDates[code]
+		if maxD != "" && maxD >= job.End {
+			m.update(job, idx, 0, 1, nil)
+			continue
+		}
+		start := job.Start
+		if maxD != "" {
+			if nd, err := m.store.NextTradingDay(ctx, maxD); err == nil {
+				start = nd
+			}
+		}
+		if start >= job.End || (maxD != "" && start <= maxD) {
+			m.update(job, idx, 0, 1, nil)
+			continue
+		}
+
+		bars, err := m.fetch(ctx, code, start, job.End)
+		if err != nil {
+			m.update(job, idx, 0, 0, err)
+			continue
+		}
+		rows := make([]map[string]any, 0, len(bars))
+		for _, b := range bars {
+			rows = append(rows, map[string]any{
+				"code": code, "date": b.Time.In(timeutil.CN).Format(timeutil.DateLayout),
+				"open": b.Open, "high": b.High, "low": b.Low, "close": b.Close,
+				"volume": b.Volume, "amount": b.Amount,
+			})
+		}
+		if _, err := m.store.SaveDailyKline(ctx, rows); err != nil {
+			m.update(job, idx, 0, 0, err)
+			continue
+		}
+		m.update(job, idx, 1, 0, nil)
+		if m.delay > 0 {
+			time.Sleep(m.delay)
+		}
+	}
+	m.finish(job)
+}
+
+// update 记录单个代码的结果（成功/缓存/失败）。
+func (m *KlineJobManager) update(job *KlineJob, idx, fetched, cached int, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job.Done = idx + 1
+	job.Fetched += fetched
+	job.Cached += cached
+	if err != nil {
+		msg := err.Error()
+		if len(msg) > 120 {
+			msg = msg[:120]
+		}
+		job.Failed = append(job.Failed, map[string]any{"code": job.Current, "error": msg})
+		job.FailedCount++
+	}
+}
+
+func (m *KlineJobManager) finish(job *KlineJob) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	job.Current = ""
+	job.Finished = true
+}
+
+func (m *KlineJobManager) cancelled(job *KlineJob) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return job.Cancelled
+}
+
+func (m *KlineJobManager) pruneLocked() {
+	now := m.now()
+	for id, job := range m.jobs {
+		if job.Finished && now.Sub(job.Created) > m.keep {
+			delete(m.jobs, id)
+		}
+	}
+	if len(m.jobs) > 20 {
+		ids := make([]string, 0, len(m.jobs))
+		for id, job := range m.jobs {
+			if job.Finished {
+				ids = append(ids, id)
+			}
+		}
+		for _, id := range ids {
+			if len(m.jobs) <= 20 {
+				break
+			}
+			delete(m.jobs, id)
+		}
+	}
+}
+
+func klineJobView(job *KlineJob) map[string]any {
+	requested := job.Requested
+	if requested == 0 {
+		requested = job.Total
+	}
+	failed := job.Failed
+	if len(failed) > 20 {
+		failed = failed[len(failed)-20:]
+	}
+	if failed == nil {
+		failed = []map[string]any{}
+	}
+	return map[string]any{
+		"job_id": job.JobID, "start": job.Start, "end": job.End,
+		"requested": requested, "done": job.Done, "fetched": job.Fetched,
+		"cached": job.Cached, "failed_count": job.FailedCount, "failed": failed,
+		"current": job.Current, "finished": job.Finished, "cancelled": job.Cancelled,
+	}
+}
+
+// PoolFetcher 抓取并落库某日的三池数据，返回明细。
+type PoolFetcher func(ctx context.Context, date string) (map[string]any, error)
+
+// WithPoolFetcher 注入三池抓取器。
+func (m *KlineJobManager) WithPoolFetcher(f PoolFetcher) *KlineJobManager {
+	m.poolFetch = f
+	return m
+}
+
+// StartPoolFetch 为给定交易日列表启动抓取任务。
+func (m *KlineJobManager) StartPoolFetch(days []string) *KlineJob {
+	m.mu.Lock()
+	m.pruneLocked()
+	m.seq++
+	job := &KlineJob{
+		JobID: fmt.Sprintf("f%d", m.seq), Kind: "fetch",
+		Start: days[0], End: days[len(days)-1],
+		Requested: len(days), Total: len(days), Created: m.now(),
+	}
+	m.jobs[job.JobID] = job
+	m.mu.Unlock()
+
+	go m.poolWorker(job, days)
+	return job
+}
+
+func (m *KlineJobManager) poolWorker(job *KlineJob, days []string) {
+	ctx := context.Background()
+	for idx, d := range days {
+		if m.cancelled(job) {
+			break
+		}
+		m.mu.Lock()
+		job.Current = d
+		m.mu.Unlock()
+
+		exists, err := m.store.PoolExists(ctx, store.PoolLimitUp, d)
+		if err == nil && exists {
+			m.update(job, idx, 0, 1, nil)
+			continue
+		}
+		if m.poolFetch == nil {
+			m.update(job, idx, 0, 0, errors.New("三池抓取器未配置"))
+			continue
+		}
+		detail, err := m.poolFetch(ctx, d)
+		if err != nil {
+			m.update(job, idx, 0, 0, err)
+			continue
+		}
+		m.mu.Lock()
+		job.Detail = append(job.Detail, map[string]any{"date": d, "result": detail})
+		m.mu.Unlock()
+		m.update(job, idx, 1, 0, nil)
+
+		if m.fetchDelay > 0 {
+			time.Sleep(m.fetchDelay)
+		}
+	}
+	m.finish(job)
+}

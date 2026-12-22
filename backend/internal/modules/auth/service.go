@@ -1,0 +1,476 @@
+package auth
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/pbkdf2"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+)
+
+const (
+	// SessionDays 是会话有效期（与原项目一致）。
+	SessionDays = 7
+	// pbkdf2Iterations 与 Python 实现一致；校验时以存储值为准。
+	pbkdf2Iterations = 200_000
+)
+
+// cnZone 固定东八区，避免依赖运行环境时区。数据库中的时间字符串
+// 与原系统一样使用该时区的本地时间。
+var cnZone = time.FixedZone("CST", 8*3600)
+
+// Config 是认证模块配置。
+type Config struct {
+	AdminEmail    string
+	AdminPassword string
+}
+
+// Service 承载认证与用户管理业务规则。
+type Service struct {
+	repo        Repository
+	cfg         Config
+	now         func() time.Time
+	legacyToken string
+}
+
+// NewService 创建认证服务。now 可在测试中替换。
+func NewService(repo Repository, cfg Config) *Service {
+	return &Service{
+		repo:        repo,
+		cfg:         cfg,
+		now:         time.Now,
+		legacyToken: LegacyToken(cfg.AdminEmail, cfg.AdminPassword),
+	}
+}
+
+// Init 在启动时执行幂等初始化：首次启动种子内置超级管理员，并清理过期会话。
+func (s *Service) Init(ctx context.Context) error {
+	n, err := s.repo.CountUsers(ctx)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if n == 0 {
+		now := s.nowString()
+		hash, err := HashPassword(s.cfg.AdminPassword)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if _, err := s.repo.CreateUser(ctx, User{
+			Username:     s.cfg.AdminEmail,
+			Email:        s.cfg.AdminEmail,
+			PasswordHash: hash,
+			Role:         "super_admin",
+			Status:       "active",
+			DisplayName:  "超级管理员",
+			IsBuiltin:    true,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}); err != nil && !errors.Is(err, ErrDuplicateUser) {
+			return apperr.Internal(err)
+		}
+	}
+	if err := s.repo.PurgeExpiredSessions(ctx, s.nowString()); err != nil {
+		return apperr.Internal(err)
+	}
+	return nil
+}
+
+// Login 校验账号密码并创建会话。
+func (s *Service) Login(ctx context.Context, req LoginRequest) (*LoginResponse, error) {
+	account := strings.TrimSpace(req.Account())
+	if account == "" || req.Password == "" {
+		return nil, apperr.Unauthorized("账号或密码错误")
+	}
+	u, err := s.repo.FindUserByAccount(ctx, account)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return nil, apperr.Unauthorized("账号或密码错误")
+		}
+		return nil, apperr.Internal(err)
+	}
+	if !VerifyPassword(req.Password, u.PasswordHash) {
+		return nil, apperr.Unauthorized("账号或密码错误")
+	}
+	p := principalOf(u, false)
+	if p == nil {
+		return nil, apperr.Forbidden("账号已停用")
+	}
+
+	token := newToken()
+	now := s.now()
+	if err := s.repo.CreateSession(ctx, Session{
+		TokenHash: hashToken(token),
+		UserID:    u.ID,
+		ExpiresAt: now.AddDate(0, 0, SessionDays).Format(timeLayout),
+		CreatedAt: now.Format(timeLayout),
+	}); err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if err := s.repo.TouchLogin(ctx, u.ID, now.Format(timeLayout)); err != nil {
+		return nil, apperr.Internal(err)
+	}
+
+	return &LoginResponse{PrincipalPayload: p.Payload(), Token: token}, nil
+}
+
+// Logout 删除当前 token 对应的会话；空 token 视为成功。
+func (s *Service) Logout(ctx context.Context, token string) error {
+	if token == "" {
+		return nil
+	}
+	if err := s.repo.DeleteSession(ctx, hashToken(token)); err != nil {
+		return apperr.Internal(err)
+	}
+	return nil
+}
+
+// ResolveToken 解析 token 为主体。无 token / 无效 / 过期返回 (nil, nil)，
+// 只有数据库错误才返回 err。
+func (s *Service) ResolveToken(ctx context.Context, token string) (*Principal, error) {
+	if token == "" {
+		return nil, nil
+	}
+	if hmac.Equal([]byte(token), []byte(s.legacyToken)) {
+		return &Principal{
+			ID:          0,
+			Username:    s.cfg.AdminEmail,
+			Email:       s.cfg.AdminEmail,
+			Role:        "super_admin",
+			DisplayName: "超级管理员",
+			Permissions: RolePermissions["super_admin"],
+			IsLegacy:    true,
+		}, nil
+	}
+
+	sess, err := s.repo.GetSession(ctx, hashToken(token))
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if sess == nil || sess.ExpiresAt <= s.nowString() {
+		return nil, nil
+	}
+	u, err := s.repo.GetUser(ctx, sess.UserID)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return nil, nil
+		}
+		return nil, apperr.Internal(err)
+	}
+	return principalOf(u, false), nil
+}
+
+// ListUsers 返回分页用户视图。
+func (s *Service) ListUsers(ctx context.Context, page, pageSize int) ([]UserView, int, error) {
+	users, err := s.repo.ListUsers(ctx)
+	if err != nil {
+		return nil, 0, apperr.Internal(err)
+	}
+	views := make([]UserView, 0, len(users))
+	for i := range users {
+		views = append(views, users[i].View())
+	}
+	return views, len(views), nil
+}
+
+// RoleOptions 返回角色、权限点清单。
+func (s *Service) RoleOptions() (map[string]any, error) {
+	roles := make([]RoleOption, 0, len(RoleLabels))
+	roleKeys := make([]string, 0, len(RoleLabels))
+	for k := range RoleLabels {
+		roleKeys = append(roleKeys, k)
+	}
+	sort.Strings(roleKeys)
+	for _, k := range roleKeys {
+		perms := PermissionsFor(k)
+		strs := make([]string, 0, len(perms))
+		for _, p := range perms {
+			strs = append(strs, string(p))
+		}
+		roles = append(roles, RoleOption{Key: k, Label: RoleLabels[k], Permissions: strs})
+	}
+	perms := make([]PermissionOption, 0, len(AllPermissions))
+	for _, p := range AllPermissions {
+		perms = append(perms, PermissionOption{Key: string(p), Label: PermissionLabels[p]})
+	}
+	sort.Slice(perms, func(i, j int) bool { return perms[i].Key < perms[j].Key })
+	return map[string]any{"roles": roles, "permissions": perms}, nil
+}
+
+// CreateUser 创建用户。
+func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*UserView, error) {
+	username := strings.TrimSpace(in.Username)
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	if username == "" || email == "" || in.Password == "" {
+		return nil, apperr.BadRequest("用户名、邮箱、密码必填")
+	}
+	if len(in.Password) < 6 {
+		return nil, apperr.BadRequest("密码至少 6 位")
+	}
+	role := in.Role
+	if role == "" {
+		role = "viewer"
+	}
+	if !ValidRole(role) {
+		return nil, apperr.BadRequest("角色不合法")
+	}
+	hash, err := HashPassword(in.Password)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	now := s.nowString()
+	display := strings.TrimSpace(in.DisplayName)
+	if display == "" {
+		display = username
+	}
+	id, err := s.repo.CreateUser(ctx, User{
+		Username:     username,
+		Email:        email,
+		PasswordHash: hash,
+		Role:         role,
+		Status:       "active",
+		DisplayName:  display,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	})
+	if err != nil {
+		if errors.Is(err, ErrDuplicateUser) {
+			return nil, apperr.Conflict("用户名或邮箱已存在")
+		}
+		return nil, apperr.Internal(err)
+	}
+	u, err := s.repo.GetUser(ctx, id)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	v := u.View()
+	return &v, nil
+}
+
+// UpdateUser 修改用户字段，并保护内置管理员与最后一个启用超级管理员。
+func (s *Service) UpdateUser(ctx context.Context, id int64, in UpdateUserInput) (*UserView, error) {
+	u, err := s.repo.GetUser(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return nil, apperr.NotFound("用户不存在")
+		}
+		return nil, apperr.Internal(err)
+	}
+
+	var ch UserChanges
+	if in.DisplayName != nil {
+		v := strings.TrimSpace(*in.DisplayName)
+		ch.DisplayName = &v
+	}
+	if in.Email != nil {
+		v := strings.ToLower(strings.TrimSpace(*in.Email))
+		if v == "" {
+			return nil, apperr.BadRequest("邮箱不能为空")
+		}
+		ch.Email = &v
+	}
+	if in.Role != nil {
+		role := *in.Role
+		if !ValidRole(role) {
+			return nil, apperr.BadRequest("角色不合法")
+		}
+		if u.IsBuiltin && role != "super_admin" {
+			return nil, apperr.BadRequest("内置超级管理员不可降权")
+		}
+		if u.Role == "super_admin" && role != "super_admin" {
+			n, err := s.repo.CountActiveSuperAdmins(ctx)
+			if err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if n <= 1 {
+				return nil, apperr.BadRequest("至少保留一名启用状态超级管理员")
+			}
+		}
+		ch.Role = &role
+	}
+	if in.Status != nil {
+		status := *in.Status
+		if status != "active" && status != "disabled" {
+			return nil, apperr.BadRequest("状态不合法")
+		}
+		if u.IsBuiltin && status == "disabled" {
+			return nil, apperr.BadRequest("内置超级管理员不可停用")
+		}
+		if u.Role == "super_admin" && status == "disabled" {
+			n, err := s.repo.CountActiveSuperAdmins(ctx)
+			if err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if n <= 1 {
+				return nil, apperr.BadRequest("至少保留一名启用状态超级管理员")
+			}
+		}
+		ch.Status = &status
+	}
+
+	if err := s.repo.UpdateUser(ctx, id, ch, s.nowString()); err != nil {
+		if errors.Is(err, ErrDuplicateUser) {
+			return nil, apperr.Conflict("邮箱已被其他用户占用")
+		}
+		return nil, apperr.Internal(err)
+	}
+	updated, err := s.repo.GetUser(ctx, id)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	v := updated.View()
+	return &v, nil
+}
+
+// DeleteUser 删除用户及其会话。
+func (s *Service) DeleteUser(ctx context.Context, id int64, actor *Principal) error {
+	u, err := s.repo.GetUser(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return apperr.NotFound("用户不存在")
+		}
+		return apperr.Internal(err)
+	}
+	if actor != nil && actor.ID != 0 && actor.ID == id {
+		return apperr.BadRequest("不能删除当前登录的自己")
+	}
+	if u.IsBuiltin {
+		return apperr.BadRequest("内置超级管理员不可删除")
+	}
+	if u.Role == "super_admin" {
+		n, err := s.repo.CountActiveSuperAdmins(ctx)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if n <= 1 {
+			return apperr.BadRequest("至少保留一名启用状态超级管理员")
+		}
+	}
+	if err := s.repo.DeleteUserSessions(ctx, id); err != nil {
+		return apperr.Internal(err)
+	}
+	if err := s.repo.DeleteUser(ctx, id); err != nil {
+		return apperr.Internal(err)
+	}
+	return nil
+}
+
+// ResetPassword 重置密码并吊销该用户全部会话。
+func (s *Service) ResetPassword(ctx context.Context, id int64, password string) error {
+	if _, err := s.repo.GetUser(ctx, id); err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return apperr.NotFound("用户不存在")
+		}
+		return apperr.Internal(err)
+	}
+	if len(password) < 6 {
+		return apperr.BadRequest("密码至少 6 位")
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if err := s.repo.SetPassword(ctx, id, hash, s.nowString()); err != nil {
+		return apperr.Internal(err)
+	}
+	if err := s.repo.DeleteUserSessions(ctx, id); err != nil {
+		return apperr.Internal(err)
+	}
+	return nil
+}
+
+func principalOf(u *User, legacy bool) *Principal {
+	if u == nil || u.Status != "active" {
+		return nil
+	}
+	role := u.Role
+	if !ValidRole(role) {
+		role = "viewer"
+	}
+	display := u.DisplayName
+	if display == "" {
+		display = u.Username
+	}
+	return &Principal{
+		ID:          u.ID,
+		Username:    u.Username,
+		Email:       u.Email,
+		Role:        role,
+		DisplayName: display,
+		Permissions: RolePermissions[role],
+		IsLegacy:    legacy,
+	}
+}
+
+func (s *Service) nowString() string {
+	return s.now().In(cnZone).Format(timeLayout)
+}
+
+const timeLayout = "2006-01-02 15:04:05"
+
+// LegacyToken 返回旧版稳定令牌，兼容升级前保存在前端的 token。
+func LegacyToken(email, password string) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("ffs::admin::%s::%s", email, password)))
+	return hex.EncodeToString(sum[:])
+}
+
+// HashPassword 生成与原 Python 实现相同格式的密码哈希。
+func HashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("生成盐: %w", err)
+	}
+	dk, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iterations, sha256.Size)
+	if err != nil {
+		return "", fmt.Errorf("派生密码哈希: %w", err)
+	}
+	return fmt.Sprintf("pbkdf2_sha256$%d$%s$%s", pbkdf2Iterations, hex.EncodeToString(salt), hex.EncodeToString(dk)), nil
+}
+
+// VerifyPassword 校验密码是否与存储的哈希匹配。
+func VerifyPassword(password, stored string) bool {
+	parts := strings.Split(stored, "$")
+	if len(parts) != 4 || parts[0] != "pbkdf2_sha256" {
+		return false
+	}
+	iter, err := strconv.Atoi(parts[1])
+	if err != nil || iter <= 0 {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(parts[3])
+	if err != nil || len(want) == 0 {
+		return false
+	}
+	got, err := pbkdf2.Key(sha256.New, password, salt, iter, len(want))
+	if err != nil {
+		return false
+	}
+	return hmac.Equal(got, want)
+}
+
+func newToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand 失败属于不可恢复的系统级错误。
+		panic("auth: 生成会话 token: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}

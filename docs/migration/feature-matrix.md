@@ -1,0 +1,55 @@
+# 功能矩阵
+
+> 状态取值：未分析 / 已分析 / 已设计 / 开发中 / 待测试 / 测试通过 / 已验收 / 暂缓 / 已批准删除。
+> 只有完成行为对照与测试后才能标记「测试通过」「已验收」。
+> 2026-12-21：四份子系统深度分析已完成，见 `docs/migration/analysis/`。
+
+| 功能 | Python 位置 | Go 模块 | Vue 页面 | 状态 | 备注 |
+|---|---|---|---|---|---|
+| 登录 / 会话 / 权限 | `routers/auth.py`, `security.py` | `modules/auth` | Login | 测试通过 | PBKDF2 兼容 + 旧 token 过渡；待与原系统同库对照验收 |
+| 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 内置管理员与最后超级管理员保护 |
+| 数据库基线 / 迁移执行器 | `data/db.py` | `platform/database` | — | 测试通过 | 49 表基线，旧库自动登记 |
+| 健康检查 | `main.py` | `transport/http/handler/health.go` | — | 测试通过 | `/api/health`、`/api/ready` |
+| 每日复盘 | `routers/review.py`, `review/engine.py` | `modules/review` | Review | 测试通过 | 5 个端点；成交额可补抓（官方源未迁移，约 0.1% 差异） |
+| 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 开发中 | 9/9 套策略 + picker + `/pick`；回测与 pick-perf 待迁移 |
+| 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 开发中 | 引擎与端点已迁移；外部补 K 未迁移 |
+| 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；外部补 K 未迁移 |
+| 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
+| K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` | Data | 开发中 | 4/7 端点；回补 worker 与日更补跑待迁移 |
+| 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
+| 资金趋势 | `routers/fundflow.py`, `fundflow.py` | `modules/fundflow` | FundFlow | 测试通过 | 10/10 端点；代理池未迁移（K-028） |
+| 指数行情 | `routers/indices.py` | `modules/indices` | — | 测试通过 | 腾讯源；解析/聚合有 httptest 覆盖，真实行情待联调 |
+| 市场情绪 | `routers/sentiment.py` | `modules/sentiment` | — | 测试通过 | AShareHub 抓取 + 缓存 + stale 回退；真实上游待联调 |
+| 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移 |
+| 盘面动态 | `routers/live.py`, `market_live.py` | `modules/live` | Live | 开发中 | 7 个端点均已注册；同花顺两端按 D-018 返回 503 |
+| 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码 |
+| 曾涨停观察 | `routers/zengzt.py` | `modules/zengzt` | Watchlist | 测试通过 | 15 交易日滚动、档位与次数 |
+| 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 开发中 | 观察池已迁移；懒补全与 backfill 待迁移 |
+| 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
+| 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
+| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | dates/snapshot(AQS v2)/history/capture 已迁移；自由流通市值待迁移（K-035） |
+| 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
+| 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；无本地 K 线时不补抓 |
+| 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
+| 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
+| 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算 |
+| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 待处理 |
+| 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
+| 后台调度 | `scheduler.py` | `internal/jobs`（规划） | — | 已分析 | 7 组 |
+| 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 开发中 | 首选 `injoyai/tdx` |
+| 数据库访问 | `data/db.py`, `store.py` | `platform/database` | — | 开发中 | SQLite 已接通 |
+| 统一响应 / 错误 | `responses.py` | `shared/httpx` | — | 测试通过 | 信封格式保持一致 |
+| Redis 缓存 | `cache.py` | `platform/cache` | — | 测试通过 | 熔断 + 降级 + single-flight 已实现；业务端点待接入 |
+| 前端工程骨架 | `web/vite-app` | `web/` | 全部 | 测试通过 | 原前端源码整体移植，构建通过，CSS/结构像素级一致 |
+| 登录页 | 前端登录框 | `web/src/views/Login.vue` | Login | 测试通过 | 独立现代化登录首页；全站强制登录（后端中间件 + 路由门禁） |
+| 每日复盘页 | `views/Review.vue` | `web/src/views/Review.vue` | Review | 测试通过 | 原页面源码；Go 后端数据渲染正常，样式与 Python 版一致 |
+| 资金趋势页 | `views/FundFlow.vue` | `web/src/views/FundFlow.vue` | FundFlow | 待测试 | 浏览器渲染与接口取数通过；交互未逐项验证 |
+| 数据管理页 | `views/DataManage.vue` | `web/src/views/DataManage.vue` | Data | 待测试 | 同上 |
+| 国家投资页 | `views/NationalTm.vue` | `web/src/views/NationalTm.vue` | NationalTM | 待测试 | 同上 |
+| 策略选股页 | `views/Picker.vue` | `web/src/views/Picker.vue` | Pick | 待测试 | 同上 |
+| 复盘日记页 | `views/Diary.vue` | `web/src/views/Diary.vue` | Diary | 测试通过 | 浏览器实测：写日记落库并刷新列表 |
+| 每日报告页 | `views/Reports.vue` | `web/src/views/Reports.vue` | Reports | 测试通过 | 浏览器实测：切换报告正文 |
+| 玄学预测页 | `views/Xuanxue.vue` | `web/src/views/Xuanxue.vue` | Xuanxue | 测试通过 | 浏览器实测：六个接口 200、盘局渲染 |
+| 国家投资页 | `views/NationalTm.vue` | `web/src/views/NationalTm.vue` | NationalTM | 测试通过 | 浏览器实测：重算任务 done（11719 行） |
+| 后台任务池 | `tasks.py` | `platform/tasks` | — | 测试通过 | 进程内 Manager；结果 TTL 2 小时 |
+| 交易日服务 | `store.py`, `main.py` | `store` + `modules/calendar` | — | 测试通过 | HTTP 已接入；日历年抓取未迁移 |

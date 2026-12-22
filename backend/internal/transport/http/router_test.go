@@ -1,0 +1,233 @@
+package http
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/labstack/echo/v5"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/config"
+	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auth"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/fight-for-stock/backend/migrations"
+)
+
+func TestHealthRoutes(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	e := NewRouter(RouterDeps{
+		Config: configPtr(),
+		Log:    discardLogger(),
+		DB:     db,
+	})
+
+	for _, path := range []string{"/api/health", "/api/ready"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, rec.Code)
+		}
+		var env struct {
+			Code int            `json:"code"`
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("%s decode: %v", path, err)
+		}
+		if env.Code != 0 || env.Data["status"] == "" {
+			t.Errorf("%s envelope = %+v", path, env)
+		}
+	}
+}
+
+func TestNotFoundEnvelope(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	e := NewRouter(RouterDeps{
+		Config: configPtr(),
+		Log:    discardLogger(),
+		DB:     db,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/does-not-exist", nil)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec.Code)
+	}
+	var env struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if env.Code != 404 || env.Message != "资源不存在" {
+		t.Errorf("envelope = %+v", env)
+	}
+}
+
+// TestAuthRoutes 验证路由前缀、游客身份与权限门禁在 Echo 中的实际行为。
+func TestAuthRoutes(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	svc := auth.NewService(auth.NewSQLRepository(db), auth.Config{
+		AdminEmail:    "admin@admin.com",
+		AdminPassword: "admin123",
+	})
+	if err := svc.Init(context.Background()); err != nil {
+		t.Fatalf("auth init: %v", err)
+	}
+
+	e := NewRouter(RouterDeps{
+		Config: configPtr(),
+		Log:    discardLogger(),
+		DB:     db,
+		Auth:   svc,
+	})
+
+	// 未登录 /me 返回 guest。
+	rec := doJSON(t, e, http.MethodGet, "/api/auth/me", "", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"role":"guest"`) {
+		t.Fatalf("me(guest) = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 未登录访问受保护路由 → 401。
+	if rec := doJSON(t, e, http.MethodGet, "/api/users", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("users(anonymous) = %d", rec.Code)
+	}
+
+	// 登录。
+	rec = doJSON(t, e, http.MethodPost, "/api/auth/login", `{"email":"admin@admin.com","password":"admin123"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", rec.Code, rec.Body.String())
+	}
+	var login struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &login); err != nil || login.Data.Token == "" {
+		t.Fatalf("login decode: %v %s", err, rec.Body.String())
+	}
+
+	// 带 token 访问用户列表 → 200 且分页结构存在。
+	rec = doJSON(t, e, http.MethodGet, "/api/users?page=1&page_size=20", "", login.Data.Token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("users(admin) = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"pagination"`) {
+		t.Fatalf("users 响应缺少分页: %s", rec.Body.String())
+	}
+
+	// 登出后 token 失效。
+	if rec := doJSON(t, e, http.MethodPost, "/api/auth/logout", "", login.Data.Token); rec.Code != http.StatusOK {
+		t.Fatalf("logout = %d", rec.Code)
+	}
+	if rec := doJSON(t, e, http.MethodGet, "/api/users", "", login.Data.Token); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("users(after logout) = %d", rec.Code)
+	}
+}
+
+func openTestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return db
+}
+
+func doJSON(t *testing.T, e *echo.Echo, method, path, body, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != "" {
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+	}
+	if token != "" {
+		req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	return rec
+}
+
+func configPtr() *config.Config {
+	cfg := config.Default()
+	return &cfg
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+// TestGlobalAuthRequired 验证「未登录不能访问任何业务服务」，同时登录与健康检查放行。
+func TestGlobalAuthRequired(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+
+	svc := auth.NewService(auth.NewSQLRepository(db), auth.Config{
+		AdminEmail: "admin@admin.com", AdminPassword: "admin123",
+	})
+	if err := svc.Init(context.Background()); err != nil {
+		t.Fatalf("auth init: %v", err)
+	}
+	e := NewRouter(RouterDeps{
+		Config: configPtr(), Log: discardLogger(), DB: db,
+		Auth: svc, Store: store.New(db),
+	})
+
+	// 公开路径。
+	if rec := doJSON(t, e, http.MethodGet, "/api/health", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("health = %d", rec.Code)
+	}
+	if rec := doJSON(t, e, http.MethodGet, "/api/auth/me", "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("me(guest) = %d", rec.Code)
+	}
+
+	// 业务接口未登录 → 401。
+	for _, p := range []string{"/api/review/dates", "/api/strategies", "/api/nt/groups", "/api/ff/dates"} {
+		if rec := doJSON(t, e, http.MethodGet, p, "", ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s anonymous = %d, want 401", p, rec.Code)
+		}
+	}
+
+	// 登录后可访问。
+	rec := doJSON(t, e, http.MethodPost, "/api/auth/login",
+		`{"email":"admin@admin.com","password":"admin123"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login = %d %s", rec.Code, rec.Body.String())
+	}
+	var login struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &login); err != nil || login.Data.Token == "" {
+		t.Fatalf("login decode: %v", err)
+	}
+	if rec := doJSON(t, e, http.MethodGet, "/api/review/dates", "", login.Data.Token); rec.Code != http.StatusOK {
+		t.Fatalf("review dates with token = %d", rec.Code)
+	}
+}
