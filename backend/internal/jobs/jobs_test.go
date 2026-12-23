@@ -446,3 +446,41 @@ func TestCBRescanJob(t *testing.T) {
 		t.Fatalf("calls = %d", calls)
 	}
 }
+
+func TestBackfillWorkerCancel(t *testing.T) {
+	st, _ := newTestStore(t)
+	ctx := context.Background()
+	_ = st.SetMeta(ctx, "history_backfill", "1")
+	_ = st.SetMeta(ctx, "history_backfill_from", "2025")
+	_ = st.SetMeta(ctx, "history_backfill_to", "2025")
+
+	started := make(chan struct{})
+	job := BackfillWorker(st, func(runCtx context.Context, _ int) error {
+		close(started)
+		<-runCtx.Done()
+		return runCtx.Err()
+	}, nil)
+
+	done := make(chan error, 1)
+	go func() { done <- job.Run(ctx) }()
+	<-started
+	if err := st.SetMeta(ctx, "history_backfill", "0"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("停止后应正常退出: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("停止开关未及时取消运行中的年份")
+	}
+	if v, _, _ := st.GetMeta(ctx, "history_backfill_current"); v != "" {
+		t.Fatalf("current = %q", v)
+	}
+	// 被取消的年份不应写完成标记。
+	if v, ok, _ := st.GetFetchMeta(ctx, "2025", "backfill"); ok && v != "" {
+		t.Fatalf("被取消年份写了完成标记: %q", v)
+	}
+}

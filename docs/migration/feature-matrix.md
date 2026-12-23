@@ -11,11 +11,11 @@
 | 数据库基线 / 迁移执行器 | `data/db.py` | `platform/database` | — | 测试通过 | 49 表基线，旧库自动登记 |
 | 健康检查 | `main.py` | `transport/http/handler/health.go` | — | 测试通过 | `/api/health`、`/api/ready` |
 | 每日复盘 | `routers/review.py`, `review/engine.py` | `modules/review` | Review | 测试通过 | 5 个端点；成交额可补抓（官方源未迁移，约 0.1% 差异） |
-| 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 开发中 | 9/9 套策略 + picker + `/pick`；回测与 pick-perf 待迁移 |
-| 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 开发中 | 引擎与端点已迁移；外部补 K 未迁移 |
+| 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 测试通过 | 9/9 套策略 + picker + `/pick` + pick-perf；回测由 `modules/backtest` 提供（缺 K 自动补抓见下） |
+| 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；外部补 K 未迁移（本轮补齐） |
 | 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；外部补 K 未迁移 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
-| K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移（停止在年份之间生效，K-040） |
+| K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
 | 资金趋势 | `routers/fundflow.py`, `fundflow.py` | `modules/fundflow` | FundFlow | 测试通过 | 10/10 端点；代理池未迁移（K-028） |
 | 指数行情 | `routers/indices.py` | `modules/indices` | — | 测试通过 | 腾讯源；解析/聚合有 httptest 覆盖，真实行情待联调 |
@@ -35,7 +35,7 @@
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算 |
 | 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 待处理 |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
-| 后台调度 | `scheduler.py` | `internal/jobs`（规划） | — | 已分析 | 7 组 |
+| 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 组中 6 组已接入；代理池刷新按 D-026 不调度 |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |
 | 数据库访问 | `data/db.py`, `store.py` | `platform/database` | — | 测试通过 | SQLite / PostgreSQL / MySQL 三方言 + 迁移与备份 |
 | 统一响应 / 错误 | `responses.py` | `shared/httpx` | — | 测试通过 | 信封格式保持一致 |

@@ -1,7 +1,7 @@
 // Package backfill 迁移 K 线历史回补管理。
 //
-// 已迁移：状态/覆盖度查询、整年删除、重建覆盖度、成交额导入。
-// 未迁移：回补开关的后台 worker、日更手动补跑（依赖调度器）。
+// 包含状态/覆盖度查询、开关控制、整年删除、重建覆盖度、日更补跑与成交额导入；
+// 按年回补 worker 在 internal/jobs。
 package backfill
 
 import (
@@ -340,7 +340,7 @@ func (s *Service) Control(ctx context.Context, in ControlInput) (map[string]any,
 		if err := s.store.SetMeta(ctx, "history_backfill", "0"); err != nil {
 			return nil, apperr.Internal(err)
 		}
-		return map[string]any{"on": false, "message": "已停止回补（当前年份处理完后退出）"}, nil
+		return map[string]any{"on": false, "message": "已停止回补（当前标的最多再拉完本品即退出）"}, nil
 	}
 	if in.Action != "start" {
 		return map[string]any{"on": false, "message": "未知动作 " + in.Action}, nil

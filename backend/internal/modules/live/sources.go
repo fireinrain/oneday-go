@@ -2,7 +2,7 @@
 //
 // 已迁移：/api/live/changes（东财盘口异动）、/yesterday-zt/stats、
 // /yesterday-zt/detail（落库数据）。
-// 未迁移：/telegraph、/yesterday-zt（外部抓取）、/ths/*（依赖同花顺原生 SDK）。
+// /ths/* 使用同花顺官方 hithink（未配置 API Key 时返回 503）。
 package live
 
 import (

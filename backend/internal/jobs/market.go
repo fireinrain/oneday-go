@@ -156,7 +156,6 @@ func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int)
 			force, _, _ := st.GetMeta(ctx, "history_backfill_force")
 
 			for y := from; y <= to; y++ {
-				// 停止开关在年份之间生效；当前年份由 runYear 的 ctx 检查尽力退出。
 				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
 					_ = st.SetMeta(ctx, "history_backfill_current", "")
 					return nil
@@ -165,7 +164,13 @@ func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int)
 					continue
 				}
 				_ = st.SetMeta(ctx, "history_backfill_current", strconv.Itoa(y))
-				if err := runYear(ctx, y); err != nil {
+				err := runYearCancellable(ctx, st, runYear, y)
+				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
+					// 停止开关已关闭：取消生效，不再继续后续年份。
+					_ = st.SetMeta(ctx, "history_backfill_current", "")
+					return nil
+				}
+				if err != nil {
 					return err
 				}
 				_ = st.SetFetchMeta(ctx, strconv.Itoa(y), "backfill")
@@ -174,6 +179,36 @@ func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int)
 			return st.SetMeta(ctx, "history_backfill", "0")
 		},
 	}
+}
+
+// backfillStopPoll 是运行中检查停止开关的间隔。
+const backfillStopPoll = time.Second
+
+// runYearCancellable 在 runYear 运行期间轮询停止开关；开关关闭时取消其上下文，
+// 使当前年份最多再处理完一个标的即退出。
+func runYearCancellable(ctx context.Context, st *store.Store, runYear func(context.Context, int) error, year int) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		ticker := time.NewTicker(backfillStopPoll)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	err := runYear(runCtx, year)
+	cancel()
+	<-watchDone
+	return err
 }
 
 func metaInt(ctx context.Context, st *store.Store, key string) int {
