@@ -126,8 +126,13 @@ func codesOf(rows []map[string]any) []string {
 	return out
 }
 
+// auctionDayTTL 是当日竞价完整结果的缓存时长：23h30m，次日开盘前自然过期。
+const auctionDayTTL = 23*time.Hour + 30*time.Minute
+
+func auctionDayKey(d string) string { return "auction:day:" + d }
+
 // Snapshot 返回某日竞价快照（附上一日环比与 5 日均量对比）。
-// 注：AQS 评分与价格特征字段尚未迁移（K-034）。
+// 当日完整结果（含 AQS 与列表）缓存在 Redis，只在采集后重建一次。
 func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int, order string) (map[string]any, error) {
 	allDates, err := s.store.CallAuctionDates(ctx)
 	if err != nil {
@@ -141,6 +146,85 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 			d = s.now().In(timeutil.CN).Format(timeutil.DateLayout)
 		}
 	}
+	full, err := s.daySnapshot(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+
+	items := itemMaps(full["items"])
+	key := sortKey
+	if !sortKeys[key] {
+		key = "gap_pct"
+	}
+	desc := true
+	if key == "code" || key == "name" {
+		desc = false
+	}
+	if order == "asc" {
+		desc = false
+	}
+	sortItems(items, key, desc)
+
+	capN := limit
+	if capN < 1 {
+		capN = 300
+	}
+	if capN > 6000 {
+		capN = 6000
+	}
+	short := make([]map[string]any, 0, capN)
+	for i, it := range items {
+		if i >= capN {
+			break
+		}
+		short = append(short, it)
+	}
+	out := make(map[string]any, len(full))
+	for k, v := range full {
+		out[k] = v
+	}
+	out["items"] = short
+	return out, nil
+}
+
+// daySnapshot 读取或构建某日的完整竞价结果并写入缓存（23h30m）。
+func (s *Service) daySnapshot(ctx context.Context, d string) (map[string]any, error) {
+	if s.cache != nil {
+		var cached map[string]any
+		if s.cache.GetJSON(ctx, auctionDayKey(d), &cached) {
+			return cached, nil
+		}
+	}
+	full, err := s.buildSnapshot(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache != nil {
+		s.cache.SetJSON(ctx, auctionDayKey(d), full, auctionDayTTL)
+	}
+	return full, nil
+}
+
+// itemMaps 兼容 JSON 反序列化后的 []any 与内存中的 []map[string]any。
+func itemMaps(v any) []map[string]any {
+	switch rows := v.(type) {
+	case []map[string]any:
+		return rows
+	case []any:
+		out := make([]map[string]any, 0, len(rows))
+		for _, r := range rows {
+			if m, ok := r.(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// buildSnapshot 构建某日完整快照（不排序、不截断）。
+func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, error) {
 	cur, err := s.store.CallAuctionRows(ctx, d)
 	if err != nil {
 		return nil, err
@@ -179,6 +263,10 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 		return out, nil
 	}
 
+	allDates, err := s.store.CallAuctionDates(ctx)
+	if err != nil {
+		return nil, err
+	}
 	histDays := historyDays(allDates, d, 5)
 	hist, err := s.store.CallAuctionRowsForDates(ctx, histDays)
 	if err != nil {
@@ -342,27 +430,6 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 	}
 	AQSV2Batch(items, neutralFill)
 
-	key := sortKey
-	if !sortKeys[key] {
-		key = "gap_pct"
-	}
-	desc := true
-	if key == "code" || key == "name" {
-		desc = false
-	}
-	if order == "asc" {
-		desc = false
-	}
-	sortItems(items, key, desc)
-
-	capN := limit
-	if capN < 1 {
-		capN = 300
-	}
-	if capN > 6000 {
-		capN = 6000
-	}
-
 	gaps := make([]float64, 0, len(cur))
 	for _, r := range cur {
 		if g := dbval.AsFloat(r["gap_pct"]); g != nil {
@@ -392,13 +459,6 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 		stats["gap_down"] = down
 	}
 
-	short := make([]map[string]any, 0, capN)
-	for i, it := range items {
-		if i >= capN {
-			break
-		}
-		short = append(short, it)
-	}
 	out["prev_date"] = nilIfEmpty(prevDate)
 	reversed := make([]string, 0, len(histDays))
 	for i := len(histDays) - 1; i >= 0; i-- {
@@ -409,7 +469,7 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 	if len(stamps) > 0 {
 		out["captured_at"] = stamps[len(stamps)-1]
 	}
-	out["items"] = short
+	out["items"] = items
 	out["total"] = len(items)
 	out["source"] = "snapshot"
 	out["stats"] = stats

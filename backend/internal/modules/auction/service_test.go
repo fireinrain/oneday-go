@@ -3,9 +3,14 @@ package auction
 import (
 	"context"
 	"database/sql"
+	"io"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
@@ -277,5 +282,37 @@ func TestCaptureDegradedReachesMaxAttempts(t *testing.T) {
 	}
 	if v, ok, _ := svc.store.GetFetchMeta(ctx, "20260105", "call_auction"); !ok || v == "" {
 		t.Fatal("达上限应收尾写入完成标记")
+	}
+}
+
+func TestSnapshotDayCache(t *testing.T) {
+	svc, db := newTestService(t)
+	mr := miniredis.RunT(t)
+	cfg := cache.DefaultConfig()
+	cfg.Addr = mr.Addr()
+	svc.WithCache(cache.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	ctx := context.Background()
+
+	first, err := svc.Snapshot(ctx, "20260106", "gap_pct", 300, "desc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first["items"].([]map[string]any)) != 3 {
+		t.Fatalf("first = %v", first["items"])
+	}
+	// 删掉当日明细：若仍返回 3 条，说明读的是 23h30m 的当日缓存。
+	if _, err := db.Exec(`DELETE FROM call_auction_snapshot WHERE date='20260106'`); err != nil {
+		t.Fatal(err)
+	}
+	second, err := svc.Snapshot(ctx, "20260106", "gap_pct", 300, "desc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second["items"].([]map[string]any)) != 3 {
+		t.Fatalf("second = %v", second["items"])
+	}
+	ttl := mr.TTL(auctionDayKey("20260106"))
+	if ttl < 23*time.Hour || ttl > 23*time.Hour+30*time.Minute {
+		t.Fatalf("ttl = %v", ttl)
 	}
 }

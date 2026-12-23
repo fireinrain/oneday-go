@@ -1,5 +1,40 @@
 # 迁移进度
 
+## 2026-12-24（第一百四十五轮：竞价当日结果缓存 23h30m）
+
+### 已完成
+
+- Go 与 Python 同步：把某日**完整**竞价快照（含 AQS v2、价格特征与全部列表）
+  在采集结束后构建一次，写入 Redis `auction:day:{date}`，TTL **23h30m**
+  （次日开盘前过期）。
+- 读接口只从当日缓存取数，再做排序/截断；缓存未命中时（历史日期或 Redis 重启）
+  构建一次并回填，不再每 60 秒重复查库与计算。
+- 采集成功（或部分成功）后先失效该日缓存再重建；`api:auction` 的原有失效保留。
+
+### 验证
+
+- Go：`TestSnapshotDayCache`（删掉明细后仍返回缓存列表、TTL 23h~23h30m）；
+  `gofmt`、`go vet ./...`、`go test ./...` 46 个测试包全部通过。
+- Python：`test_auction_day_cache.py`（TTL、命中不查库、未命中构建并写缓存）；
+  `unittest discover` 45 个测试全部通过。
+
+## 2026-12-24（第一百四十四轮：PostgreSQL / MySQL 集成测试实跑）
+
+### 已完成
+
+- 用本机 Docker 启动 PostgreSQL 17 与 MySQL 8，实际执行全部集成测试：
+  `MYSQL_TEST_DSN=... PG_TEST_DSN=... go test -p 1 ./...` → **46 个测试包全部通过**。
+- 修复 `platform/database/url.go` 的驱动注册 bug：PG 与 MySQL 共用同一个
+  `sync.Once`，先打开任一方后另一方报 `unknown driver "pgx-rebind"`；
+  改为每方言独立 `sync.Once`（生产单方言不会触发，测试/多目标会）。
+- `TestMySQLBackupIntegration` 改为自备中文/反斜杠/引号数据并清理，
+  不再依赖库中残留行；集成测试需 `-p 1` 串行跑，避免多个包共用同一测试库互相删表。
+
+### 验证
+
+- `TestMySQLIntegration`、`TestPostgresIntegration`、`TestMySQLBackupIntegration` 全部 PASS。
+- 默认（无 DSN）`go test ./...` 仍为 46 个测试包通过。
+
 ## 2026-12-24（第一百四十三轮：回测补 K 覆盖判定对齐）
 
 ### 已完成

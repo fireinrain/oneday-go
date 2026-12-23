@@ -303,10 +303,16 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 		}
 		if s.cache != nil {
 			_, _ = s.cache.InvalidatePrefix(ctx, "api:auction")
+			_, _ = s.cache.InvalidatePrefix(ctx, auctionDayKey(d))
 		}
 	}
 	if quality, jerr := json.Marshal(stats); jerr == nil {
 		_ = s.store.SetMeta(ctx, "auction:quality:"+d, string(quality))
+	}
+	if s.cache != nil && len(kept) > 0 {
+		// 采集结束后一次性构建完整快照（含 AQS 与列表）并缓存 23h30m，
+		// 页面查看时只做排序/截断，不再反复查库与计算。
+		_, _ = s.daySnapshot(ctx, d)
 	}
 
 	out := map[string]any{"date": d, "count": n}
