@@ -24,7 +24,7 @@ func (s *Store) NTCountByHolderPatterns(ctx context.Context, patterns []string) 
 	conds := make([]string, 0, len(patterns))
 	args := make([]any, 0, len(patterns))
 	for _, p := range patterns {
-		conds = append(conds, "holder_name LIKE ?")
+		conds = append(conds, s.Dialect().ILike("holder_name", "?"))
 		args = append(args, "%"+strings.ReplaceAll(p, "*", "")+"%")
 	}
 	var n int
@@ -203,7 +203,7 @@ func (s *Store) NTOverviewAggregate(ctx context.Context, holder string, groupPat
 	} else if len(groupPatterns) > 0 {
 		parts := make([]string, 0, len(groupPatterns))
 		for _, p := range groupPatterns {
-			parts = append(parts, "holder_name LIKE ?")
+			parts = append(parts, s.Dialect().ILike("holder_name", "?"))
 			args = append(args, "%"+strings.ReplaceAll(p, "*", "")+"%")
 		}
 		query += " AND (" + strings.Join(parts, " OR ") + ")"
@@ -268,7 +268,7 @@ func (s *Store) NTPositions(ctx context.Context, f NTPositionFilter) ([]map[stri
 	} else if len(f.GroupPatterns) > 0 {
 		parts := make([]string, 0, len(f.GroupPatterns))
 		for _, p := range f.GroupPatterns {
-			parts = append(parts, "a.holder_name LIKE ?")
+			parts = append(parts, s.Dialect().ILike("a.holder_name", "?"))
 			args = append(args, "%"+strings.ReplaceAll(p, "*", "")+"%")
 		}
 		base += " AND (" + strings.Join(parts, " OR ") + ")"
@@ -286,7 +286,7 @@ func (s *Store) NTPositions(ctx context.Context, f NTPositionFilter) ([]map[stri
 		}
 	}
 	if f.Search != "" {
-		base += " AND (a.ts_code LIKE ? OR b.name LIKE ?)"
+		base += " AND (" + s.Dialect().ILike("a.ts_code", "?") + " OR " + s.Dialect().ILike("b.name", "?") + ")"
 		like := "%" + f.Search + "%"
 		args = append(args, like, like)
 	}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
 )
 
 // ErrUserNotFound 表示用户不存在。
@@ -42,9 +44,24 @@ type Repository interface {
 	PurgeExpiredSessions(ctx context.Context, now string) error
 }
 
-// SQLRepository 是 Repository 的 database/sql 实现（SQLite 方言）。
+// SQLRepository 是 Repository 的 database/sql 实现。
 type SQLRepository struct {
-	db *sql.DB
+	db      *sql.DB
+	dialect database.Dialect
+}
+
+// SetDialect 设置 SQL 方言（由启动装配层注入）。
+func (r *SQLRepository) SetDialect(d database.Dialect) {
+	if d != nil {
+		r.dialect = d
+	}
+}
+
+func (r *SQLRepository) dialectOr() database.Dialect {
+	if r.dialect == nil {
+		return database.SQLiteDialect()
+	}
+	return r.dialect
 }
 
 // NewSQLRepository 创建 SQL 实现。
@@ -108,7 +125,7 @@ func (r *SQLRepository) FindUserByAccount(ctx context.Context, account string) (
 }
 
 func (r *SQLRepository) CreateUser(ctx context.Context, u User) (int64, error) {
-	res, err := r.db.ExecContext(ctx,
+	id, err := database.InsertReturningID(ctx, r.db, r.dialectOr(),
 		`INSERT INTO users(username, email, password_hash, role, status, display_name, is_builtin, created_at, updated_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.Username, u.Email, u.PasswordHash, u.Role, u.Status, u.DisplayName, boolToInt(u.IsBuiltin), u.CreatedAt, u.UpdatedAt)
@@ -118,7 +135,7 @@ func (r *SQLRepository) CreateUser(ctx context.Context, u User) (int64, error) {
 		}
 		return 0, err
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 func (r *SQLRepository) UpdateUser(ctx context.Context, id int64, ch UserChanges, updatedAt string) error {

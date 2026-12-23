@@ -6,7 +6,7 @@
 
 | 编号 | 类别 | 描述 | 状态 |
 |---|---|---|---|
-| K-003 | 数据库 | 当前仅实现 SQLite；原项目支持 MySQL / PostgreSQL（`STOCK_DATABASE_URL`） | 已确认继续 SQLite（D-013） |
+| K-003 | 数据库 | 原项目支持 MySQL / PostgreSQL | 运行时已支持三方言（D-030，P1~P4 验证）；剩余：应用内备份/下载仍仅 SQLite |
 | K-010 | 依赖 | 同花顺原生 SDK（glibc）不可用于 Go | 已确认：tdx/东财替代，独有数据维持 503（D-018） |
 | K-013 | 并发 | 后台任务池与 7 组调度都在进程内，多副本部署会重复执行 | 已确认单实例（D-014），多副本时再设计 |
 | K-019 | 部署 | 共享 SQLite 时进程必须同挂载命名空间 | 已写入 `architecture/deployment.md`，部署时遵守即可 |
@@ -43,6 +43,9 @@
 | K-006 | Vue 前端未迁移 | 已整体移植原前端源码（Vue 3 + TypeScript），并逐页联调 |
 | K-018 | 成交额数值与 Python 有约 0.1% 差异 | 交易所官方源已迁移为降级源；用户确认（2026-12-22）标记解决 |
 | K-026 | `today` 未补抓快照与涨停原因 | 腾讯全市场快照 + 财联社当日涨停原因均已实现 |
+| K-037 | MySQL 数值列变字符串 | 按列类型还原 `[]byte`（INT/DOUBLE/DECIMAL…） |
+| K-038 | `pick-perf/summary` 在 PG/MySQL 500 | `both` 按方言引用；并列顺序稳定 |
+| K-039 | `pick-perf/rows` 首行不同 | 分页增加 `COALESCE(score,-1e9) DESC, code` 稳定排序 |
 | K-002 | `glebarez/go-sqlite` 与 modernc 版本错配 | 将 modernc 钉回 glebarez 验证过的 v1.28.0（此前是我们在探测时升到了 1.64）；41 个测试包全部通过 |
 | K-009 | Redis 缓存层（含熔断与 single-flight）尚未迁移 | 已实现 `platform/cache`（熔断、降级、single-flight、前缀失效），并接入多数模块 |
 | K-011 | 原缓存 key 只含 kwargs，位置参数不入 key | Go 端 `cache.Key` 对完整参数对象做稳定哈希，已修复 |

@@ -10,13 +10,9 @@ import (
 // CreatePortfolio 新建组合，cash 初始等于 capital。
 func (s *Store) CreatePortfolio(ctx context.Context, name string, capital float64) (int64, error) {
 	now := s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO portfolio(name, capital, cash, realized, status, created_at, updated_at)
 		 VALUES(?, ?, ?, 0, 'active', ?, ?)`, name, capital, capital, now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // GetPortfolio 返回组合；不存在返回 nil。
@@ -247,7 +243,7 @@ func (s *Store) StockName(ctx context.Context, code string) (string, error) {
 func (s *Store) SearchStockList(ctx context.Context, q string, limit int) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT code, name FROM stock_list
-		 WHERE code LIKE ? OR name LIKE ? ORDER BY code LIMIT ?`,
+		 WHERE `+s.Dialect().ILike("code", "?")+` OR `+s.Dialect().ILike("name", "?")+` ORDER BY code LIMIT ?`,
 		q+"%", "%"+q+"%", limit)
 	if err != nil {
 		return nil, err

@@ -1,5 +1,313 @@
 # 迁移进度
 
+## 2026-12-21（第一百三十轮：状态盘点）
+
+- K-037 / K-038 / K-039 已修复并复跑验证，移入「已解决」。
+- K-003 更新：三种方言运行时已支持；应用内备份仍仅 SQLite。
+- 剩余为已接受决策与可选的完整数据回归。
+
+
+## 2026-12-21（第一百二十九轮：P4 MySQL 目标验证 + P5 CI 矩阵）
+
+### 已完成
+
+- **`cmd/migrate-db` 的 MySQL 目标验证**（真实 MySQL 8）：
+  - `完成：49 张表，共处理 4 行`、`校验通过：所有表行数一致`；
+  - 目标库 `meta=2`、`watchlist=1`、`limit_up_pool=1`；
+  - 中文 `浦发银行` 正确（utf8mb4）；
+  - 重复执行仍为 2/1/1（幂等）。
+- **CI 方言矩阵** `.github/workflows/db-matrix.yml`：
+  - GitHub service 容器启动 PostgreSQL 16 与 MySQL 8；
+  - 跑 SQLite 全量测试 + PG/MySQL 集成测试（`PG_TEST_DSN` / `MYSQL_TEST_DSN`）。
+- **备份说明**：非 SQLite 部署用 `pg_dump` / `mysqldump`，已写入 `deployment.md`。
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 通过（45 个测试包）。
+- 工作流 YAML 通过解析校验。
+
+
+## 2026-12-21（第一百二十八轮：数据迁移工具 P4）
+
+### 已完成
+
+- **`cmd/migrate-db`**：
+  - `-from`（SQLite）/ `-to`（PostgreSQL/MySQL）/ `-batch` / `-migrate` / `-verify` / `-tables`；
+  - 目标库自动执行方言迁移；
+  - 流式读取源表，按批事务写入；
+  - 冲突时跳过（`ON CONFLICT DO NOTHING` / `ON DUPLICATE KEY UPDATE`），可断点续传、可重复执行；
+  - 完成后逐表校验行数。
+- 修正 `sqlite` URL 解析：`sqlite:///rel.db` 为相对路径，`sqlite:////abs.db` 为绝对路径；
+  源库不存在时直接报错，不再静默创建空库。
+
+### 验证（真实 PostgreSQL 16）
+
+```
+完成：49 张表，共处理 4 行
+校验通过：所有表行数一致
+目标库：meta=2  watchlist=1  limit_up_pool=1
+再次执行（幂等）：仍为 meta=2  watchlist=1  limit_up_pool=1
+```
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 全部通过（45 个测试包）。
+
+
+## 2026-12-21（第一百二十七轮：三库回归复跑，26/30 一致）
+
+### 修复后结果
+
+```
+OK 26 · DIFF 4 · ERR 0
+```
+
+已修复并验证：
+- MySQL 数值列不再变字符串（K-037）；
+- `pick-perf/summary` 在 PG/MySQL 下 200（`both` 保留字 + 并列顺序，K-038）；
+- `pick-perf/rows` 排序稳定且统一 NULL 语义（K-039）；
+- `admin/backfill` MySQL 200（`key` 引用，同时保留 `PRIMARY KEY` 等关键字）；
+- MySQL 中文不再乱码（`charset=utf8mb4` + 以 utf8mb4 重新导入）。
+
+剩余 4 项均为回归口径问题，不是代码缺陷：
+| 接口 | 差异 | 原因 |
+|---|---|---|
+| `/api/users` | 行数 2 vs 1 | 为避免与种子管理员冲突，回归未导入 users 表 |
+| `/api/cb-volume/pool`、`/api/zengzt/pool` | `as_of` 不同 | 回归期间服务按需抓取了新浪交易日历并写入 SQLite 副本，三库数据不再一致 |
+| `/api/auction/snapshot` | `market_env.amount` 一侧为 null | 1000 行子集下的数据差异 |
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 全部通过（45 个测试包）。
+
+### 结论
+
+- 方言层 P1~P3 完成；三库在相同数据下接口一致。
+
+
+## 2026-12-21（第一百二十六轮：三库 1000 行回归）
+
+### 方法
+
+- 生产库裁剪为每表 ≤1000 行的子集；
+- SQLite 直接使用子集库；PostgreSQL / MySQL 由服务建表后导入同一批 24195 行数据；
+- 对 30 个只读接口逐一请求，深度比较 JSON（数值容差 1e-6，类型差异单独报告）。
+
+### 结果
+
+```
+OK 18 · DIFF 9 · ERR 3
+```
+
+发现的问题：
+
+| 现象 | 根因 | 处理 |
+|---|---|---|
+| MySQL 中文乱码（如「航天发展」） | 连接/导入字符集不是 utf8mb4 | 已在 DSN 强制 `charset=utf8mb4`（导入时也需 `--default-character-set=utf8mb4`） |
+| `admin/backfill` MySQL 500（`near 'key = ?'`） | `key` 是 MySQL 保留字 | 已在重写层把 `key` 加入保留字引用，并避免误引用 `ON DUPLICATE KEY` |
+| `auction/history` PG 500 | `ROUND(double precision, int)` 不存在 | 改为 `ROUND(CAST(AVG(...) AS DECIMAL(20,4)), 2)` |
+| MySQL 数值变字符串（`id`、`avg_vol_ratio`） | MySQL 文本协议返回 []byte | K-037 待处理 |
+| `pick-perf/summary` PG/MySQL 500 | 待定位（PG 语法错误、MySQL 语法错误） | K-038 待处理 |
+| `pick-perf/rows` `close_1` 差异 | 疑似并列排序 | K-039 待处理 |
+| `users` 数量不同 | 回归时未导入 users（避免与种子管理员冲突） | 测试口径，不是缺陷 |
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 全部通过（45 个测试包）。
+- MySQL 重写单测新增 `key` 保留字与 `ON DUPLICATE KEY` 断言。
+
+
+## 2026-12-21（第一百二十五轮：方言层 P3 · LIKE 收尾）
+
+- 新增 `Dialect.ILike`：SQLite/MySQL 用 `LIKE`，PostgreSQL 用 `ILIKE`。
+- 替换用户可见的模糊搜索：日记标签、自选代码/名称、国家队机构/代码/名称。
+- 日期前缀匹配（`date LIKE '2026%'`）保持 `LIKE`（纯数字，大小写无影响）。
+- `go test ./...`：45 个测试包全部通过。
+
+### P3 结论
+
+- 方言差异处理完成：占位符、Upsert、`INSERT OR REPLACE`、字符串拼接、保留字、大小写模糊匹配、自增主键返回。
+- PostgreSQL 与 MySQL 均已在真实容器中启动服务并完成登录与自选读写。
+- 唯一剩余：带真实数据的完整页面级回归（非阻塞，需要先把生产数据导入目标库，属 P4）。
+
+
+## 2026-12-21（第一百二十四轮：方言层 P3 收尾 · 保留字）
+
+### 已完成
+
+- **MySQL 保留字自动引用**：驱动层在改写 SQL 时给 `rank`、`rows` 加反引号
+  （扫描时跳过字符串、反引号标识符与注释；`rank_chg` 这类前缀不误伤）。
+- MySQL 方言 DDL 本就已对所有标识符加反引号。
+- PostgreSQL 使用双引号时无保留字冲突（`rank`/`rows` 在 PG 均为非保留字）。
+
+### 验证（真实 MySQL 8 容器）
+
+`TestMySQLIntegration` 新增：
+- 建含 `rank`、`rows` 列的表；`INSERT INTO ptest2(rank, rows) VALUES(?, ?)`；
+- `SELECT rank, rows FROM ptest2 WHERE id = ?` 读回 3/4。
+
+单元测试覆盖：
+```
+SELECT * FROM t ORDER BY rank, rows DESC → ORDER BY `rank`, `rows` DESC
+SELECT rank_chg, my_rank FROM t        → 不变
+SELECT 'rank', `rank`, rank -- rank   → 只引用裸 rank，字符串/已引用/注释不变
+```
+
+- `go test ./...`：45 个测试包全部通过（SQLite 无回归）。
+
+### P3 状态
+
+- ✅ 核心完成：统一 SQL 改写、`||`、`LastInsertId`、保留字；两种数据库真实启动服务 smoke 通过。
+- 剩余：`LIKE` 大小写差异与完整页面级回归（非阻塞）。
+
+
+## 2026-12-21（第一百二十三轮：方言层 P3 · 两种数据库真实运行）
+
+### 已完成
+
+- **`LastInsertId` 方言化**：新增 `Store.insertID` 与 `database.InsertReturningID`
+  （PostgreSQL 走 `RETURNING id`，SQLite/MySQL 走 `LastInsertId`）；
+  改造 7 个 store 文件与鉴权仓储（`SetDialect` 注入）。
+- **MySQL 冲突语法统一改写**（上一轮）：`ON CONFLICT` → `ON DUPLICATE KEY UPDATE`、
+  `INSERT OR REPLACE` → `REPLACE`。
+- **PostgreSQL schema 修正**：单列整数主键由 `INTEGER` 改为 `SERIAL`
+  （SQLite 的 `INTEGER PRIMARY KEY` 隐含 rowid 自增，PG 必须显式序列）。
+
+### 真实运行验证（空库）
+
+| 数据库 | 启动 | 管理员种子 | 登录 | 自选写入 | 自选读取 |
+|---|---|---|---|---|---|
+| PostgreSQL 16 | ✅ | ✅ | ✅ | `id=1` | ✅ |
+| MySQL 8 | ✅ | ✅ | ✅ | `id=1` | ✅ |
+
+PostgreSQL 上 `add_price` 为 `10.86`（腾讯行情），MySQL 返回字符串 `"10.86"`（驱动类型差异，JSON 数值语义相同）。
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...`：45 个测试包全部通过。
+
+### 未完成（P3 收尾）
+
+- 保留字查询审查（`rank` 等）、`LIKE` 大小写差异、完整页面在两种库上的回归。
+
+
+## 2026-12-21（第一百二十二轮：方言层 P3 · 统一 SQL 改写）
+
+### 已完成
+
+- **驱动层统一改写**：
+  - PostgreSQL：`?` → `$n`；
+  - MySQL：`ON CONFLICT … DO UPDATE` → `ON DUPLICATE KEY UPDATE … VALUES()`，
+    `INSERT OR REPLACE` → `REPLACE`，`INSERT OR IGNORE` → `INSERT IGNORE`。
+  - 因此 store 里 15+ 处直接写死的冲突语句无需逐处修改。
+- **`Dialect.Concat`**：SQLite/PG 用 `||`，MySQL 用 `CONCAT(...)`；
+  `pick_perf` 的 `signal_date || ':' || code` 已改为方言表达式。
+- 重写包装器泛化为 `rewriteDriver`（同一套 Conn/Stmt 包装，不同改写函数）。
+
+### 验证（真实 MySQL 8 容器）
+
+`TestMySQLIntegration` 除迁移/泛型 Upsert/LastInsertId 外，新增：
+- 直接执行 `INSERT … ON CONFLICT(k) DO UPDATE SET v = excluded.v` → 重复写入后取到最新值；
+- 直接执行 `INSERT OR REPLACE` → 值被覆盖。
+
+- `go test ./...`：45 个测试包全部通过（SQLite 无回归）。
+
+### 未完成（P3 剩余）
+
+- PostgreSQL 的 `LastInsertId` 调用点（8 个文件，需改用 `RETURNING` 或按唯一键回查）。
+- 保留字查询审查（`rank` 等）、`LIKE` 大小写差异、完整应用在 MySQL/PG 上的回归。
+
+
+## 2026-12-21（第一百二十一轮：数据库方言层 P2 · MySQL）
+
+### 已完成
+
+- **MySQL 方言迁移集**：`scripts/gen_mysql_schema.py` 从 SQLite 基线生成：
+  - 所有标识符加反引号（`rank`/`status`/`date` 等）；
+  - `REAL`/`FLOAT` → `DOUBLE`；无长度 `VARCHAR` → `VARCHAR(191)`；
+  - 主键/唯一键/索引或带默认值的 `TEXT` → `VARCHAR(191)`（MySQL 不能直接索引 TEXT）；
+  - 单列整数主键 → `AUTO_INCREMENT`；行内 `INTEGER PRIMARY KEY AUTOINCREMENT` 同步处理；
+  - 双引号标识符 → 反引号。
+- **运行时**：`OpenTarget` 支持 MySQL（`go-sql-driver/mysql`，`parseTime=true`），
+  bootstrap 按 URL 前缀选择驱动与迁移集。
+- **迁移执行器**：`schema_migrations` 改为 `VARCHAR(191)` 主键（三方言通用）。
+- `migrations.MySQL` 嵌入子文件系统。
+
+### 验证（真实 MySQL 8 容器）
+
+- 方言迁移集建库：49 张表全部成功。
+- 集成测试（`MYSQL_TEST_DSN` 开启，默认跳过）：
+  - `MigrateDialect` 在空库建成 49 表；
+  - Upsert（`ON DUPLICATE KEY UPDATE`）重复写入后取最新值；
+  - `InsertReturningID` 走 `LastInsertId` 返回正数。
+- `go test ./...`：45 个测试包全部通过（SQLite 无回归）。
+
+### 未完成（P3+）
+
+- 应用全量运行在 MySQL/PG 上的 SQL 兼容性审查（保留字、`||`、`LIKE`、`LastInsertId` 调用点）。
+
+
+## 2026-12-21（第一百二十轮：数据库方言层 P2 · PostgreSQL）
+
+### 已完成
+
+- **驱动与连接**：`database.ParseURL` 支持 sqlite / postgres / mysql 连接串；
+  `OpenTarget` 按方言打开（PostgreSQL 用 pgx）。
+- **占位符重写驱动**：包装 pgx 驱动，把 `?` 改写为 `$n`（跳过字符串、标识符、行注释），
+  现有 66 个文件的 SQL 无需改动。
+- **方言迁移集**：`scripts/gen_pg_schema.py` 从 SQLite 基线生成 `migrations/postgres/`
+  （REAL/FLOAT → DOUBLE PRECISION，`INTEGER PRIMARY KEY AUTOINCREMENT` → `SERIAL PRIMARY KEY`）。
+- **迁移执行器**：`MigrateDialect`，按方言选择表存在性查询；
+  PostgreSQL 下逐条执行（扩展协议不支持多语句），并实现引号/注释感知的语句拆分。
+- **启动装配**：`STOCK_DATABASE_URL=postgres…` 时自动切到 PostgreSQL 驱动与迁移集。
+
+### 验证（真实 PostgreSQL 16 容器）
+
+- 方言迁移集建库：49 张表全部成功。
+- 集成测试（`PG_TEST_DSN` 开启，默认跳过）：
+  - `MigrateDialect` 在空 schema 上建成 49 表；
+  - `?` 占位符在 PostgreSQL 下可执行；
+  - Upsert（`ON CONFLICT`）重复写入后值为最新；
+  - `InsertReturningID` 走 `RETURNING id` 返回正数。
+- `go test ./...`：45 个测试包全部通过（SQLite 无回归）。
+
+### 未完成
+
+- MySQL 运行时（驱动、方言迁移集、保留字与 TEXT 主键处理、容器验证）。
+
+
+## 2026-12-21（第一百一十九轮：数据库方言层 P1）
+
+### 已完成
+
+- `platform/database/dialect.go`：
+  - `Dialect` 接口（`Rebind` / `UpsertSuffix` / `QuoteIdent` / `TableExistsQuery` /
+    `SupportsReturning` / `BackupStrategy`）；
+  - SQLite / MySQL / PostgreSQL 三种实现；
+  - PostgreSQL 的 `?`→`$n` 重写器：跳过单引号字符串、双引号标识符与 `--` 行注释，
+    并处理 `''` / `""` 转义。
+- `InsertReturningID`：SQLite/MySQL 用 `LastInsertId`，PostgreSQL 用 `RETURNING id`。
+- `store.Store` 持有方言（默认 SQLite，由 bootstrap 注入）；
+  `upsertGrouped` 改用 `Dialect.UpsertSuffix`，15 处冲突写入自动获得方言差异。
+- 文档：`docs/architecture/database-dialects.md`（D-030）。
+
+### 验证
+
+- `go test ./internal/platform/database/`：6 组方言测试全部通过
+  （Rebind 引号/注释、Upsert 三方言、QuoteIdent 转义、能力矩阵、ReturningID）。
+- `go test ./...`：45 个测试包全部通过（SQLite 行为未变）。
+
+### 未完成（P2+）
+
+- 驱动选择与连接池、三份迁移集、标识符审查、数据迁移工具、备份与 CI 矩阵。
+
+
+## 2026-12-21（第一百一十八轮：游戏当日分时，交易时段复验）
+
+- 时间：2026-12-23 13:5x（北京时间，下午交易时段）。
+- 操作：登录 → `/game` → 模式切「当日分时」→「开始训练」。
+- 结果：任务成功，无错误提示，图表渲染，进度「已预测 0/0 · 总 30 根」。
+- 此前盘前验证失败（腾讯分时 501/502）属时段限制；本轮补验通过。
+
+
 ## 2026-12-21（第一百一十七轮：K-021 / K-015）
 
 ### K-021

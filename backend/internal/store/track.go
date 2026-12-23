@@ -372,12 +372,8 @@ func (s *Store) AddTrackPool(ctx context.Context, row map[string]any) (int64, er
 		ph = append(ph, "?")
 		args = append(args, v)
 	}
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO track_pool(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(ph, ", ")+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // DistinctTrackZTDates 返回已入过池的涨停日集合。
@@ -485,7 +481,7 @@ func (s *Store) ListPickPerf(ctx context.Context, f PickPerfFilter, limit, offse
 	args = append(args, limit, max(0, offset))
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT * FROM strategy_pick_perf`+where+
-			` ORDER BY signal_date, strategy, score DESC LIMIT ? OFFSET ?`, args...)
+			` ORDER BY signal_date, strategy, COALESCE(score, -1e9) DESC, code LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, err
 	}

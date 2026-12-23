@@ -8,8 +8,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/config"
@@ -47,20 +49,41 @@ func New(ctx context.Context) (*App, error) {
 
 	log := logger.NewFromEnv()
 
-	dbPath, err := cfg.SQLitePath()
+	// 数据库：默认 SQLite；配置 PostgreSQL 时切换驱动与迁移集。
+	rawDBURL := strings.TrimSpace(cfg.Database.URL)
+	var (
+		db           *sql.DB
+		dialect      database.Dialect
+		migrationsFS fs.FS
+		dbPath       string
+	)
+	switch lower := strings.ToLower(rawDBURL); {
+	case strings.HasPrefix(lower, "postgres"):
+		db, dialect, err = database.OpenTarget(ctx, rawDBURL, 10, 5, 0)
+		migrationsFS = migrations.Postgres
+	case strings.HasPrefix(lower, "mysql"):
+		db, dialect, err = database.OpenTarget(ctx, rawDBURL, 10, 5, 0)
+		migrationsFS = migrations.MySQL
+	default:
+		dbPath, err = cfg.SQLitePath()
+		if err != nil {
+			return nil, err
+		}
+		db, err = database.Open(dbPath)
+		dialect = database.SQLiteDialect()
+		migrationsFS = migrations.FS
+	}
 	if err != nil {
 		return nil, err
 	}
-	db, err := database.Open(dbPath)
-	if err != nil {
-		return nil, err
-	}
-	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+	if err := database.MigrateDialect(ctx, db, migrationsFS, dialect); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 
-	authSvc := auth.NewService(auth.NewSQLRepository(db), auth.Config{
+	authRepo := auth.NewSQLRepository(db)
+	authRepo.SetDialect(dialect)
+	authSvc := auth.NewService(authRepo, auth.Config{
 		AdminEmail:    cfg.Admin.Email,
 		AdminPassword: cfg.Admin.Password,
 	})
@@ -73,7 +96,10 @@ func New(ctx context.Context) (*App, error) {
 	market := tdx.New(os.Getenv("TDX_ADDR"))
 
 	dataStore := store.New(db)
-	dataStore.SetDatabasePath(dbPath)
+	if dbPath != "" {
+		dataStore.SetDatabasePath(dbPath)
+	}
+	dataStore.SetDialect(dialect)
 
 	taskManager := tasks.NewManager(2 * time.Hour)
 
@@ -110,7 +136,11 @@ func New(ctx context.Context) (*App, error) {
 		scheduler.Start()
 		log.Info("后台调度已启动", "jobs", scheduler.Len())
 	}
-	log.Info("应用初始化完成", "addr", cfg.Server.Addr, "db", dbPath)
+	dbLabel := dbPath
+	if dbLabel == "" {
+		dbLabel = dialect.Name()
+	}
+	log.Info("应用初始化完成", "addr", cfg.Server.Addr, "db", dbLabel, "dialect", dialect.Name())
 	return &App{Config: cfg, Log: log, DB: db, Market: market, Cache: cacheClient,
 		Tasks: taskManager, Jobs: scheduler, Server: server}, nil
 }

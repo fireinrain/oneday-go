@@ -59,7 +59,7 @@ func (s *Store) RebuildCallAuctionDailyStats(ctx context.Context, dates []string
 	}
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO call_auction_daily_stat(date, count, avg_gap, gap_up, gap_down, total_amount, total_vol)
-		SELECT date, COUNT(*), ROUND(AVG(gap_pct), 2),
+		SELECT date, COUNT(*), ROUND(CAST(AVG(gap_pct) AS DECIMAL(20,4)), 2),
 		       SUM(CASE WHEN gap_pct > 0 THEN 1 ELSE 0 END),
 		       SUM(CASE WHEN gap_pct < 0 THEN 1 ELSE 0 END),
 		       SUM(amount), SUM(vol)

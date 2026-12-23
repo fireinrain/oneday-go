@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 )
 
@@ -75,12 +76,8 @@ func (s *Store) SaveDiary(ctx context.Context, row map[string]any) (int64, error
 	placeholders = append(placeholders, "?", "?")
 	args = append(args, now, now)
 
-	res, err := tx.ExecContext(ctx,
+	id, err := s.insertID(ctx, tx,
 		`INSERT INTO diary(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(placeholders, ", ")+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
 	if err != nil {
 		return 0, err
 	}
@@ -112,7 +109,7 @@ type DiaryFilter struct {
 	Tag   string
 }
 
-func (f DiaryFilter) where() (string, []any) {
+func (f DiaryFilter) where(d database.Dialect) (string, []any) {
 	clauses := make([]string, 0, 4)
 	args := make([]any, 0, 4)
 	if f.Start != "" {
@@ -128,7 +125,7 @@ func (f DiaryFilter) where() (string, []any) {
 		args = append(args, f.Mood)
 	}
 	if f.Tag != "" {
-		clauses = append(clauses, "tags LIKE ?")
+		clauses = append(clauses, d.ILike("tags", "?"))
 		args = append(args, "%"+f.Tag+"%")
 	}
 	if len(clauses) == 0 {
@@ -139,7 +136,7 @@ func (f DiaryFilter) where() (string, []any) {
 
 // ListDiaries 返回按日期倒序的分页列表。
 func (s *Store) ListDiaries(ctx context.Context, f DiaryFilter, limit, offset int) ([]map[string]any, error) {
-	where, args := f.where()
+	where, args := f.where(s.Dialect())
 	args = append(args, limit, offset)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT * FROM diary`+where+` ORDER BY date DESC LIMIT ? OFFSET ?`, args...)
@@ -152,7 +149,7 @@ func (s *Store) ListDiaries(ctx context.Context, f DiaryFilter, limit, offset in
 
 // CountDiaries 返回满足条件的总数。
 func (s *Store) CountDiaries(ctx context.Context, f DiaryFilter) (int, error) {
-	where, args := f.where()
+	where, args := f.where(s.Dialect())
 	var n int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM diary`+where, args...).Scan(&n); err != nil {
 		return 0, err

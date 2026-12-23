@@ -15,14 +15,10 @@ var gameSessionColumns = map[string]bool{
 
 // CreateGameSession 新建训练会话。
 func (s *Store) CreateGameSession(ctx context.Context, capital float64, days int) (int64, error) {
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO game_session(code, name, capital, days, day_index, position, cash, cost_basis, status, created_at)
 		 VALUES('', '', ?, ?, 0, 0, ?, 0, 'active', ?)`,
 		capital, days, capital, s.now().Format("2006-01-02T15:04:05"))
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // UpdateGameSession 按白名单更新会话字段。

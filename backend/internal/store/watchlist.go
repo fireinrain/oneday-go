@@ -146,14 +146,10 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 		if prices != nil {
 			ap = prices[code]
 		}
-		r, err := tx.ExecContext(ctx,
+		id, err := s.insertID(ctx, tx,
 			`INSERT INTO watchlist(code, name, kind, sort_order, add_price, created_at, updated_at)
 			 VALUES(?, ?, 'stock', ?, ?, ?, ?)`,
 			code, names[code], maxOrder+i+1, ap, now, now)
-		if err != nil {
-			return res, err
-		}
-		id, err := r.LastInsertId()
 		if err != nil {
 			return res, err
 		}
@@ -223,13 +219,9 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 			res.GroupsReused++
 		} else {
 			gmax++
-			r, err := tx.ExecContext(ctx,
+			gid, err = s.insertID(ctx, tx,
 				`INSERT INTO watchlist_group(name, sort_order, created_at, updated_at) VALUES(?, ?, ?, ?)`,
 				g.Name, gmax, now, now)
-			if err != nil {
-				return res, err
-			}
-			gid, err = r.LastInsertId()
 			if err != nil {
 				return res, err
 			}
@@ -282,14 +274,10 @@ func (s *Store) AddWatchlist(ctx context.Context, code, name, kind string, addPr
 		return 0, err
 	}
 	now := s.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO watchlist(code, name, kind, sort_order, add_price, created_at, updated_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		code, name, kind, maxOrder+1, addPrice, now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // RemoveWatchlist 删除单条自选。
@@ -414,13 +402,9 @@ func (s *Store) CreateWatchlistGroup(ctx context.Context, name string) (int64, e
 		return 0, err
 	}
 	now := s.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO watchlist_group(name, sort_order, created_at, updated_at) VALUES(?, ?, ?, ?)`,
 		name, maxOrder+1, now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // UpdateWatchlistGroup 更新名称/排序；无字段返回 (false, nil)。

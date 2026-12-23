@@ -20,15 +20,11 @@ func (s *Store) SaveBacktestRun(ctx context.Context, strategy, from, to string,
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.db.ExecContext(ctx,
+	return s.insertID(ctx, s.db,
 		`INSERT INTO backtest_runs(strategy, date_from, date_to, params_json, metrics_json, created_at)
 		 VALUES(?, ?, ?, ?, ?, ?)`,
 		strategy, from, to, paramsJSON, metricsJSON,
 		s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"))
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 // RecentBacktestRuns 返回最近的回测记录（id 倒序）。

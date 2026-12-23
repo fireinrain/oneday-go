@@ -39,7 +39,8 @@ func (s *Store) PickPerfSummary(ctx context.Context, start, end string, onlyTrad
 			MAX(%[1]s) AS best_%[1]s, MIN(%[1]s) AS worst_%[1]s,
 			AVG(%[2]s) AS net_%[1]s`, c, net)
 	}
-	sel.WriteString(", COUNT(DISTINCT signal_date) AS days, COUNT(DISTINCT signal_date || ':' || code) AS unique_pairs")
+	sel.WriteString(", COUNT(DISTINCT signal_date) AS days, COUNT(DISTINCT " +
+		s.Dialect().Concat("signal_date", "':'", "code") + ") AS unique_pairs")
 
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+sel.String()+` FROM strategy_pick_perf WHERE `+strings.Join(clauses, " AND ")+
@@ -134,12 +135,14 @@ func (s *Store) PickPerfOverlap(ctx context.Context, start, end string) ([]map[s
 		ovArgs = append(ovArgs, end, end)
 	}
 
+	// both 是 PG / MySQL 的保留字，必须按方言引用。
+	bothCol := s.Dialect().QuoteIdent("both")
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT a.strategy AS s1, b.strategy AS s2, COUNT(*) AS both
+		`SELECT a.strategy AS s1, b.strategy AS s2, COUNT(*) AS `+bothCol+`
 		 FROM strategy_pick_perf a JOIN strategy_pick_perf b
 		   ON a.signal_date = b.signal_date AND a.code = b.code AND a.strategy < b.strategy
 		 WHERE `+strings.Join(base, " AND ")+`
-		 GROUP BY a.strategy, b.strategy ORDER BY both DESC`, ovArgs...)
+		 GROUP BY a.strategy, b.strategy ORDER BY `+bothCol+` DESC, a.strategy, b.strategy`, ovArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +163,7 @@ func (s *Store) PickPerfOverlap(ctx context.Context, start, end string) ([]map[s
 
 	singles := make(map[string]int)
 	singleRows, err := s.db.QueryContext(ctx,
-		`SELECT strategy, COUNT(DISTINCT signal_date || ':' || code) AS n
+		`SELECT strategy, COUNT(DISTINCT `+s.Dialect().Concat("signal_date", "':'", "code")+`) AS n
 		 FROM strategy_pick_perf WHERE `+strings.Join(singleClauses, " AND ")+` GROUP BY strategy`,
 		args...)
 	if err != nil {
@@ -376,7 +379,7 @@ func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []stri
 		updates := make([]string, 0, len(cols))
 		for _, c := range cols {
 			if !conflictSet[c] {
-				updates = append(updates, c+" = excluded."+c)
+				updates = append(updates, c)
 			}
 		}
 		ph := "(" + strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",") + ")"
@@ -398,7 +401,7 @@ func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []stri
 			query := `INSERT INTO ` + table + `(` + strings.Join(cols, ", ") + `) VALUES ` +
 				strings.Join(values, ",")
 			if len(updates) > 0 {
-				query += ` ON CONFLICT(` + strings.Join(conflict, ", ") + `) DO UPDATE SET ` + strings.Join(updates, ", ")
+				query += " " + s.Dialect().UpsertSuffix(conflict, updates)
 			}
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err

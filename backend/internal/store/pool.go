@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -96,6 +97,15 @@ func scanRows(rows *sql.Rows) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// MySQL 文本协议把数值列也返回成 []byte；按列类型还原，保证三种方言的
+	// JSON 契约一致（数字仍是数字）。
+	colTypes, _ := rows.ColumnTypes()
+	typeNames := make([]string, len(cols))
+	for i := range cols {
+		if i < len(colTypes) {
+			typeNames[i] = colTypes[i].DatabaseTypeName()
+		}
+	}
 	out := make([]map[string]any, 0, 64)
 	for rows.Next() {
 		vals := make([]any, len(cols))
@@ -108,11 +118,7 @@ func scanRows(rows *sql.Rows) ([]map[string]any, error) {
 		}
 		m := make(map[string]any, len(cols))
 		for i, col := range cols {
-			if b, ok := vals[i].([]byte); ok {
-				m[col] = string(b)
-			} else {
-				m[col] = vals[i]
-			}
+			m[col] = convertColumnValue(vals[i], typeNames[i])
 		}
 		out = append(out, m)
 	}
@@ -332,4 +338,26 @@ func (s *Store) UpdateLimitUpReasons(ctx context.Context, date string, reasons m
 		}
 	}
 	return updated, tx.Commit()
+}
+
+// convertColumnValue 把驱动返回的 []byte 按列类型还原为数字或字符串。
+func convertColumnValue(v any, dbType string) any {
+	b, ok := v.([]byte)
+	if !ok {
+		return v
+	}
+	s := string(b)
+	switch strings.ToUpper(dbType) {
+	case "INT", "INTEGER", "BIGINT", "SMALLINT", "MEDIUMINT", "TINYINT",
+		"INT UNSIGNED", "BIGINT UNSIGNED", "SMALLINT UNSIGNED", "MEDIUMINT UNSIGNED", "TINYINT UNSIGNED",
+		"INT8", "INT4", "INT2", "SERIAL", "BIGSERIAL":
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n
+		}
+	case "DOUBLE", "FLOAT", "REAL", "DECIMAL", "NUMERIC", "FLOAT8", "FLOAT4":
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+	}
+	return s
 }

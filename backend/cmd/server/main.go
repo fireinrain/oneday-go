@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,6 +13,13 @@ import (
 )
 
 func main() {
+	// 可选调试端口：PPROF_ADDR=:6060 时开放 /debug/pprof（默认关闭）。
+	if addr := os.Getenv("PPROF_ADDR"); addr != "" {
+		go func() {
+			_ = http.ListenAndServe(addr, http.DefaultServeMux)
+		}()
+	}
+
 	app, err := bootstrap.New(context.Background())
 	if err != nil {
 		// 启动早期还没有日志器，直接写 stderr。

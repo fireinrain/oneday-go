@@ -1,0 +1,48 @@
+name: db-matrix
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  dialects:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pass
+          POSTGRES_DB: ffs
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: pass
+          MYSQL_DATABASE: ffs
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -ppass"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: 全量测试（SQLite）
+        working-directory: backend
+        run: go test ./...
+
+      - name: PostgreSQL 集成测试
+        working-directory: backend
+        run: PG_TEST_DSN='postgres://postgres:pass@127.0.0.1:5432/ffs?sslmode=disable' go test ./internal/platform/database -run TestPostgresIntegration -v
+
+      - name: MySQL 集成测试
+        working-directory: backend
+        run: MYSQL_TEST_DSN='mysql://root:pass@127.0.0.1:3306/ffs' go test ./internal/platform/database -run TestMySQLIntegration -v

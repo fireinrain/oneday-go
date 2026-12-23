@@ -7,6 +7,7 @@
 | [architecture/overview.md](architecture/overview.md) | 总体架构、分层与依赖方向 |
 | [architecture/backend.md](architecture/backend.md) | 后端目录、模块模板、中间件、错误模型 |
 | [architecture/deployment.md](architecture/deployment.md) | 单二进制、Docker 镜像、CI/CD |
+| [architecture/database-dialects.md](architecture/database-dialects.md) | SQLite/MySQL/PostgreSQL 方言设计与分阶段计划 |
 
 ## API
 

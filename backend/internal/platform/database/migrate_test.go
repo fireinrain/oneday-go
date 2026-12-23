@@ -31,7 +31,7 @@ func TestMigrateFreshAndLegacy(t *testing.T) {
 		if err := Migrate(ctx, db, fsys); err != nil {
 			t.Fatalf("Migrate again: %v", err)
 		}
-		if ok, _ := tableExists(ctx, db, "users"); !ok {
+		if ok, _ := tableExists(ctx, db, SQLiteDialect(), "users"); !ok {
 			t.Fatal("users 表未创建")
 		}
 		var n int

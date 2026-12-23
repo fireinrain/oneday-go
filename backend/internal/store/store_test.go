@@ -152,3 +152,24 @@ func TestYesterdayZTPerf(t *testing.T) {
 		t.Fatalf("detail = %v", items)
 	}
 }
+
+func TestConvertColumnValue(t *testing.T) {
+	cases := []struct {
+		in     any
+		dbType string
+		want   any
+	}{
+		{[]byte("5"), "INT", int64(5)},
+		{[]byte("7.584"), "DOUBLE", 7.584},
+		{[]byte("航天发展"), "VARCHAR", "航天发展"},
+		{[]byte("20261204"), "DATE", "20261204"},
+		{nil, "INT", nil},
+		{int64(3), "INT", int64(3)},
+		{[]byte("bad"), "INT", "bad"},
+	}
+	for _, tc := range cases {
+		if got := convertColumnValue(tc.in, tc.dbType); got != tc.want {
+			t.Errorf("convertColumnValue(%v, %s) = %#v, want %#v", tc.in, tc.dbType, got, tc.want)
+		}
+	}
+}
