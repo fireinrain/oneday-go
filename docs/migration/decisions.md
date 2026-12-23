@@ -246,3 +246,12 @@
   - schema 按方言维护迁移集，并提供数据迁移/校验工具。
 - **影响**：D-013 的「不实现其他方言」被修订；在 P2 之前仍只有 SQLite 可运行。
 - **设计文档**：`docs/architecture/database-dialects.md`（含障碍清单、接口、兼容性矩阵、P1~P5 计划）。
+
+## D-031 通达信库升级到 injoyai/tdx v2
+
+- **背景**：v1.0.0 是接入时的版本；v2 是新的模块路径 `github.com/injoyai/tdx/v2`（v2.3.0），
+  API 重新设计（`StConn`/`queries`、统一 `GetKline*`、`Close`），结果单位也改为规范化单位。
+- **选择**：迁移到 v2，适配器对外契约（`marketdata` 接口与单位）保持不变。
+- **验证**：先用 v1 记录黄金样本（Codes/Quotes/DailyKline/Range/IndexAmount），
+  再用 v2 重跑并逐值比对，结果完全一致；v1 依赖已移除。
+- **影响**：唯一改动点是 `platform/marketdata/tdx`；业务层通过接口隔离，无需修改。

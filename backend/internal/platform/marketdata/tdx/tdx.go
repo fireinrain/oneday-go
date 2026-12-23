@@ -1,13 +1,19 @@
 // Package tdx 实现基于通达信协议的行情数据源（首选数据源）。
+//
+// 使用 injoyai/tdx v2。适配器的对外契约（marketdata 接口）保持不变：
+// v2 已统一价格单位为元、成交量为最小单位（股票为股），这里统一换算回
+// 本项目的既有单位（价格元、成交量手），并用黄金样本对照验证。
 package tdx
 
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
+	"time"
 
-	tdxlib "github.com/injoyai/tdx"
-	"github.com/injoyai/tdx/protocol"
+	tdxlib "github.com/injoyai/tdx/v2"
+	"github.com/injoyai/tdx/v2/protocol"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
@@ -15,12 +21,11 @@ import (
 
 // marketClient 是适配器用到的通达信客户端能力（便于离线测试）。
 type marketClient interface {
-	GetCodeAll(protocol.Exchange) (*protocol.CodeResp, error)
-	GetQuote(codes ...string) (protocol.QuotesResp, error)
-	GetKlineDay(code string, start, count uint16) (*protocol.KlineResp, error)
-	GetKlineDayUntil(code string, f func(k *protocol.Kline) bool) (*protocol.KlineResp, error)
-	GetIndexDayUntil(code string, f func(k *protocol.Kline) bool) (*protocol.KlineResp, error)
-	CloseAll() error
+	GetCodeAll(protocol.Exchange) (*tdxlib.CodeResp, error)
+	GetQuote(codes ...string) ([]tdxlib.Quote, error)
+	GetKlineDay(code string, start, count uint16) (*tdxlib.KlineResp, error)
+	GetKlineDayUntil(code string, stop func(tdxlib.Kline) bool) (*tdxlib.KlineResp, error)
+	Close() error
 }
 
 // Provider 通过通达信行情服务器提供数据。
@@ -38,7 +43,7 @@ func New(addr string) *Provider {
 	p := &Provider{addr: addr}
 	p.dial = func(ctx context.Context) (marketClient, error) {
 		var (
-			c   *tdxlib.Client
+			c   *tdxlib.StConn
 			err error
 		)
 		if p.addr == "" {
@@ -87,15 +92,17 @@ func (p *Provider) Codes(ctx context.Context, ex marketdata.Exchange) ([]marketd
 	}
 	out := make([]marketdata.Security, 0, len(resp.List))
 	for _, item := range resp.List {
-		if item == nil {
+		if item.Instrument.Code == "" {
 			continue
 		}
-		out = append(out, marketdata.Security{Code: item.Code, Name: item.Name, Exchange: ex})
+		out = append(out, marketdata.Security{
+			Code: item.Instrument.Code, Name: item.Name, Exchange: ex,
+		})
 	}
 	return out, nil
 }
 
-// Quotes 返回实时盘口。
+// Quotes 返回实时盘口。v2 的价格已是元，成交量是股 → 换算为手。
 func (p *Provider) Quotes(ctx context.Context, codes ...string) ([]marketdata.Quote, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -110,20 +117,20 @@ func (p *Provider) Quotes(ctx context.Context, codes ...string) ([]marketdata.Qu
 	}
 	out := make([]marketdata.Quote, 0, len(resp))
 	for _, q := range resp {
-		if q == nil || q.Kline == nil {
-			continue
+		code := q.Instrument.Code
+		var amount float64
+		if q.Standard != nil && q.Standard.Kline != nil {
+			amount = q.Standard.Kline.Amount
 		}
-		k := q.Kline
 		out = append(out, marketdata.Quote{
-			Code:   q.Code,
-			Last:   k.Close.Float64(),
-			Open:   k.Open.Float64(),
-			High:   k.High.Float64(),
-			Low:    k.Low.Float64(),
-			Close:  k.Last.Float64(),
-			Volume: k.Volume,
-			Amount: k.Amount.Float64(),
-			Time:   k.Time,
+			Code:   code,
+			Last:   q.Price,
+			Open:   q.Open,
+			High:   q.High,
+			Low:    q.Low,
+			Close:  q.PreClose,
+			Volume: sharesToLots(q.Volume),
+			Amount: amount,
 		})
 	}
 	return out, nil
@@ -145,23 +152,7 @@ func (p *Provider) DailyKline(ctx context.Context, code string, start, count int
 	if err != nil {
 		return nil, fmt.Errorf("tdx: 获取日 K 线 %s: %w", code, err)
 	}
-	out := make([]marketdata.DailyBar, 0, len(resp.List))
-	for _, k := range resp.List {
-		if k == nil {
-			continue
-		}
-		out = append(out, marketdata.DailyBar{
-			Code:   code,
-			Time:   k.Time,
-			Open:   k.Open.Float64(),
-			High:   k.High.Float64(),
-			Low:    k.Low.Float64(),
-			Close:  k.Close.Float64(),
-			Volume: k.Volume,
-			Amount: k.Amount.Float64(),
-		})
-	}
-	return out, nil
+	return toDailyBars(code, resp.List), nil
 }
 
 // Close 释放行情连接。
@@ -171,13 +162,12 @@ func (p *Provider) Close() error {
 	if p.client == nil {
 		return nil
 	}
-	err := p.client.CloseAll()
+	err := p.client.Close()
 	p.client = nil
 	return err
 }
 
 // IndexAmount 返回指数某日成交额（元）。找不到返回 nil。
-// 通过逐页拉取日线并在目标日期处停止，避免全量历史传输。
 func (p *Provider) IndexAmount(ctx context.Context, code, date string) (*float64, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -186,17 +176,17 @@ func (p *Provider) IndexAmount(ctx context.Context, code, date string) (*float64
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetIndexDayUntil(code, func(k *protocol.Kline) bool {
-		return k.Time.In(timeutil.CN).Format(timeutil.DateLayout) <= date
+	resp, err := c.GetKlineDayUntil(code, func(k tdxlib.Kline) bool {
+		return klineDate(k) <= date
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tdx: 获取指数日线 %s: %w", code, err)
 	}
 	for _, k := range resp.List {
-		if k.Time.In(timeutil.CN).Format(timeutil.DateLayout) != date {
+		if klineDate(k) != date || k.Amount == nil {
 			continue
 		}
-		v := k.Amount.Float64()
+		v := *k.Amount
 		if v <= 0 {
 			return nil, nil
 		}
@@ -206,7 +196,6 @@ func (p *Provider) IndexAmount(ctx context.Context, code, date string) (*float64
 }
 
 // DailyKlineRange 返回 [startDate, endDate] 的日线（升序）。
-// 通过 GetKlineDayUntil 在目标起点处停止，避免全量历史传输。
 func (p *Provider) DailyKlineRange(ctx context.Context, code, startDate, endDate string) ([]marketdata.DailyBar, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -215,26 +204,65 @@ func (p *Provider) DailyKlineRange(ctx context.Context, code, startDate, endDate
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetKlineDayUntil(code, func(k *protocol.Kline) bool {
-		return k.Time.In(timeutil.CN).Format(timeutil.DateLayout) <= startDate
+	resp, err := c.GetKlineDayUntil(code, func(k tdxlib.Kline) bool {
+		return klineDate(k) <= startDate
 	})
 	if err != nil {
 		return nil, fmt.Errorf("tdx: 获取日线 %s: %w", code, err)
 	}
-	out := make([]marketdata.DailyBar, 0, len(resp.List))
-	for _, k := range resp.List {
-		d := k.Time.In(timeutil.CN).Format(timeutil.DateLayout)
+	bars := toDailyBars(code, resp.List)
+	out := make([]marketdata.DailyBar, 0, len(bars))
+	for _, b := range bars {
+		d := b.Time.In(timeutil.CN).Format(timeutil.DateLayout)
 		if d < startDate || d > endDate {
 			continue
 		}
-		out = append(out, marketdata.DailyBar{
-			Code: code, Time: k.Time,
-			Open: k.Open.Float64(), High: k.High.Float64(),
-			Low: k.Low.Float64(), Close: k.Close.Float64(),
-			Volume: k.Volume, Amount: k.Amount.Float64(),
-		})
+		out = append(out, b)
 	}
 	return out, nil
+}
+
+// toDailyBars 统一换算：价格元、成交量手、成交额元。
+func toDailyBars(code string, list []tdxlib.Kline) []marketdata.DailyBar {
+	out := make([]marketdata.DailyBar, 0, len(list))
+	for _, k := range list {
+		ts, err := parseKlineTime(k.Time)
+		if err != nil {
+			continue
+		}
+		amount := 0.0
+		if k.Amount != nil {
+			amount = *k.Amount
+		}
+		out = append(out, marketdata.DailyBar{
+			Code: code, Time: ts,
+			Open: k.Open, High: k.High, Low: k.Low, Close: k.Close,
+			Volume: sharesToLots(k.Volume), Amount: amount,
+		})
+	}
+	return out
+}
+
+// sharesToLots 最小单位（股/份/张）→ 手（v1 口径）。
+//
+// 实测 v1/v2 比值：股票、ETF、LOF 均为 100（可转债样本无数据，未证实）。
+func sharesToLots(v int64) int64 { return v / 100 }
+
+func klineDate(k tdxlib.Kline) string {
+	if len(k.Time) >= 10 {
+		// v2 给的是 YYYY-MM-DD，本项目其余日期都是紧凑 YYYYMMDD。
+		return strings.ReplaceAll(k.Time[:10], "-", "")
+	}
+	return k.Time
+}
+
+func parseKlineTime(raw string) (time.Time, error) {
+	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02"} {
+		if t, err := time.ParseInLocation(layout, raw, timeutil.CN); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("tdx: 无法解析时间 %q", raw)
 }
 
 // 能力断言：业务模块应按需接收小接口，而不是整个适配器。

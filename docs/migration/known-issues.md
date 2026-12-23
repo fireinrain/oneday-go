@@ -7,7 +7,7 @@
 | 编号 | 类别 | 描述 | 状态 |
 |---|---|---|---|
 | K-003 | 数据库 | 原项目支持 MySQL / PostgreSQL | 已解决：三方言运行时 + 应用内备份（SQLite 物理快照；PG/MySQL 逻辑导出 data.sql + 方言 schema + manifest） |
-| K-010 | 依赖 | 同花顺原生 SDK（glibc）不可用于 Go | 已确认：tdx/东财替代，独有数据维持 503（D-018） |
+| K-010 | 依赖 | 同花顺原生 SDK（glibc）不可用于 Go | 已确认：tdx/东财替代，独有数据维持 503（D-018）。已评估 `angYuHao/go-thsdk`：仍是 cgo + `hq.so` 原生组件，非纯 Go 替代，暂不采用 |
 | K-013 | 并发 | 后台任务池与 7 组调度都在进程内，多副本部署会重复执行 | 已确认单实例（D-014），多副本时再设计 |
 | K-019 | 部署 | 共享 SQLite 时进程必须同挂载命名空间 | 已写入 `architecture/deployment.md`，部署时遵守即可 |
 | K-022 | 兼容 | 原 `xuanxue/calendar/month` 的 `zt_count` 因字典推导引用自身而恒为 1；Go 返回真实计数（有意差异，待确认是否保留） | 已确认：保留 Go 正确值（D-022） |
