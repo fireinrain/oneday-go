@@ -293,3 +293,30 @@ func TestImport(t *testing.T) {
 		t.Fatal("超过 500 只应 400")
 	}
 }
+
+func TestRangeDataFetchesWhenNoLocalKline(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	ranges := func(_ context.Context, _ string) map[string]any {
+		if calls == 0 {
+			return map[string]any{"pct_5": nil, "pct_10": nil, "pct_30": nil, "pct_60": nil}
+		}
+		return map[string]any{"pct_5": 1.2, "ma_5": 10.0}
+	}
+	svc, _ := newTestService(t, nil, ranges, false)
+	svc.now = func() time.Time { return time.Date(2026, 1, 9, 16, 0, 0, 0, time.FixedZone("CN", 8*3600)) }
+	var ensured []string
+	svc.WithKlineEnsurer(func(_ context.Context, code, start, end string) error {
+		ensured = append(ensured, code+" "+start+" "+end)
+		calls++
+		return nil
+	})
+
+	data := svc.rangeData(ctx, "600000")
+	if len(ensured) != 1 || ensured[0] != "600000 20250713 20260109" {
+		t.Fatalf("ensured = %v", ensured)
+	}
+	if data["pct_5"] != 1.2 {
+		t.Fatalf("data = %v", data)
+	}
+}

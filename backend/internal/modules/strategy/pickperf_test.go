@@ -294,3 +294,17 @@ func TestRunDate(t *testing.T) {
 		t.Fatalf("snapshot = %d/%d", sigCount, tradeableCount)
 	}
 }
+
+func TestEnsureKlineRange(t *testing.T) {
+	var got []string
+	svc := &Service{ensureKlines: func(_ context.Context, code, start, end string) error {
+		got = append(got, code+" "+start+" "+end)
+		return nil
+	}}
+	svc.ensureKlineRange(context.Background(), []string{"600000", "000001"}, "20260101", "20260201")
+	if len(got) != 2 || got[0] != "600000 20260101 20260201" || got[1] != "000001 20260101 20260201" {
+		t.Fatalf("got = %v", got)
+	}
+	// 未注入时不应 panic。
+	(&Service{}).ensureKlineRange(context.Background(), []string{"600000"}, "20260101", "20260201")
+}

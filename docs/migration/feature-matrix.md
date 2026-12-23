@@ -12,8 +12,8 @@
 | 健康检查 | `main.py` | `transport/http/handler/health.go` | — | 测试通过 | `/api/health`、`/api/ready` |
 | 每日复盘 | `routers/review.py`, `review/engine.py` | `modules/review` | Review | 测试通过 | 5 个端点；成交额可补抓（官方源未迁移，约 0.1% 差异） |
 | 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 测试通过 | 9/9 套策略 + picker + `/pick` + pick-perf；回测由 `modules/backtest` 提供（缺 K 自动补抓见下） |
-| 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；外部补 K 未迁移（本轮补齐） |
-| 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；外部补 K 未迁移 |
+| 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；信号窗口缺 K 自动补拉（含空洞/信号日/80% 覆盖判定，K-041） |
+| 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；收益计算前缺 K 自动补拉 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
@@ -22,14 +22,14 @@
 | 市场情绪 | `routers/sentiment.py` | `modules/sentiment` | — | 测试通过 | AShareHub 抓取 + 缓存 + stale 回退；真实上游待联调 |
 | 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移 |
 | 盘面动态 | `routers/live.py`, `market_live.py` | `modules/live` + `hithink` | Live | 测试通过 | 7 个端点；同花顺 changes/popularity 接入官方 hithink，未配置 Key 时 503 |
-| 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码 |
+| 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码；区间涨幅缺 K 时补 180 天 |
 | 曾涨停观察 | `routers/zengzt.py` | `modules/zengzt` | Watchlist | 测试通过 | 15 交易日滚动、档位与次数 |
 | 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 测试通过 | 2/2 端点；观察池、懒补全、手动 backfill、凌晨重扫均已迁移 |
 | 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
 | 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
 | 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | dates/snapshot(AQS v2)/history/capture 已迁移；自由流通市值已迁移（K-035） |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
-| 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；无本地 K 线时不补抓 |
+| 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
 | 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算 |

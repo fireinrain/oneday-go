@@ -2,7 +2,7 @@
 //
 // 流程：T 日收盘出信号 → T+1 开盘验证买入（弱转强要求高开、低吸类要求区间、
 // 其他要求不深低开）→ T+2（或 hold_days 后）开盘卖出。
-// 与 Python 实现一样，信号 K 线的外部补拉不在 Go 版范围内。
+// 信号 K 线在缺失时可按需补拉（需注入 KlineEnsurer）。
 package backtest
 
 import (
@@ -11,6 +11,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/strategy"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
@@ -21,13 +22,103 @@ import (
 	sbase "github.com/fireinrain/fight-for-stock/backend/internal/strategy"
 )
 
+// KlineEnsurer 按需补齐个股日线；force=true 时无视本地最新日期重拉。
+type KlineEnsurer func(ctx context.Context, code, start, end string, force bool) error
+
 // Service 是回测业务逻辑。
 type Service struct {
-	store *store.Store
+	store  *store.Store
+	ensure KlineEnsurer
 }
 
 // NewService 创建服务。
 func NewService(st *store.Store) *Service { return &Service{store: st} }
+
+// WithKlineEnsurer 注入日线补抓器（信号窗口覆盖不足时使用）。
+func (s *Service) WithKlineEnsurer(f KlineEnsurer) *Service {
+	s.ensure = f
+	return s
+}
+
+const (
+	klineSpanDays   = 45
+	klineCoverRatio = 0.8
+)
+
+// ensureKlines 按信号窗口检查覆盖并补拉日线；单票失败不阻断整体回测。
+// 与 Python 一致的三条判定：末尾覆盖、该票信号日齐全、行数不低于交易日历期望的 80%。
+// 有意修正：信号日按个股分组（Python 误用全市场信号日），拉取窗口取 max(最晚信号+20, need_cover)。
+func (s *Service) ensureKlines(ctx context.Context, datesByCode map[string][]string, spanDays, holdDays int) {
+	if s.ensure == nil || len(datesByCode) == 0 {
+		return
+	}
+	codes := make([]string, 0, len(datesByCode))
+	for code := range datesByCode {
+		codes = append(codes, code)
+	}
+	sort.Strings(codes)
+
+	for _, code := range codes {
+		dates := append([]string(nil), datesByCode[code]...)
+		if len(dates) == 0 {
+			continue
+		}
+		sort.Strings(dates)
+		start := shiftDate(dates[0], -spanDays)
+		needCover := shiftDate(dates[len(dates)-1], holdDays+2)
+		end := shiftDate(dates[len(dates)-1], 20)
+		if needCover > end {
+			end = needCover
+		}
+
+		want := 0
+		if days, err := s.store.TradingDaysBetween(ctx, start, needCover); err == nil {
+			want = len(days) + 1
+		}
+		rows, err := s.store.KlineRange(ctx, code, start, end)
+		if err == nil && coversKlines(rows, dates, needCover, want) {
+			continue
+		}
+		_ = s.ensure(ctx, code, start, end, len(rows) > 0)
+	}
+}
+
+// coversKlines 判断已有日线是否够用：末尾覆盖、信号日齐全、行数 ≥ 期望的 80%。
+func coversKlines(rows []map[string]any, needDates []string, needCover string, want int) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	have := make(map[string]bool, len(rows))
+	maxDate := ""
+	for _, r := range rows {
+		d := dbval.String(r, "date")
+		have[d] = true
+		if d > maxDate {
+			maxDate = d
+		}
+	}
+	if maxDate < needCover {
+		return false
+	}
+	for _, d := range needDates {
+		if !have[d] {
+			return false
+		}
+	}
+	if want > 0 && len(rows) < int(float64(want)*klineCoverRatio) {
+		return false
+	}
+	return true
+}
+
+// shiftDate 对 YYYYMMDD 日期加减自然日；解析失败时原样返回。
+func shiftDate(date string, days int) string {
+	d, err := time.ParseInLocation("20060102", date, timeutil.CN)
+	if err != nil {
+		return date
+	}
+	return d.AddDate(0, 0, days).Format("20060102")
+}
 
 // Run 执行回测。buyRule: confirm；holdDays 默认 1。
 func (s *Service) Run(ctx context.Context, strategyName, from, to string,
@@ -81,6 +172,15 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 		}
 	}
 	sort.Strings(codes)
+	datesByCode := make(map[string][]string)
+	for _, sig := range tradable {
+		datesByCode[sig.Code] = append(datesByCode[sig.Code], sig.Date)
+	}
+	spanDays := klineSpanDays
+	if v := dbval.AsFloat(params["kline_span"]); v != nil {
+		spanDays = int(*v)
+	}
+	s.ensureKlines(ctx, datesByCode, spanDays, holdDays)
 	lo, hi := klineWindow(from, to, holdDays)
 
 	slices, err := s.store.KlineSeriesMany(ctx, codes, lo, hi)

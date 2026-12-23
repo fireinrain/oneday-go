@@ -232,3 +232,27 @@ func TestSearchLocal(t *testing.T) {
 		t.Fatalf("空查询应返回空: %v", empty)
 	}
 }
+
+func TestKlineFetchOnMissing(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+	ensures := 0
+	svc.WithKlineEnsurer(func(_ context.Context, code, start, end string) error {
+		ensures++
+		if start == end {
+			seedKline(t, db, code, start, 9.9)
+		} else {
+			seedKline(t, db, code, "20260109", 12.3)
+		}
+		return nil
+	})
+
+	last, err := svc.latestKline(ctx, "600000")
+	if err != nil || last == nil || ensures != 1 || last["close"] != 12.3 {
+		t.Fatalf("last = %v ensures = %d err = %v", last, ensures, err)
+	}
+	row, err := svc.klineOn(ctx, "600001", "20260108")
+	if err != nil || row == nil || ensures != 2 || row["close"] != 9.9 {
+		t.Fatalf("row = %v ensures = %d err = %v", row, ensures, err)
+	}
+}

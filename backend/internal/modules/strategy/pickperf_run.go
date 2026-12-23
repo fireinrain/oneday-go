@@ -111,6 +111,7 @@ func (s *Service) RunDate(ctx context.Context, d string, strategies []string, fo
 		}
 		b0 := shiftDays(buyD, -10)
 		s1 := shiftDays(sellD, 10)
+		s.ensureKlineRange(ctx, codes, b0, s1)
 		slices, err := s.store.KlineSeriesMany(ctx, codes, b0, s1)
 		if err != nil {
 			return nil, apperr.Internal(err)

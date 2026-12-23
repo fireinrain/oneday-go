@@ -138,3 +138,13 @@ func dbvalDate(row map[string]any) string {
 	}
 	return ""
 }
+
+// ensureKlineRange 为批量代码补拉日线；未注入补线器时为空操作。
+func (s *Service) ensureKlineRange(ctx context.Context, codes []string, start, end string) {
+	if s.ensureKlines == nil {
+		return
+	}
+	for _, code := range codes {
+		_ = s.ensureKlines(ctx, code, start, end)
+	}
+}

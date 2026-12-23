@@ -363,7 +363,8 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			return out
 		}
 		watchlist.Register(api, watchlist.NewHandler(
-			watchlist.NewService(deps.Store, watchlistQuotes, watchlistRanges, deps.Cache)))
+			watchlist.NewService(deps.Store, watchlistQuotes, watchlistRanges, deps.Cache).
+				WithKlineEnsurer(klineFill.Ensure)))
 
 		quoteName := func(ctx context.Context, code string) string {
 			snaps, err := txSource.Snapshots(ctx, code)
@@ -377,7 +378,8 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			portfolioMW = append(portfolioMW, auth.RequirePermission(deps.Auth, auth.PermPortfolio))
 		}
 		portfolio.Register(api, portfolio.NewHandler(
-			portfolio.NewService(deps.Store, quoteName, portfolio.NewSmartboxSource(timeout).Search)), portfolioMW...)
+			portfolio.NewService(deps.Store, quoteName, portfolio.NewSmartboxSource(timeout).Search).
+				WithKlineEnsurer(klineFill.Ensure)), portfolioMW...)
 
 		var watchlistMW []echo.MiddlewareFunc
 		if deps.Auth != nil {
@@ -645,7 +647,13 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 		strategiesMW = append(strategiesMW, auth.RequirePermission(deps.Auth, auth.PermPickRun))
 	}
 	strategymod.Register(api, strategymod.NewHandler(strategymod.NewService(deps.Store).WithKlineEnsurer(klineFill.Ensure), deps.Tasks), strategiesMW...)
-	backtest.Register(api, backtest.NewHandler(backtest.NewService(deps.Store), deps.Tasks), strategiesMW...)
+	backtest.Register(api, backtest.NewHandler(backtest.NewService(deps.Store).
+		WithKlineEnsurer(func(ctx context.Context, code, start, end string, force bool) error {
+			if force {
+				return klineFill.Refetch(ctx, code, start, end)
+			}
+			return klineFill.Ensure(ctx, code, start, end)
+		}), deps.Tasks), strategiesMW...)
 
 	// 指数行情：腾讯数据源，失败重试；单个指数失败会跳过。
 	idxSource := indices.NewTencentSource(

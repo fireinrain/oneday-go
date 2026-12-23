@@ -1,7 +1,7 @@
 // Package watchlist 迁移自选观察模块。
 //
 // 端点：自选 CRUD、批量删除、提醒阈值、批量行情、分组 CRUD 与分组条目。
-// 未迁移：/import（批量导入）与本地无 K 线时的日 K 补抓。
+// 区间涨幅在本地无日 K 时会补抓一次（需注入 KlineEnsurer）。
 package watchlist
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/marketclock"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 )
 
@@ -24,6 +25,9 @@ const (
 // RangeProvider 返回某票的区间涨幅与均线（maN / pctN）。
 type RangeProvider func(ctx context.Context, code string) map[string]any
 
+// KlineEnsurer 按需补齐个股日线。
+type KlineEnsurer func(ctx context.Context, code, start, end string) error
+
 // Service 是自选业务逻辑。
 type Service struct {
 	store  *store.Store
@@ -31,11 +35,18 @@ type Service struct {
 	ranges RangeProvider
 	cache  *cache.Cache
 	now    func() time.Time
+	ensure KlineEnsurer
 }
 
 // NewService 创建服务；quotes / ranges / cache 均可为 nil。
 func NewService(st *store.Store, quotes QuoteProvider, ranges RangeProvider, c *cache.Cache) *Service {
 	return &Service{store: st, quotes: quotes, ranges: ranges, cache: c, now: time.Now}
+}
+
+// WithKlineEnsurer 注入日线补抓器（本地无 K 线时使用）。
+func (s *Service) WithKlineEnsurer(f KlineEnsurer) *Service {
+	s.ensure = f
+	return s
 }
 
 func (s *Service) status() string { return marketclock.Status(s.now()) }
@@ -313,16 +324,39 @@ func (s *Service) rangeData(ctx context.Context, code string) map[string]any {
 	if s.ranges == nil {
 		return map[string]any{}
 	}
+	compute := func(ctx context.Context) any {
+		data := s.ranges(ctx, code)
+		if s.ensure != nil && allPctMissing(data) {
+			now := s.now().In(timeutil.CN)
+			start := now.AddDate(0, 0, -180).Format(timeutil.DateLayout)
+			end := now.Format(timeutil.DateLayout)
+			if err := s.ensure(ctx, code, start, end); err == nil {
+				data = s.ranges(ctx, code)
+			}
+		}
+		return data
+	}
 	if s.cache == nil {
-		return s.ranges(ctx, code)
+		m, _ := compute(ctx).(map[string]any)
+		return m
 	}
 	raw, err := s.cache.GetOrSet(ctx, "watchlist:rangedata:"+code, rangeTTL,
-		func(ctx context.Context) (any, error) { return s.ranges(ctx, code), nil })
+		func(ctx context.Context) (any, error) { return compute(ctx), nil })
 	if err != nil {
 		return map[string]any{}
 	}
 	m, _ := raw.(map[string]any)
 	return m
+}
+
+// allPctMissing 判断 5/10/30/60 日涨幅是否全为空（与原实现的补抓条件一致）。
+func allPctMissing(data map[string]any) bool {
+	for _, n := range []string{"pct_5", "pct_10", "pct_30", "pct_60"} {
+		if data[n] != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func isDigits(s string) bool {

@@ -16,6 +16,7 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 )
 
@@ -26,17 +27,53 @@ const (
 	nameMax   = 30
 )
 
+// KlineEnsurer 按需补齐个股日线。
+type KlineEnsurer func(ctx context.Context, code, start, end string) error
+
 // Service 是组合业务逻辑。
 type Service struct {
 	store     *store.Store
 	quoteName QuoteNamer
 	smartbox  SmartboxSearcher
 	now       func() time.Time
+	ensure    KlineEnsurer
 }
 
 // NewService 创建服务；quoteName / smartbox 可为 nil。
 func NewService(st *store.Store, quoteName QuoteNamer, smartbox SmartboxSearcher) *Service {
 	return &Service{store: st, quoteName: quoteName, smartbox: smartbox, now: time.Now}
+}
+
+// WithKlineEnsurer 注入日线补抓器（本地缺 K 线时使用）。
+func (s *Service) WithKlineEnsurer(f KlineEnsurer) *Service {
+	s.ensure = f
+	return s
+}
+
+// latestKline 读最新日线；本地没有时补 400 天再读一次（失败按无数据处理）。
+func (s *Service) latestKline(ctx context.Context, code string) (map[string]any, error) {
+	last, err := s.store.LatestKline(ctx, code)
+	if err != nil || last != nil || s.ensure == nil {
+		return last, err
+	}
+	now := s.now().In(timeutil.CN)
+	start := now.AddDate(0, 0, -400).Format(timeutil.DateLayout)
+	if err := s.ensure(ctx, code, start, now.Format(timeutil.DateLayout)); err != nil {
+		return nil, nil
+	}
+	return s.store.LatestKline(ctx, code)
+}
+
+// klineOn 读指定日线；本地没有时只补该日再读一次（失败按无数据处理）。
+func (s *Service) klineOn(ctx context.Context, code, date string) (map[string]any, error) {
+	row, err := s.store.KlineOn(ctx, code, date)
+	if err != nil || row != nil || s.ensure == nil {
+		return row, err
+	}
+	if err := s.ensure(ctx, code, date, date); err != nil {
+		return nil, nil
+	}
+	return s.store.KlineOn(ctx, code, date)
 }
 
 // New 新建组合并返回快照。
@@ -200,7 +237,7 @@ func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error
 	}
 	for _, pos := range positions {
 		code := dbval.String(pos, "code")
-		last, err := s.store.LatestKline(ctx, code)
+		last, err := s.latestKline(ctx, code)
 		if err != nil {
 			return nil, apperr.Internal(err)
 		}
@@ -468,7 +505,7 @@ func (s *Service) markPrices(ctx context.Context, pid int64, positions []map[str
 	for _, pos := range positions {
 		if dbval.Float(pos, "last_price") == nil {
 			code := dbval.String(pos, "code")
-			last, err := s.store.LatestKline(ctx, code)
+			last, err := s.latestKline(ctx, code)
 			if err != nil {
 				return "", apperr.Internal(err)
 			}
@@ -494,7 +531,7 @@ func (s *Service) resolvePrice(ctx context.Context, code, date string, price *fl
 		if date != "" {
 			return round4(*price), date, nil
 		}
-		last, err := s.store.LatestKline(ctx, code)
+		last, err := s.latestKline(ctx, code)
 		if err != nil {
 			return 0, "", apperr.Internal(err)
 		}
@@ -504,7 +541,7 @@ func (s *Service) resolvePrice(ctx context.Context, code, date string, price *fl
 		return round4(*price), dbval.String(last, "date"), nil
 	}
 	if date != "" {
-		row, err := s.store.KlineOn(ctx, code, date)
+		row, err := s.klineOn(ctx, code, date)
 		if err != nil {
 			return 0, "", apperr.Internal(err)
 		}
@@ -513,7 +550,7 @@ func (s *Service) resolvePrice(ctx context.Context, code, date string, price *fl
 		}
 		return round4(dbval.OrZero(dbval.Float(row, "close"))), date, nil
 	}
-	last, err := s.store.LatestKline(ctx, code)
+	last, err := s.latestKline(ctx, code)
 	if err != nil {
 		return 0, "", apperr.Internal(err)
 	}
@@ -578,7 +615,7 @@ func (s *Service) positionsValueAt(ctx context.Context, positions []map[string]a
 			price = *v
 		}
 		if dbval.String(p, "last_date") != date {
-			row, err := s.store.KlineOn(ctx, dbval.String(p, "code"), date)
+			row, err := s.klineOn(ctx, dbval.String(p, "code"), date)
 			if err != nil {
 				return 0, apperr.Internal(err)
 			}

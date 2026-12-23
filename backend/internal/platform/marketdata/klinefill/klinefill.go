@@ -35,7 +35,22 @@ func (e *Ensurer) Ensure(ctx context.Context, code, start, end string) error {
 	if err == nil && latest != nil && dbval.AsString(latest["date"]) >= end {
 		return nil
 	}
+	return e.fetch(ctx, code, start, end)
+}
 
+// Refetch 无视本地最新日期，重新拉取 [start, end] 并幂等写入。
+// 用于发现中间空洞等「最新日期已覆盖但数据不完整」的情况。
+func (e *Ensurer) Refetch(ctx context.Context, code, start, end string) error {
+	if e == nil || e.store == nil {
+		return errors.New("日线补全未配置")
+	}
+	if e.src == nil {
+		return errors.New("日线数据源未配置")
+	}
+	return e.fetch(ctx, code, start, end)
+}
+
+func (e *Ensurer) fetch(ctx context.Context, code, start, end string) error {
 	bars, err := e.src.DailyKlineRange(ctx, code, start, end)
 	if err != nil {
 		return err
