@@ -17,8 +17,9 @@ const defaultRankURL = "https://vip.stock.finance.sina.com.cn/quotes_service/api
 
 // Source 通过新浪全市场排行获取数据。
 type Source struct {
-	client  *http.Client
-	rankURL string
+	client      *http.Client
+	rankURL     string
+	calendarURL string
 }
 
 // New 创建数据源。
@@ -26,7 +27,11 @@ func New(timeout time.Duration) *Source {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	return &Source{client: &http.Client{Timeout: timeout}, rankURL: defaultRankURL}
+	return &Source{
+		client:      &http.Client{Timeout: timeout},
+		rankURL:     defaultRankURL,
+		calendarURL: defaultCalendarURL,
+	}
 }
 
 // AmountTop 返回全市场成交额降序前 limit 只。

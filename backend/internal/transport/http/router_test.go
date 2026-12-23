@@ -10,12 +10,15 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/config"
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auth"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 	"github.com/fireinrain/fight-for-stock/backend/migrations"
 )
@@ -255,5 +258,119 @@ func TestSPAFallback(t *testing.T) {
 	rec := doJSON(t, e, http.MethodGet, "/api/nope", "", "")
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":404`) {
 		t.Fatalf("api 404 = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCORSDisabledByDefault(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	e := NewRouter(RouterDeps{Config: configPtr(), Log: discardLogger(), DB: db})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req.Header.Set("Origin", "http://evil.example")
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("默认不应放开跨域, got %q", got)
+	}
+}
+
+func TestCORSConfigured(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	cfg := config.Default()
+	cfg.CORS.AllowOrigins = []string{"http://good.example"}
+	e := NewRouter(RouterDeps{Config: &cfg, Log: discardLogger(), DB: db})
+
+	call := func(origin string) string {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		return rec.Header().Get("Access-Control-Allow-Origin")
+	}
+	if got := call("http://good.example"); got != "http://good.example" {
+		t.Fatalf("允许来源 = %q", got)
+	}
+	if got := call("http://evil.example"); got != "" {
+		t.Fatalf("未授权来源 = %q", got)
+	}
+}
+
+type fakeKlineRange struct{ calls int }
+
+func (f *fakeKlineRange) DailyKlineRange(_ context.Context, code, _, _ string) ([]marketdata.DailyBar, error) {
+	f.calls++
+	return []marketdata.DailyBar{{
+		Code: code, Time: time.Date(2026, 1, 6, 0, 0, 0, 0, timeutil.CN),
+		Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 100, Amount: 1000,
+	}}, nil
+}
+
+func TestKlineFetchRequiresDataWrite(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+
+	authSvc := auth.NewService(auth.NewSQLRepository(db), auth.Config{
+		AdminEmail: "admin@admin.com", AdminPassword: "admin123",
+	})
+	if err := authSvc.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close) VALUES('600000','20260105',10)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authSvc.CreateUser(ctx, auth.CreateUserInput{
+		Username: "viewer1", Email: "viewer1@example.com", Password: "secret1", Role: "viewer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeKlineRange{}
+	e := NewRouter(RouterDeps{
+		Config: configPtr(), Log: discardLogger(), DB: db,
+		Auth: authSvc, Store: store.New(db), KlineRange: fake,
+	})
+
+	login := func(account, password string) string {
+		t.Helper()
+		rec := doJSON(t, e, http.MethodPost, "/api/auth/login",
+			`{"email":"`+account+`","password":"`+password+`"}`, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("login %s = %d", account, rec.Code)
+		}
+		var body struct {
+			Data struct {
+				Token string `json:"token"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Data.Token == "" {
+			t.Fatalf("login decode: %v", err)
+		}
+		return body.Data.Token
+	}
+
+	const path = "/api/stock/600000/kline?start=20260101&end=20260106"
+	adminToken := login("admin@admin.com", "admin123")
+	if rec := doJSON(t, e, http.MethodGet, path, "", adminToken); rec.Code != http.StatusOK {
+		t.Fatalf("admin kline = %d", rec.Code)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("管理员应触发补抓, calls = %d", fake.calls)
+	}
+
+	fake.calls = 0
+	viewerToken := login("viewer1@example.com", "secret1")
+	// 用一个仍未覆盖的结束日，确认观察员不会触发补抓。
+	rec := doJSON(t, e, http.MethodGet, "/api/stock/600000/kline?start=20260101&end=20260107", "", viewerToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("viewer kline = %d", rec.Code)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("只读观察员不应触发补抓, calls = %d", fake.calls)
+	}
+	if !strings.Contains(rec.Body.String(), "error") {
+		t.Fatalf("应返回未覆盖提示: %s", rec.Body.String())
 	}
 }

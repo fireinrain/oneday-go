@@ -1,0 +1,223 @@
+package jobs
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+)
+
+// Clock 便于测试注入时间。
+type Clock func() time.Time
+
+func clockOf(c Clock) time.Time {
+	if c != nil {
+		return c()
+	}
+	return time.Now()
+}
+
+// HotRankSlot 返回 25 分钟粒度的快照戳（与热榜模块一致）。
+func HotRankSlot(now time.Time) string {
+	t := now.In(timeutil.CN)
+	return t.Format("2006010215") + fmt.Sprintf("%02d", t.Minute()-t.Minute()%25)
+}
+
+// HotRankJob 在 9:55~22:30 每 25 分钟抓一次热榜；当前档已有快照则跳过。
+func HotRankJob(st *store.Store, capture JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "hot-rank",
+		Every: time.Minute,
+		ShouldRun: func(t time.Time) bool {
+			hm := t.Hour()*100 + t.Minute()
+			return hm >= 955 && hm <= 2230 && t.Minute()%25 < 3
+		},
+		Run: func(ctx context.Context) error {
+			ts := HotRankSlot(clockOf(now))
+			if rows, err := st.HotRankSnapshot(ctx, ts); err == nil && len(rows) > 0 {
+				return nil
+			}
+			return capture(ctx)
+		},
+	}
+}
+
+// AuctionJob 在交易日 9:26~9:29 每 20 秒采集一次竞价快照。
+func AuctionJob(st *store.Store, capture JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "auction",
+		Every: 20 * time.Second,
+		ShouldRun: func(t time.Time) bool {
+			if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+				return false
+			}
+			hm := t.Hour()*100 + t.Minute()
+			return hm >= 926 && hm <= 929
+		},
+		Run: func(ctx context.Context) error {
+			today := clockOf(now).In(timeutil.CN).Format(timeutil.DateLayout)
+			if open, err := st.IsTradingDay(ctx, today); err == nil && open != nil && !*open {
+				return nil
+			}
+			return capture(ctx)
+		},
+	}
+}
+
+// NTSyncJob 在每日 02:00~02:05 做一次国家队增量同步（meta 幂等）。
+func NTSyncJob(st *store.Store, syncFn JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "nt-sync",
+		Every: 5 * time.Minute,
+		ShouldRun: func(t time.Time) bool {
+			hm := t.Hour()*100 + t.Minute()
+			return hm >= 200 && hm <= 205
+		},
+		Run: func(ctx context.Context) error {
+			cur := clockOf(now).In(timeutil.CN)
+			today := cur.Format(timeutil.DateLayout)
+			key := "nt_daily_sync:" + today
+			if v, ok, _ := st.GetMeta(ctx, key); ok && v != "" {
+				return nil
+			}
+			if err := syncFn(ctx); err != nil {
+				return err
+			}
+			return st.SetMeta(ctx, key, cur.Format(time.RFC3339))
+		},
+	}
+}
+
+// DailyJob 交易日 15:25 后执行日更：成功写 fetch:daily:<date> 标记，
+// 失败最多重试 3 次（每次间隔 15 分钟），之后当天不再重试。
+func DailyJob(st *store.Store, run JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "daily",
+		Every: time.Minute,
+		ShouldRun: func(t time.Time) bool {
+			if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+				return false
+			}
+			return t.Hour()*100+t.Minute() >= 1525
+		},
+		Run: func(ctx context.Context) error {
+			cur := clockOf(now).In(timeutil.CN)
+			today := cur.Format(timeutil.DateLayout)
+			if open, err := st.IsTradingDay(ctx, today); err == nil && open != nil && !*open {
+				return nil
+			}
+			if v, ok, _ := st.GetMeta(ctx, store.FetchMetaKey("daily", today)); ok && v != "" {
+				return nil
+			}
+			if until, ok, _ := st.GetMeta(ctx, "daily:retry:"+today); ok && until != "" {
+				if t, err := time.Parse(time.RFC3339, until); err == nil && cur.Before(t) {
+					return nil
+				}
+			}
+
+			err := run(ctx)
+			if err == nil {
+				_ = st.SetMeta(ctx, "daily:retry:"+today, "")
+				_ = st.SetMeta(ctx, "daily:attempts:"+today, "0")
+				return st.SetFetchMeta(ctx, today, "daily")
+			}
+
+			attempts := metaInt(ctx, st, "daily:attempts:"+today) + 1
+			_ = st.SetMeta(ctx, "daily:attempts:"+today, strconv.Itoa(attempts))
+			if attempts >= 3 {
+				// 当天不再重试（次日重新开始）。
+				tomorrow := cur.AddDate(0, 0, 1)
+				_ = st.SetMeta(ctx, "daily:retry:"+today,
+					time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, timeutil.CN).Format(time.RFC3339))
+			} else {
+				_ = st.SetMeta(ctx, "daily:retry:"+today,
+					cur.Add(15*time.Minute).Format(time.RFC3339))
+			}
+			return err
+		},
+	}
+}
+
+// BackfillWorker 轮询 history_backfill 开关，未打完成标记的年份依次回补。
+func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int) error, now Clock) *Job {
+	return &Job{
+		Name:  "backfill",
+		Every: 5 * time.Second,
+		Run: func(ctx context.Context) error {
+			on, ok, _ := st.GetMeta(ctx, "history_backfill")
+			if !ok || on != "1" {
+				return nil
+			}
+			from := metaIntDefault(ctx, st, "history_backfill_from", 2008)
+			to := metaIntDefault(ctx, st, "history_backfill_to", clockOf(now).In(timeutil.CN).Year())
+			force, _, _ := st.GetMeta(ctx, "history_backfill_force")
+
+			for y := from; y <= to; y++ {
+				if v, ok, _ := st.GetFetchMeta(ctx, strconv.Itoa(y), "backfill"); ok && v != "" && force != "1" {
+					continue
+				}
+				if err := runYear(ctx, y); err != nil {
+					return err
+				}
+				_ = st.SetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+			}
+			return st.SetMeta(ctx, "history_backfill", "0")
+		},
+	}
+}
+
+func metaInt(ctx context.Context, st *store.Store, key string) int {
+	raw, ok, err := st.GetMeta(ctx, key)
+	if err != nil || !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func metaIntDefault(ctx context.Context, st *store.Store, key string, def int) int {
+	raw, ok, err := st.GetMeta(ctx, key)
+	if err != nil || !ok || raw == "" {
+		return def
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+// CBRescanJob 凌晨 01:00 后对最近交易日重扫可转债放量（按交易日幂等）。
+func CBRescanJob(st *store.Store, rescan JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "cb-rescan",
+		Every: 5 * time.Minute,
+		ShouldRun: func(t time.Time) bool {
+			return t.Hour() >= 1
+		},
+		Run: func(ctx context.Context) error {
+			dates, err := st.PoolDates(ctx)
+			if err != nil {
+				return err
+			}
+			if len(dates) == 0 {
+				return nil
+			}
+			latest := dates[len(dates)-1]
+			key := "cb_volume_rescan:" + latest
+			if v, ok, _ := st.GetMeta(ctx, key); ok && v != "" {
+				return nil
+			}
+			if err := rescan(ctx); err != nil {
+				return err
+			}
+			return st.SetMeta(ctx, key, clockOf(now).In(timeutil.CN).Format(time.RFC3339))
+		},
+	}
+}

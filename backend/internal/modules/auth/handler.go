@@ -229,3 +229,14 @@ func RequireUser(svc *Service, skip func(path string) bool) echo.MiddlewareFunc 
 		}
 	}
 }
+
+// PrincipalFrom 返回当前请求的主体；未登录为 nil。
+func PrincipalFrom(c *echo.Context) *Principal {
+	p, _ := c.Get(principalKey).(*Principal)
+	return p
+}
+
+// HasPermission 判断当前请求是否具备权限点。
+func HasPermission(c *echo.Context, perm Permission) bool {
+	return PrincipalFrom(c).Has(perm)
+}

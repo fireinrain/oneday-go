@@ -4,23 +4,28 @@ package cls
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
 )
 
 const (
-	defaultURL = "https://x-quote.cls.cn/web_quote/plate/plate_list"
-	clsSign    = "ef1ec7886be706a0b722d7e7bf3c0054"
+	defaultURL       = "https://x-quote.cls.cn/web_quote/plate/plate_list"
+	defaultReasonURL = "https://x-quote.cls.cn/quote/index/up_down_analysis"
+	clsSign          = "ef1ec7886be706a0b722d7e7bf3c0054"
+	reasonSign       = "a6ab28604a6dbe891cdbd7764799eda1"
 )
 
 // Source 拉取财联社板块行情。
 type Source struct {
-	client *http.Client
-	url    string
+	client    *http.Client
+	url       string
+	reasonURL string
 }
 
 // New 创建数据源。
@@ -28,7 +33,11 @@ func New(timeout time.Duration) *Source {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
 	}
-	return &Source{client: &http.Client{Timeout: timeout}, url: defaultURL}
+	return &Source{
+		client:    &http.Client{Timeout: timeout},
+		url:       defaultURL,
+		reasonURL: defaultReasonURL,
+	}
 }
 
 // SectorFlow 返回行业+概念板块最新资金快照。
@@ -117,4 +126,69 @@ func pctOf(v any) any {
 		return f * 100
 	}
 	return nil
+}
+
+// UpReasons 返回当日涨停原因（代码 → 原因）。接口只支持当天数据。
+// 上游异常时返回空表（与原实现一致，不影响主池抓取）。
+func (s *Source) UpReasons(ctx context.Context) (map[string]string, error) {
+	params := url.Values{
+		"app": {"CailianpressWeb"}, "os": {"web"}, "rever": {"1"}, "sv": {"8.4.6"},
+		"type": {"up_pool"}, "way": {"last_px"}, "sign": {reasonSign},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.reasonURL+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+	req.Header.Set("Referer", "https://www.cls.cn/")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return nil, fmt.Errorf("财联社涨停原因 HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Code int `json:"code"`
+		Data []struct {
+			SecuCode string `json:"secu_code"`
+			UpReason string `json:"up_reason"`
+		} `json:"data"`
+	}
+	dec := json.NewDecoder(resp.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string)
+	if payload.Code != 200 {
+		return out, nil
+	}
+	for _, it := range payload.Data {
+		secu := strings.TrimSpace(it.SecuCode)
+		reason := strings.TrimSpace(it.UpReason)
+		if secu == "" || reason == "" {
+			continue
+		}
+		code := secu
+		if len(secu) >= 6 {
+			code = secu[len(secu)-6:]
+		}
+		if !isDigits(code) {
+			continue
+		}
+		out[code] = reason
+	}
+	return out, nil
+}
+
+func isDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

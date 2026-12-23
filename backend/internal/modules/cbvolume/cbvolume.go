@@ -35,8 +35,11 @@ var slotLabels = []string{
 
 // Service 是观察池业务逻辑。
 type Service struct {
-	store *store.Store
-	now   func() time.Time
+	store    *store.Store
+	now      func() time.Time
+	universe UniverseSource
+	klines   KlineSource
+	quotes   QuoteSource
 }
 
 // NewService 创建服务。

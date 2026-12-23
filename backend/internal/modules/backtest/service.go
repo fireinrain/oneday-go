@@ -227,7 +227,7 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 			stopPx := entry * (1 + stopLoss/100)
 			px, why := sbase.SellFillPrice(k1, entry, stopPx, &stopLoss)
 			exitPx = &px
-			exitReason = fmt.Sprintf("盘中止损(%v%%)", stopLoss)
+			exitReason = fmt.Sprintf("盘中止损(%s%%)", numutil.PyFloat(stopLoss))
 			if strings.Contains(why, "跳空") || strings.Contains(why, "一字") {
 				exitReason += "·" + why
 			}

@@ -119,3 +119,30 @@ func TestEnsureFallsBackToIndexAmount(t *testing.T) {
 		t.Fatalf("saved = %+v", a)
 	}
 }
+
+func TestEnsureFallsBackToOfficial(t *testing.T) {
+	st := newTestStore(t)
+	svc := NewService(st,
+		func(context.Context, string) (marketdata.MarketAmount, error) {
+			return marketdata.MarketAmount{}, nil
+		},
+		func(context.Context, string, string) (*float64, error) {
+			return nil, errors.New("em down")
+		},
+		nil,
+	).WithOfficialFetcher(func(_ context.Context, _, market string) (*float64, error) {
+		if market == "sh" {
+			return f(7.5), nil
+		}
+		return f(2.5), nil
+	})
+
+	status, err := svc.Ensure(context.Background(), "20260105")
+	if err != nil || status != "ok" {
+		t.Fatalf("Ensure = %q, %v", status, err)
+	}
+	got, _ := st.MarketAmountRange(context.Background(), "20260105", "20260105")
+	if a := got["20260105"]; a.TotalAmount == nil || *a.TotalAmount != 10 {
+		t.Fatalf("saved = %+v", a)
+	}
+}

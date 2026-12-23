@@ -21,6 +21,8 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/onedaygo ./cmd/ser
 # ---------- 运行 ----------
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata redis \
+    && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
     && adduser -D -H -u 10001 app \
     && mkdir -p /app/data/redis /app/configs \
     && chown -R app:app /app

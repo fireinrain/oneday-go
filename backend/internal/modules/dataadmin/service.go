@@ -15,9 +15,72 @@ import (
 
 // Service 是数据管理业务逻辑。
 type Service struct {
-	store     *store.Store
-	now       func() time.Time
-	poolFetch PoolFetcher
+	store          *store.Store
+	now            func() time.Time
+	poolFetch      PoolFetcher
+	snapshotSource SnapshotSource
+	upReasonSource func(ctx context.Context) (map[string]string, error)
+}
+
+// WithUpReasonSource 注入涨停原因抓取器（财联社，仅当天有效）。
+func (s *Service) WithUpReasonSource(f func(ctx context.Context) (map[string]string, error)) *Service {
+	s.upReasonSource = f
+	return s
+}
+
+// EnrichLimitUpReasons 仅在 date 为今天时补充涨停原因（尽力而为）。
+func (s *Service) EnrichLimitUpReasons(ctx context.Context, date string) {
+	if s.upReasonSource == nil {
+		return
+	}
+	if date != s.now().In(timeutil.CN).Format(timeutil.DateLayout) {
+		return
+	}
+	reasons, err := s.upReasonSource(ctx)
+	if err != nil || len(reasons) == 0 {
+		return
+	}
+	_, _ = s.store.UpdateLimitUpReasons(ctx, date, reasons)
+}
+
+// SnapshotSource 抓取全市场快照原始行。
+type SnapshotSource func(ctx context.Context) ([]map[string]any, error)
+
+// WithSnapshotSource 注入全市场快照抓取器。
+func (s *Service) WithSnapshotSource(f SnapshotSource) *Service {
+	s.snapshotSource = f
+	return s
+}
+
+// EnsureSnapshot 确保某日全市场快照已入库（幂等）。
+func (s *Service) EnsureSnapshot(ctx context.Context, date string) (map[string]any, error) {
+	exists, err := s.store.SnapshotExists(ctx, date)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return map[string]any{"date": date, "status": "cached", "count": 0}, nil
+	}
+	if s.snapshotSource == nil {
+		return map[string]any{"date": date, "status": "empty", "count": 0}, nil
+	}
+	rows, err := s.snapshotSource(ctx)
+	if err != nil {
+		msg := err.Error()
+		if len(msg) > 120 {
+			msg = msg[:120]
+		}
+		return map[string]any{"date": date, "status": "failed", "count": 0, "error": msg}, nil
+	}
+	if len(rows) == 0 {
+		return map[string]any{"date": date, "status": "empty", "count": 0}, nil
+	}
+	n, err := s.store.SaveMarketSnapshot(ctx, date, rows)
+	if err != nil {
+		return nil, err
+	}
+	_ = s.store.SetFetchMeta(ctx, date, "snapshot")
+	return map[string]any{"date": date, "status": "ok", "count": n}, nil
 }
 
 // NewService 创建服务。
@@ -102,6 +165,7 @@ func (s *Service) Today(ctx context.Context) (map[string]any, error) {
 		return map[string]any{"date": d, "status": "market_open", "fetched": false}, nil
 	}
 	if exists, err := s.store.PoolExists(ctx, store.PoolLimitUp, d); err == nil && exists {
+		_, _ = s.EnsureSnapshot(ctx, d) // 尽力而为，失败不阻断
 		return map[string]any{"date": d, "status": "cached", "fetched": false}, nil
 	}
 	if open, err := s.store.IsTradingDay(ctx, d); err == nil && open != nil && !*open {
@@ -118,6 +182,9 @@ func (s *Service) Today(ctx context.Context) (map[string]any, error) {
 		}
 		return map[string]any{"date": d, "status": "failed", "fetched": false, "error": msg}, nil
 	}
+	s.EnrichLimitUpReasons(ctx, d)  // 财联社涨停原因（仅当天，尽力而为）
+	_, _ = s.EnsureSnapshot(ctx, d) // 尽力而为，失败不阻断
+
 	out := map[string]any{"date": d, "status": "ok", "fetched": true}
 	for k, v := range res {
 		out[k] = v

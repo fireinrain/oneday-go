@@ -13,21 +13,48 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 )
 
+// marketClient 是适配器用到的通达信客户端能力（便于离线测试）。
+type marketClient interface {
+	GetCodeAll(protocol.Exchange) (*protocol.CodeResp, error)
+	GetQuote(codes ...string) (protocol.QuotesResp, error)
+	GetKlineDay(code string, start, count uint16) (*protocol.KlineResp, error)
+	GetKlineDayUntil(code string, f func(k *protocol.Kline) bool) (*protocol.KlineResp, error)
+	GetIndexDayUntil(code string, f func(k *protocol.Kline) bool) (*protocol.KlineResp, error)
+	CloseAll() error
+}
+
 // Provider 通过通达信行情服务器提供数据。
 // 连接按需建立并复用；addr 为空时从库内置服务器列表中随机选择。
 type Provider struct {
 	addr string
 
 	mu     sync.Mutex
-	client *tdxlib.Client
+	client marketClient
+	dial   func(ctx context.Context) (marketClient, error)
 }
 
 // New 创建通达信数据源。addr 形如 "124.71.187.122:7709"，为空表示自动选择。
 func New(addr string) *Provider {
-	return &Provider{addr: addr}
+	p := &Provider{addr: addr}
+	p.dial = func(ctx context.Context) (marketClient, error) {
+		var (
+			c   *tdxlib.Client
+			err error
+		)
+		if p.addr == "" {
+			c, err = tdxlib.DialDefault(tdxlib.WithRedial())
+		} else {
+			c, err = tdxlib.Dial(p.addr, tdxlib.WithRedial())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("tdx: 连接行情服务器: %w", err)
+		}
+		return c, nil
+	}
+	return p
 }
 
-func (p *Provider) conn(ctx context.Context) (*tdxlib.Client, error) {
+func (p *Provider) conn(ctx context.Context) (marketClient, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -36,17 +63,9 @@ func (p *Provider) conn(ctx context.Context) (*tdxlib.Client, error) {
 	if p.client != nil {
 		return p.client, nil
 	}
-	var (
-		c   *tdxlib.Client
-		err error
-	)
-	if p.addr == "" {
-		c, err = tdxlib.DialDefault(tdxlib.WithRedial())
-	} else {
-		c, err = tdxlib.Dial(p.addr, tdxlib.WithRedial())
-	}
+	c, err := p.dial(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("tdx: 连接行情服务器: %w", err)
+		return nil, err
 	}
 	p.client = c
 	return c, nil

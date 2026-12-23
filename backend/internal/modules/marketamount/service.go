@@ -23,12 +23,22 @@ type EastmoneyFetcher func(ctx context.Context, date, secid string) (*float64, e
 // IndexAmountFetcher 返回 tdx 等第三源的指数成交额（亿元）。
 type IndexAmountFetcher func(ctx context.Context, date, symbol string) (*float64, error)
 
+// OfficialFetcher 返回交易所官方成交额（亿元）。market 为 sh / sz。
+type OfficialFetcher func(ctx context.Context, date, market string) (*float64, error)
+
 // Service 负责成交额抓取、落库与补抓。
 type Service struct {
 	store       *store.Store
 	tencent     TencentFetcher
 	eastmoney   EastmoneyFetcher
 	indexAmount IndexAmountFetcher
+	official    OfficialFetcher
+}
+
+// WithOfficialFetcher 注入交易所官方成交额（最后的降级源）。
+func (s *Service) WithOfficialFetcher(f OfficialFetcher) *Service {
+	s.official = f
+	return s
 }
 
 // NewService 创建服务；fetcher 可为 nil（测试或未配置时）。
@@ -48,9 +58,10 @@ func (s *Service) Fetch(ctx context.Context, date string) (marketdata.MarketAmou
 		dst    **float64
 		secid  string
 		symbol string
+		market string
 	}{
-		{&out.SH, "1.000001", "sh000001"},
-		{&out.SZ, "0.399001", "sz399106"},
+		{&out.SH, "1.000001", "sh000001", "sh"},
+		{&out.SZ, "0.399001", "sz399106", "sz"},
 	} {
 		if *item.dst != nil {
 			continue
@@ -63,6 +74,13 @@ func (s *Service) Fetch(ctx context.Context, date string) (marketdata.MarketAmou
 		}
 		if s.indexAmount != nil {
 			if v, err := s.indexAmount(ctx, date, item.symbol); err == nil && v != nil {
+				*item.dst = v
+				continue
+			}
+		}
+		// 最后降级：交易所官方口径。
+		if s.official != nil {
+			if v, err := s.official(ctx, date, item.market); err == nil && v != nil {
 				*item.dst = v
 			}
 		}

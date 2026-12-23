@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -128,5 +129,48 @@ func TestTradeCalendarCached(t *testing.T) {
 	if code2, body2 := get(t, e, "/api/trade-calendar?year=2026"); code2 != http.StatusOK ||
 		body2["data"].(map[string]any)["count"].(float64) != 3 {
 		t.Fatalf("cached response mismatch: %d %v", code2, body2)
+	}
+}
+
+func TestEnsureYearFetchesOnce(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(db)
+	ctx := context.Background()
+
+	calls := 0
+	h := NewHandler(st, nil).WithCalendarFetcher(func(context.Context) ([]string, error) {
+		calls++
+		return []string{"20260105", "20260106"}, nil
+	})
+
+	h.ensureYear(ctx, 2026)
+	if calls != 1 {
+		t.Fatalf("calls = %d", calls)
+	}
+	days, err := st.CalendarYear(ctx, 2026)
+	if err != nil || len(days) != 2 {
+		t.Fatalf("days = %v, %v", days, err)
+	}
+
+	// 已有该年日历 → 不再抓取。
+	h.ensureYear(ctx, 2026)
+	if calls != 1 {
+		t.Fatalf("重复抓取: calls = %d", calls)
+	}
+
+	// 抓取失败 → 不写入，也不报错。
+	h2 := NewHandler(st, nil).WithCalendarFetcher(func(context.Context) ([]string, error) {
+		return nil, errors.New("upstream down")
+	})
+	h2.ensureYear(ctx, 2027)
+	if exists, _ := st.CalendarYearExists(ctx, 2027); exists {
+		t.Fatal("失败时不应写入")
 	}
 }

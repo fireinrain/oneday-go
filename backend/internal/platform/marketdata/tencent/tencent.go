@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/text/encoding/simplifiedchinese"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
 )
@@ -20,11 +23,14 @@ const defaultQuoteURL = "https://qt.gtimg.cn/q="
 
 const defaultMinuteURL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
 
+const defaultCBKlineURL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+
 // Source 通过 qt.gtimg.cn 获取实时行情字段。
 type Source struct {
-	client    *http.Client
-	quoteURL  string
-	minuteURL string
+	client     *http.Client
+	quoteURL   string
+	minuteURL  string
+	cbKlineURL string
 }
 
 // New 创建腾讯数据源。
@@ -33,9 +39,10 @@ func New(timeout time.Duration) *Source {
 		timeout = 20 * time.Second
 	}
 	return &Source{
-		client:    &http.Client{Timeout: timeout},
-		quoteURL:  defaultQuoteURL,
-		minuteURL: defaultMinuteURL,
+		client:     &http.Client{Timeout: timeout},
+		quoteURL:   defaultQuoteURL,
+		minuteURL:  defaultMinuteURL,
+		cbKlineURL: defaultCBKlineURL,
 	}
 }
 
@@ -324,4 +331,121 @@ func txSymbol(code string) string {
 	default:
 		return "sh" + code
 	}
+}
+
+// CBKline 可转债日 K（腾讯 newfqkline，一次 640 根）。
+// 返回 date/close/volume(手)/amount(元)/pct。
+func (s *Source) CBKline(ctx context.Context, symbol, beg string) ([]map[string]any, error) {
+	if len(beg) != 8 {
+		return nil, fmt.Errorf("起始日期须为 YYYYMMDD")
+	}
+	year := beg[:4]
+	params := url.Values{
+		"_var":  {"kline_day" + year},
+		"param": {fmt.Sprintf("%s,day,%s-01-01,%d-12-31,640,", symbol, year, atoiYear(year)+1)},
+		"r":     {"0.8205512681390605"},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cbKlineURL+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	marketdata.SetBrowserHeaders(req, "https://gu.qq.com/")
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= http.StatusBadRequest {
+		return nil, fmt.Errorf("腾讯可转债日K HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	text := string(body)
+	idx := strings.Index(text, "={")
+	if idx < 0 {
+		return nil, fmt.Errorf("腾讯可转债日K响应格式异常")
+	}
+	var payload struct {
+		Data map[string]struct {
+			Day [][]any `json:"day"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(text[idx+1:]), &payload); err != nil {
+		return nil, err
+	}
+	node := payload.Data[symbol]
+	out := make([]map[string]any, 0, len(node.Day))
+	for _, item := range node.Day {
+		if len(item) < 9 {
+			continue
+		}
+		date := strings.ReplaceAll(strAny(item[0]), "-", "")
+		if date[:4] < beg[:4] {
+			continue
+		}
+		amountWan := numAny(item[8])
+		var amount any
+		if amountWan != nil {
+			amount = *amountWan * 1e4
+		}
+		out = append(out, map[string]any{
+			"date": date, "close": optNumPtr(numAny(item[2])),
+			"volume": optNumPtr(numAny(item[5])), "amount": amount,
+		})
+	}
+	for i := 1; i < len(out); i++ {
+		prev, _ := out[i-1]["close"].(float64)
+		cur, _ := out[i]["close"].(float64)
+		if prev > 0 && cur > 0 {
+			out[i]["pct"] = numutil.Round((cur/prev-1)*100, 2)
+		} else {
+			out[i]["pct"] = nil
+		}
+	}
+	if len(out) > 0 {
+		out[0]["pct"] = nil
+	}
+	filtered := out[:0]
+	for _, x := range out {
+		if x["date"].(string) >= beg {
+			filtered = append(filtered, x)
+		}
+	}
+	return filtered, nil
+}
+
+func strAny(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func numAny(v any) *float64 {
+	switch x := v.(type) {
+	case float64:
+		return &x
+	case string:
+		f, err := strconv.ParseFloat(x, 64)
+		if err != nil {
+			return nil
+		}
+		return &f
+	default:
+		return nil
+	}
+}
+
+func atoiYear(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
+func optNumPtr(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
 }

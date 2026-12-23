@@ -7,6 +7,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auth"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/tasks"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
@@ -58,8 +59,10 @@ func (h *Handler) Strategies(c *echo.Context) error {
 
 // Kline 处理 GET /api/stock/:code/kline（公开只读）。
 func (h *Handler) Kline(c *echo.Context) error {
+	// 具备 data:write 的主体才允许触发补抓并写库。
+	canFetch := auth.HasPermission(c, auth.PermDataWrite)
 	data, err := h.svc.Kline(c.Request().Context(), c.Param("code"),
-		c.QueryParam("start"), c.QueryParam("end"))
+		c.QueryParam("start"), c.QueryParam("end"), canFetch)
 	if err != nil {
 		return err
 	}

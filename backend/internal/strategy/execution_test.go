@@ -55,7 +55,7 @@ func TestSellFillPrice(t *testing.T) {
 	if px, reason := SellFillPrice(map[string]any{"open": 10, "high": 10, "low": 10}, 10, 9.0, nil); px != 9.0 || reason == "" {
 		t.Errorf("一字板 = %v %q", px, reason)
 	}
-	if px, reason := SellFillPrice(map[string]any{"open": 9.4, "high": 9.9, "low": 9.2}, 10, 9.5, fp(-5)); px != 9.4 || reason == "" {
+	if px, reason := SellFillPrice(map[string]any{"open": 9.4, "high": 9.9, "low": 9.2}, 10, 9.5, fp(-5)); px != 9.4 || reason != "跳空击穿止损(开盘价9.4)" {
 		t.Errorf("跳空 = %v %q", px, reason)
 	}
 	if px, reason := SellFillPrice(map[string]any{"open": 9.8, "high": 10.2, "low": 9.6}, 10, 9.9, fp(-5)); px != 9.9 || reason != "" {

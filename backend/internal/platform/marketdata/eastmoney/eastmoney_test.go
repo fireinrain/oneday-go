@@ -209,3 +209,74 @@ func TestFreeFloatShares(t *testing.T) {
 		t.Fatalf("shares = %v", got)
 	}
 }
+
+func TestCBUniverseDatacenter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("reportName") != "RPT_BOND_CB_LIST" {
+			t.Errorf("reportName = %s", r.URL.Query().Get("reportName"))
+		}
+		switch r.URL.Query().Get("pageNumber") {
+		case "1":
+			_, _ = w.Write([]byte(`{"result":{"pages":2,"data":[
+				{"SECURITY_CODE":"110001","SECURITY_NAME_ABBR":"转债甲","CONVERT_STOCK_CODE":"600000","LISTING_DATE":"2021-01-05 00:00:00","CURRENT_BOND_PRICE":120},
+				{"SECURITY_CODE":"123001","SECURITY_NAME_ABBR":"转债乙","CONVERT_STOCK_CODE":"000001","LISTING_DATE":"2022-02-01","CURRENT_BOND_PRICE":0},
+				{"SECURITY_CODE":"110002","CONVERT_STOCK_CODE":"600001","LISTING_DATE":"2021-01-01","CURRENT_BOND_PRICE":100},
+				{"SECURITY_CODE":"400001","CONVERT_STOCK_CODE":"600002","LISTING_DATE":"2021-01-01","CURRENT_BOND_PRICE":100},
+				{"SECURITY_CODE":"110003","CONVERT_STOCK_CODE":"600003","LISTING_DATE":"None","CURRENT_BOND_PRICE":100}
+			]}}`))
+		case "2":
+			_, _ = w.Write([]byte(`{"result":{"pages":2,"data":[
+				{"SECURITY_CODE":"118001","SECURITY_NAME_ABBR":"转债丙","CONVERT_STOCK_CODE":"688001","LISTING_DATE":"2023-01-01","CURRENT_BOND_PRICE":110}
+			]}}`))
+		default:
+			_, _ = w.Write([]byte(`{"result":{"pages":2,"data":[]}}`))
+		}
+	}))
+	defer srv.Close()
+
+	src := New(time.Second)
+	src.datacenterDataURL = srv.URL
+	rows, err := src.CBUniverseFromDatacenter(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 123001 现价为 0、400001 非沪深转债、110003 无上市日期 → 均被过滤。
+	if len(rows) != 3 {
+		t.Fatalf("rows = %v", rows)
+	}
+	byCode := map[string]map[string]any{}
+	for _, r := range rows {
+		byCode[r["code"].(string)] = r
+	}
+	if byCode["110001"]["market"] != 1 || byCode["110001"]["stock_market"] != 1 {
+		t.Fatalf("110001 = %v", byCode["110001"])
+	}
+	if byCode["118001"]["market"] != 1 || byCode["118001"]["stock_market"] != 1 {
+		t.Fatalf("118001 = %v", byCode["118001"])
+	}
+}
+
+func TestCBUniverseFallback(t *testing.T) {
+	// clist 返回空 → 使用 datacenter。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/clist" {
+			_, _ = w.Write([]byte(`{"data":{"total":0,"diff":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"result":{"pages":1,"data":[
+			{"SECURITY_CODE":"110001","SECURITY_NAME_ABBR":"转债甲","CONVERT_STOCK_CODE":"600000","LISTING_DATE":"2021-01-05","CURRENT_BOND_PRICE":120}
+		]}}`))
+	}))
+	defer srv.Close()
+
+	src := New(time.Second)
+	src.clistURL = srv.URL + "/clist"
+	src.datacenterDataURL = srv.URL + "/datacenter"
+	rows, err := src.CBUniverse(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0]["code"] != "110001" {
+		t.Fatalf("rows = %v", rows)
+	}
+}

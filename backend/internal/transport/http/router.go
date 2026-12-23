@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/labstack/echo/v5/middleware"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/config"
+	"github.com/fireinrain/fight-for-stock/backend/internal/jobs"
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auction"
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auth"
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/backfill"
@@ -44,9 +46,12 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/cnindex"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/coinlore"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/eastmoney"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/exchange"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/gate"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/klinefill"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/sina"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/tencent"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/thsweb"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/tasks"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
@@ -68,6 +73,7 @@ type RouterDeps struct {
 	IndexAmount marketdata.IndexAmountProvider
 	KlineRange  marketdata.KlineRangeProvider
 	Tasks       *tasks.Manager
+	Scheduler   *jobs.CronScheduler
 }
 
 // indexAmountFetcher 把 tdx 的指数成交额（元）适配为 marketamount 需要的亿元。
@@ -101,12 +107,15 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Recover())
 	e.Use(appmw.AccessLog(deps.Log))
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: deps.Config.CORS.AllowOrigins,
-		AllowMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders: []string{"Authorization", "Content-Type", "X-Request-Id"},
-		MaxAge:       600,
-	}))
+	// 默认同源部署，不挂 CORS；只有显式配置允许来源时才启用（且不允许凭证）。
+	if len(deps.Config.CORS.AllowOrigins) > 0 {
+		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
+			AllowOrigins: deps.Config.CORS.AllowOrigins,
+			AllowMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowHeaders: []string{"Authorization", "Content-Type", "X-Request-Id"},
+			MaxAge:       600,
+		}))
+	}
 	if deps.Config.Server.BodyLimitBytes > 0 {
 		e.Use(middleware.BodyLimit(deps.Config.Server.BodyLimitBytes))
 	}
@@ -125,15 +134,28 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 	if deps.Auth != nil {
 		auth.Register(api, deps.Auth)
 	}
+	var klineFill *klinefill.Ensurer
 	if deps.Store != nil {
-		calendar.Register(api, calendar.NewHandler(deps.Store, deps.Cache))
-
+		klineFill = klinefill.New(deps.Store, deps.KlineRange)
+	}
+	if deps.Store != nil {
 		timeout := time.Duration(deps.Config.Network.FetchTimeout) * time.Second
+		sinaSource := sina.New(timeout)
+
+		calendar.Register(api, calendar.NewHandler(deps.Store, deps.Cache).
+			WithCalendarFetcher(sinaSource.TradeCalendar))
 		txSource := tencent.New(timeout)
 		emSource := eastmoney.New(timeout)
 
+		exSource := exchange.New(timeout)
 		ma := marketamount.NewService(deps.Store, txSource.MarketAmount, emSource.IndexAmount,
-			indexAmountFetcher(deps.IndexAmount))
+			indexAmountFetcher(deps.IndexAmount)).
+			WithOfficialFetcher(func(ctx context.Context, date, market string) (*float64, error) {
+				if market == "sh" {
+					return exSource.SSEAmount(ctx, date)
+				}
+				return exSource.SZSEAmount(ctx, date)
+			})
 		reviewSvc := review.NewService(deps.Store, func(ctx context.Context, date string) error {
 			_, err := ma.Ensure(ctx, date)
 			return err
@@ -172,7 +194,6 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			clSource.Global, gateSource.Tickers), deps.Cache))
 
 		clsSource := cls.New(timeout)
-		sinaSource := sina.New(timeout)
 		totalMarketAmount := func(ctx context.Context) (float64, error) {
 			snaps, err := txSource.Snapshots(ctx, "sh000001", "sz399106")
 			if err != nil {
@@ -242,12 +263,16 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			}
 			return out, nil
 		}
-		nationaltm.Register(api,
-			nationaltm.NewHandler(nationaltm.NewService(deps.Store).
-				WithHolderFetcher(nationaltm.NewEastmoneyHolderFetcher(timeout)).
-				WithKlineFetcher(ntKlines).WithSpotFetcher(ntQuotes),
-				nationaltm.NewNTJobManager()),
-			ntWriteMW...)
+		ntSvc := nationaltm.NewService(deps.Store).
+			WithHolderFetcher(nationaltm.NewEastmoneyHolderFetcher(timeout)).
+			WithKlineFetcher(ntKlines).WithSpotFetcher(ntQuotes)
+		nationaltm.Register(api, nationaltm.NewHandler(ntSvc, nationaltm.NewNTJobManager()), ntWriteMW...)
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.AddJob(jobs.NTSyncJob(deps.Store, func(ctx context.Context) error {
+				_, err := ntSvc.SyncIncremental(ctx)
+				return err
+			}, nil))
+		}
 
 		changesSource := live.NewChangesSource(timeout, deps.Config.Network.FetchRetry, deps.Log)
 		telegraphSource := live.NewTelegraphSource(timeout, deps.Config.Network.FetchRetry)
@@ -287,6 +312,12 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			captureMW = append(captureMW, auth.RequirePermission(deps.Auth, auth.PermDataWrite))
 		}
 		hotrank.Register(api, hotrank.NewHandler(hotSvc), captureMW...)
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.AddJob(jobs.HotRankJob(deps.Store, func(ctx context.Context) error {
+				_, err := hotSvc.Capture(ctx, 12)
+				return err
+			}, nil))
+		}
 
 		watchlistQuotes := func(ctx context.Context, codes []string) (map[string]watchlist.Quote, error) {
 			snaps, err := txSource.Snapshots(ctx, codes...)
@@ -341,7 +372,45 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			watchlistMW = append(watchlistMW, auth.RequirePermission(deps.Auth, auth.PermWatchlist))
 		}
 		zengzt.Register(api, zengzt.NewHandler(zengzt.NewService(deps.Store), deps.Cache), watchlistMW...)
-		cbvolume.Register(api, cbvolume.NewHandler(cbvolume.NewService(deps.Store), deps.Cache), watchlistMW...)
+		thsWebSource := thsweb.New(timeout)
+		cbUniverse := func(ctx context.Context) ([]map[string]any, error) {
+			rows, err := emSource.CBUniverse(ctx)
+			if err == nil && len(rows) > 0 {
+				return rows, nil
+			}
+			// 第三级：同花顺网页接口（非原生 SDK）。
+			thsRows, thsErr := thsWebSource.CBUniverse(ctx)
+			if thsErr != nil {
+				if err != nil {
+					return rows, err
+				}
+				return thsRows, thsErr
+			}
+			return thsRows, nil
+		}
+		cbSvc := cbvolume.NewService(deps.Store).WithSources(
+			cbUniverse,
+			func(ctx context.Context, symbol, beg string) ([]map[string]any, error) {
+				return txSource.CBKline(ctx, symbol, beg)
+			},
+			func(ctx context.Context, codes []string) (map[string]cbvolume.CBQuote, error) {
+				snaps, err := txSource.Snapshots(ctx, codes...)
+				if err != nil {
+					return nil, err
+				}
+				out := make(map[string]cbvolume.CBQuote, len(snaps))
+				for code, sn := range snaps {
+					out[code] = cbvolume.CBQuote{Name: sn.Name, Time: sn.Time}
+				}
+				return out, nil
+			})
+		cbvolume.Register(api, cbvolume.NewHandler(cbSvc, deps.Cache), watchlistMW...)
+		if deps.Scheduler != nil {
+			_ = deps.Scheduler.AddJob(jobs.CBRescanJob(deps.Store, func(ctx context.Context) error {
+				_, err := cbSvc.Rescan(ctx, 45)
+				return err
+			}, nil))
+		}
 
 		var dataWriteMW []echo.MiddlewareFunc
 		if deps.Auth != nil {
@@ -354,29 +423,7 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			gameMW = append(gameMW, auth.RequirePermission(deps.Auth, auth.PermGamePlay))
 		}
 		gameSvc := game.NewService(deps.Store).
-			WithKlineEnsurer(func(ctx context.Context, code, start, end string) error {
-				latest, err := deps.Store.LatestKline(ctx, code)
-				if err == nil && latest != nil && dbval.AsString(latest["date"]) >= end {
-					return nil
-				}
-				if deps.KlineRange == nil {
-					return errors.New("日线数据源未配置")
-				}
-				bars, err := deps.KlineRange.DailyKlineRange(ctx, code, start, end)
-				if err != nil {
-					return err
-				}
-				rows := make([]map[string]any, 0, len(bars))
-				for _, b := range bars {
-					rows = append(rows, map[string]any{
-						"code": code, "date": b.Time.In(timeutil.CN).Format(timeutil.DateLayout),
-						"open": b.Open, "high": b.High, "low": b.Low, "close": b.Close,
-						"volume": b.Volume, "amount": b.Amount,
-					})
-				}
-				_, err = deps.Store.SaveDailyKline(ctx, rows)
-				return err
-			}).
+			WithKlineEnsurer(klineFill.Ensure).
 			WithIntradayFetcher(func(ctx context.Context, code string) (marketdata.IntradayTrend, error) {
 				return txSource.Intraday(ctx, code)
 			})
@@ -449,8 +496,39 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 				WithFreeFloatShares(emSource.FreeFloatShares)),
 			dataReadMW, dataTaskMW)
 
+		snapshotSource := func(ctx context.Context) ([]map[string]any, error) {
+			rows, err := deps.Store.StockListBasic(ctx)
+			if err != nil {
+				return nil, err
+			}
+			symbols := make([]string, 0, len(rows))
+			for _, r := range rows {
+				code := dbval.AsString(r["code"])
+				if code == "" {
+					continue
+				}
+				symbols = append(symbols, dbval.AsString(r["market"])+code)
+			}
+			merged := make(map[string][]string)
+			const chunk = 400
+			for i := 0; i < len(symbols); i += chunk {
+				end := i + chunk
+				if end > len(symbols) {
+					end = len(symbols)
+				}
+				raw, err := txSource.RawBatch(ctx, symbols[i:end])
+				if err != nil {
+					continue
+				}
+				for k, v := range raw {
+					merged[k] = v
+				}
+			}
+			return dataadmin.SpotRowsFromRaw(merged), nil
+		}
 		dataadmin.Register(api,
-			dataadmin.NewHandler(dataadmin.NewService(deps.Store).WithPoolFetcher(poolFetch),
+			dataadmin.NewHandler(dataadmin.NewService(deps.Store).WithPoolFetcher(poolFetch).
+				WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
 				dataadmin.NewBackupManager(deps.DB, deps.Store.DatabasePath()),
 				dataadmin.NewKlineJobManager(deps.Store, klineFetch, time.Second).WithPoolFetcher(poolFetch)),
 			dataReadMW, dataTaskMW, superMW)
@@ -465,13 +543,74 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			Branch: deps.Config.Reports.GitHubBranch,
 			Token:  deps.Config.Reports.GitHubToken,
 		}, deps.Store)), reportsMW...)
+		// 后台任务：日更与按年回补（调度器存在时）。
+		if deps.Scheduler != nil {
+			dailyRun := func(ctx context.Context) error {
+				today := time.Now().In(timeutil.CN).Format(timeutil.DateLayout)
+				var errs []error
+				if _, err := poolFetch(ctx, today); err != nil {
+					errs = append(errs, err)
+				}
+				if _, err := ma.Ensure(ctx, today); err != nil {
+					errs = append(errs, err)
+				}
+				snapSvc := dataadmin.NewService(deps.Store).WithSnapshotSource(snapshotSource)
+				if _, err := snapSvc.EnsureSnapshot(ctx, today); err != nil {
+					errs = append(errs, err)
+				}
+				ffSvc := fundflow.NewService(deps.Store).
+					WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow)
+				if _, err := ffSvc.EnsureSectorFlow(ctx); err != nil {
+					errs = append(errs, err)
+				}
+				trSvc := track.NewService(deps.Store)
+				if _, err := trSvc.RefreshAll(ctx, track.CatchUpLookback); err != nil {
+					errs = append(errs, err)
+				}
+				if _, err := strategymod.NewService(deps.Store).
+					RunRecent(ctx, "", 12, nil, false, nil); err != nil {
+					errs = append(errs, err)
+				}
+				if _, _, err := deps.Store.RefreshKlineYearStat(ctx); err != nil {
+					errs = append(errs, err)
+				}
+				return errors.Join(errs...)
+			}
+			_ = deps.Scheduler.AddJob(jobs.DailyJob(deps.Store, dailyRun, nil))
+
+			runYear := func(ctx context.Context, year int) error {
+				if deps.KlineRange == nil {
+					return errors.New("日线数据源未配置")
+				}
+				codes, err := deps.Store.StockCodes(ctx)
+				if err != nil {
+					return err
+				}
+				start := fmt.Sprintf("%d0101", year)
+				end := fmt.Sprintf("%d1231", year)
+				for _, code := range codes {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					bars, err := deps.KlineRange.DailyKlineRange(ctx, code, start, end)
+					if err != nil || len(bars) == 0 {
+						continue
+					}
+					if _, err := deps.Store.SaveDailyKline(ctx, klinefill.Rows(code, bars)); err != nil {
+						continue
+					}
+				}
+				return nil
+			}
+			_ = deps.Scheduler.AddJob(jobs.BackfillWorker(deps.Store, runYear, nil))
+		}
 	}
 
 	var strategiesMW []echo.MiddlewareFunc
 	if deps.Auth != nil {
 		strategiesMW = append(strategiesMW, auth.RequirePermission(deps.Auth, auth.PermPickRun))
 	}
-	strategymod.Register(api, strategymod.NewHandler(strategymod.NewService(deps.Store), deps.Tasks), strategiesMW...)
+	strategymod.Register(api, strategymod.NewHandler(strategymod.NewService(deps.Store).WithKlineEnsurer(klineFill.Ensure), deps.Tasks), strategiesMW...)
 	backtest.Register(api, backtest.NewHandler(backtest.NewService(deps.Store), deps.Tasks), strategiesMW...)
 
 	// 指数行情：腾讯数据源，失败重试；单个指数失败会跳过。

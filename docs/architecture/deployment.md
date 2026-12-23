@@ -43,6 +43,19 @@ docker build -t onedaygo .
 docker run -p 8080:8080 -v "$PWD/data:/app/data" onedaygo
 ```
 
+## 数据卷与共享数据库（K-019）
+
+- **单实例正常部署**：一个服务进程独占 `/app/data`（建议用 Docker named volume）。
+  SQLite 使用 WAL 模式，同进程内的并发读写没有问题。
+- **新旧系统并行（共享同一库）时**：
+  - 两个进程必须在**同一挂载命名空间**里，例如都运行在容器内、共享同一个 volume；
+  - **不要**让一端跑在宿主机、另一端跑在容器里，却通过 Docker Desktop 的 bind mount
+    访问同一个 `stock.db`。Docker Desktop 的 bind mount 不共享 POSIX 文件锁，
+    SQLite 会报 `file is not a database (26)`，且容器内进程可能继续持有已删除的 WAL 文件，
+    表现为「宿主机看是新的、API 返回旧的」。
+- 做不到同命名空间时，**各用独立副本**，不要双写同一库。
+- 备份 SQLite 时连同 `-wal` / `-shm` 一起处理，或直接使用 `/api/data/backup` 生成的快照。
+
 ## GitHub Actions
 
 | 工作流 | 触发 | 作用 |

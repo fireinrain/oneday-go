@@ -66,13 +66,20 @@ func (r Registry) MarshalJSON() ([]byte, error) {
 
 // Service 是策略模块业务逻辑。
 type Service struct {
-	store *store.Store
-	now   func() time.Time
+	store        *store.Store
+	now          func() time.Time
+	ensureKlines func(ctx context.Context, code, start, end string) error
 }
 
 // NewService 创建服务。
 func NewService(st *store.Store) *Service {
 	return &Service{store: st, now: time.Now}
+}
+
+// WithKlineEnsurer 注入日线补全器（仅在调用方具备写权限时使用）。
+func (s *Service) WithKlineEnsurer(f func(ctx context.Context, code, start, end string) error) *Service {
+	s.ensureKlines = f
+	return s
 }
 
 // Strategies 返回策略元数据。
@@ -82,7 +89,7 @@ func (s *Service) Strategies() Registry {
 
 // Kline 返回日线。游客与管理员共用；Go 版不触发外部抓取，
 // 区间未覆盖时在响应里带 error 字段（与原游客分支一致）。
-func (s *Service) Kline(ctx context.Context, code, start, end string) (map[string]any, error) {
+func (s *Service) Kline(ctx context.Context, code, start, end string, canFetch bool) (map[string]any, error) {
 	if s.store == nil {
 		return nil, apperr.New(502, 502, "数据库未配置")
 	}
@@ -103,10 +110,24 @@ func (s *Service) Kline(ctx context.Context, code, start, end string) (map[strin
 		return nil, apperr.Internal(err)
 	}
 
+	covered := func() bool {
+		return len(rows) > 0 && len(newest) > 0 && dbvalDate(newest[len(newest)-1]) >= end
+	}
+	// 只有具备 data:write 的调用方才触发抓取（不再比较固定 token）。
+	if !covered() && canFetch && s.ensureKlines != nil {
+		if err := s.ensureKlines(ctx, code, start, end); err == nil {
+			if rows, err = s.store.KlineRange(ctx, code, start, end); err != nil {
+				return nil, apperr.Internal(err)
+			}
+			if newest, err = s.store.KlineRange(ctx, code, "19000101", "21000101"); err != nil {
+				return nil, apperr.Internal(err)
+			}
+		}
+	}
+
 	out := map[string]any{"code": code, "kline": rows}
-	if len(rows) == 0 || len(newest) == 0 ||
-		dbvalDate(newest[len(newest)-1]) < end {
-		out["error"] = "本地日线未覆盖该区间；Go 版暂不自动抓取，请先在『数据』页补齐"
+	if !covered() {
+		out["error"] = "本地日线未覆盖该区间，且补抓失败或无权限；请先在『数据』页补齐"
 	}
 	return out, nil
 }

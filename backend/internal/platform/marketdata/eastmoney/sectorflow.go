@@ -212,3 +212,162 @@ func (s *Source) RealtimeCapitalFlow(ctx context.Context) ([]string, error) {
 	}
 	return nil, fmt.Errorf("资金流接口无数据")
 }
+
+// CBUniverse 可转债 → 正股映射：东财 clist 优先，空/失败时退 datacenter-web。
+// 同花顺兜底无法在 Go 中使用（D-018）。
+func (s *Source) CBUniverse(ctx context.Context) ([]map[string]any, error) {
+	rows, err := s.cbUniverseClist(ctx)
+	if err == nil && len(rows) > 0 {
+		return rows, nil
+	}
+	fallback, ferr := s.CBUniverseFromDatacenter(ctx)
+	if ferr != nil {
+		return rows, ferr
+	}
+	return fallback, nil
+}
+
+// cbUniverseClist 东财 clist b:MK0354（最多 7 页）。
+func (s *Source) cbUniverseClist(ctx context.Context) ([]map[string]any, error) {
+	base := s.clistURL
+	if base == "" {
+		base = "https://push2delay.eastmoney.com/api/qt/clist/get"
+	}
+	out := make([]map[string]any, 0, 512)
+	for page := 1; page <= 7; page++ {
+		params := url.Values{
+			"pn": {strconv.Itoa(page)}, "pz": {"100"}, "po": {"1"}, "np": {"1"},
+			"ut": {"bd1d9ddb04089700cf9c27f6f7426281"}, "fltt": {"2"}, "invt": {"2"},
+			"fid": {"f243"}, "fs": {"b:MK0354"},
+			"fields": {"f12,f13,f14,f26,f232,f233,f234"},
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"?"+params.Encode(), nil)
+		if err != nil {
+			return out, err
+		}
+		marketdata.SetBrowserHeaders(req, "https://quote.eastmoney.com/")
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return out, err
+		}
+		var payload struct {
+			Data *struct {
+				Total int              `json:"total"`
+				Diff  []map[string]any `json:"diff"`
+			} `json:"data"`
+		}
+		dec := json.NewDecoder(resp.Body)
+		dec.UseNumber()
+		decErr := dec.Decode(&payload)
+		resp.Body.Close()
+		if decErr != nil {
+			return out, decErr
+		}
+		if payload.Data == nil || len(payload.Data.Diff) == 0 {
+			break
+		}
+		for _, x := range payload.Data.Diff {
+			code := pStr(x["f12"])
+			stock := pStr(x["f232"])
+			if code == "" || stock == "" {
+				continue
+			}
+			market := pInt(x["f13"])
+			if market == 0 {
+				market = 1
+			}
+			stockMarket := pInt(x["f233"])
+			if stockMarket == 0 {
+				stockMarket = 1
+			}
+			out = append(out, map[string]any{
+				"code": code, "name": pStr(x["f14"]), "market": market,
+				"stock_code": stock, "stock_name": pStr(x["f234"]),
+				"stock_market": stockMarket, "list_date": pStr(x["f26"]),
+			})
+		}
+		if len(out) >= payload.Data.Total {
+			break
+		}
+	}
+	return out, nil
+}
+
+// CBUniverseFromDatacenter 是可转债列表的第二级来源（东财 datacenter-web，
+// 对应 akshare bond_cb_list_em 的 RPT_BOND_CB_LIST）。
+func (s *Source) CBUniverseFromDatacenter(ctx context.Context) ([]map[string]any, error) {
+	base := s.datacenterDataURL
+	if base == "" {
+		base = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+	}
+	out := make([]map[string]any, 0, 512)
+	pages := 1
+	for page := 1; page <= pages && page <= 20; page++ {
+		params := url.Values{
+			"sortColumns": {"PUBLIC_START_DATE"}, "sortTypes": {"-1"},
+			"pageSize": {"500"}, "pageNumber": {strconv.Itoa(page)},
+			"reportName": {"RPT_BOND_CB_LIST"}, "columns": {"ALL"},
+			"source": {"WEB"}, "client": {"WEB"},
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"?"+params.Encode(), nil)
+		if err != nil {
+			return out, err
+		}
+		marketdata.SetBrowserHeaders(req, "https://data.eastmoney.com/")
+		resp, err := s.client.Do(req)
+		if err != nil {
+			return out, err
+		}
+		var payload struct {
+			Result *struct {
+				Pages int              `json:"pages"`
+				Data  []map[string]any `json:"data"`
+			} `json:"result"`
+		}
+		dec := json.NewDecoder(resp.Body)
+		dec.UseNumber()
+		decErr := dec.Decode(&payload)
+		resp.Body.Close()
+		if decErr != nil {
+			return out, decErr
+		}
+		if payload.Result == nil {
+			break
+		}
+		pages = payload.Result.Pages
+		for _, x := range payload.Result.Data {
+			code := pStr(x["SECURITY_CODE"])
+			stock := pStr(x["CONVERT_STOCK_CODE"])
+			if !strings.HasPrefix(code, "11") && !strings.HasPrefix(code, "12") {
+				continue
+			}
+			if stock == "" {
+				continue
+			}
+			listed := strings.ToLower(strings.TrimSpace(pStr(x["LISTING_DATE"])))
+			switch listed {
+			case "", "nat", "nan", "none":
+				continue
+			}
+			// 与原实现一致：无现价或现价 <= 0 的不进观察池。
+			price := pNum(x["CURRENT_BOND_PRICE"])
+			if price == nil || *price <= 0 {
+				continue
+			}
+			market := 0
+			if strings.HasPrefix(code, "11") || strings.HasPrefix(code, "118") {
+				market = 1
+			}
+			stockMarket := 0
+			if strings.HasPrefix(stock, "6") {
+				stockMarket = 1
+			}
+			out = append(out, map[string]any{
+				"code": code, "name": pStr(x["SECURITY_NAME_ABBR"]), "market": market,
+				"stock_code": stock, "stock_name": "", "stock_market": stockMarket,
+				"list_date": listed,
+			})
+		}
+	}
+	return out, nil
+}

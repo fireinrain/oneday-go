@@ -1,7 +1,11 @@
 // Package numutil 提供与 Python 语义一致的数值工具。
 package numutil
 
-import "math/big"
+import (
+	"math"
+	"math/big"
+	"strconv"
+)
 
 // Round 复刻 Python 的 round(float, ndigits)。
 //
@@ -46,4 +50,21 @@ func pow10(n int) *big.Int {
 		return big.NewInt(1)
 	}
 	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+}
+
+// PyFloat 复刻 Python 的 str(float)：整数浮点保留一位小数（-5.0）。
+func PyFloat(v float64) string {
+	if math.IsNaN(v) {
+		return "nan"
+	}
+	if math.IsInf(v, 1) {
+		return "inf"
+	}
+	if math.IsInf(v, -1) {
+		return "-inf"
+	}
+	if v == math.Trunc(v) {
+		return strconv.FormatFloat(v, 'f', 1, 64)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }

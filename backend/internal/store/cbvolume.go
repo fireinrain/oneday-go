@@ -27,3 +27,33 @@ func (s *Store) CBVolumeDates(ctx context.Context, limit int) ([]string, error) 
 	return s.queryStrings(ctx,
 		`SELECT DISTINCT date FROM cb_volume_pool ORDER BY date DESC LIMIT ?`, limit)
 }
+
+// SaveCBVolumePool 按 (date,code) 幂等写入放量池，返回行数。
+func (s *Store) SaveCBVolumePool(ctx context.Context, rows []map[string]any) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	allowed := map[string]bool{
+		"date": true, "code": true, "name": true, "market": true,
+		"stock_code": true, "stock_name": true, "stock_market": true,
+		"price": true, "pct": true, "amount": true, "volume": true, "ratio": true,
+	}
+	if err := s.upsertGrouped(ctx, "cb_volume_pool", []string{"date", "code"}, allowed, rows); err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
+// PruneCBVolume 删除 cutoff 之前的放量记录，返回删除行数。
+// cutoff 由调用方按业务时钟计算（YYYYMMDD）。
+func (s *Store) PruneCBVolume(ctx context.Context, cutoff string) (int, error) {
+	if cutoff == "" {
+		return 0, nil
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM cb_volume_pool WHERE date < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}

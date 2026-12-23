@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/config"
+	"github.com/fireinrain/fight-for-stock/backend/internal/jobs"
 	"github.com/fireinrain/fight-for-stock/backend/internal/modules/auth"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/logger"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/tdx"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/tasks"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 	httptransport "github.com/fireinrain/fight-for-stock/backend/internal/transport/http"
 	"github.com/fireinrain/fight-for-stock/backend/migrations"
@@ -32,6 +34,7 @@ type App struct {
 	Market *tdx.Provider
 	Cache  *cache.Cache
 	Tasks  *tasks.Manager
+	Jobs   *jobs.CronScheduler
 	Server *httptransport.Server
 }
 
@@ -84,6 +87,11 @@ func New(ctx context.Context) (*App, error) {
 		ProbeCooldown: time.Duration(cfg.Cache.ProbeCooldownSec) * time.Second,
 	}, log)
 
+	var scheduler *jobs.CronScheduler
+	if cfg.Scheduler.Enabled {
+		scheduler = jobs.NewCron(log, timeutil.CN)
+	}
+
 	router := httptransport.NewRouter(httptransport.RouterDeps{
 		Config:      cfg,
 		Log:         log,
@@ -92,18 +100,31 @@ func New(ctx context.Context) (*App, error) {
 		Cache:       cacheClient,
 		Store:       dataStore,
 		Tasks:       taskManager,
+		Scheduler:   scheduler,
 		IndexAmount: market,
 		KlineRange:  market,
 	})
 	server := httptransport.NewServer(cfg.Server, router, log)
 
+	if scheduler != nil {
+		scheduler.Start()
+		log.Info("后台调度已启动", "jobs", scheduler.Len())
+	}
 	log.Info("应用初始化完成", "addr", cfg.Server.Addr, "db", dbPath)
-	return &App{Config: cfg, Log: log, DB: db, Market: market, Cache: cacheClient, Tasks: taskManager, Server: server}, nil
+	return &App{Config: cfg, Log: log, DB: db, Market: market, Cache: cacheClient,
+		Tasks: taskManager, Jobs: scheduler, Server: server}, nil
 }
 
 // Close 按依赖逆序释放资源，可重复调用。
 func (a *App) Close() error {
 	var errs []error
+	if a.Jobs != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := a.Jobs.Stop(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("停止调度: %w", err))
+		}
+		cancel()
+	}
 	if a.Tasks != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_ = a.Tasks.Wait(ctx)

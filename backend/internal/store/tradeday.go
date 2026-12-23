@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
@@ -151,4 +152,35 @@ func (s *Store) HolidayLengthWithin(ctx context.Context, days int, fromDate stri
 		return length, nil
 	}
 	return 0, nil
+}
+
+// SaveTradeCalendar 批量写入开市日（幂等），返回写入行数。
+func (s *Store) SaveTradeCalendar(ctx context.Context, dates []string) (int, error) {
+	if len(dates) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for i := 0; i < len(dates); i += 400 {
+		end := i + 400
+		if end > len(dates) {
+			end = len(dates)
+		}
+		chunk := dates[i:end]
+		ph := strings.TrimSuffix(strings.Repeat("(?,1),", len(chunk)), ",")
+		args := make([]any, 0, len(chunk))
+		for _, d := range chunk {
+			args = append(args, d)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO trade_calendar(cal_date, is_open) VALUES `+ph+
+				` ON CONFLICT(cal_date) DO UPDATE SET is_open = 1`, args...); err != nil {
+			return i, err
+		}
+	}
+	return len(dates), tx.Commit()
 }

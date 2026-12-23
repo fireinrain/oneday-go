@@ -48,3 +48,41 @@ func almost(v any, want float64) bool {
 	d := f - want
 	return d < 1e-9 && d > -1e-9
 }
+
+func TestUpReasons(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("sign") != reasonSign || r.URL.Query().Get("type") != "up_pool" {
+			t.Errorf("params = %v", r.URL.Query())
+		}
+		_, _ = w.Write([]byte(`{"code":200,"data":[
+			{"secu_code":"sh600000","up_reason":" 银行 "},
+			{"secu_code":"sz000001","up_reason":"证券"},
+			{"secu_code":"","up_reason":"x"},
+			{"secu_code":"sh600002","up_reason":""}
+		]}`))
+	}))
+	defer srv.Close()
+
+	src := New(time.Second)
+	src.reasonURL = srv.URL
+	got, err := src.UpReasons(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["600000"] != "银行" || got["000001"] != "证券" {
+		t.Fatalf("reasons = %v", got)
+	}
+}
+
+func TestUpReasonsUpstreamError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":500,"data":null}`))
+	}))
+	defer srv.Close()
+	src := New(time.Second)
+	src.reasonURL = srv.URL
+	got, err := src.UpReasons(context.Background())
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got = %v, %v（上游异常应返回空表）", got, err)
+	}
+}

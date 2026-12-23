@@ -68,7 +68,7 @@ func TestKline(t *testing.T) {
 	svc.now = func() time.Time { return time.Date(2026, 1, 8, 16, 0, 0, 0, timeutil.CN) }
 	ctx := context.Background()
 
-	data, err := svc.Kline(ctx, "600000", "20260105", "20260107")
+	data, err := svc.Kline(ctx, "600000", "20260105", "20260107", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestKline(t *testing.T) {
 	}
 
 	// 默认区间覆盖到最新交易日。
-	data, err = svc.Kline(ctx, "600000", "", "")
+	data, err = svc.Kline(ctx, "600000", "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestKline(t *testing.T) {
 	}
 
 	// 请求超过最新日期：带 error 字段但仍有已入库数据。
-	data, err = svc.Kline(ctx, "600000", "20260105", "20260110")
+	data, err = svc.Kline(ctx, "600000", "20260105", "20260110", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,8 +98,49 @@ func TestKline(t *testing.T) {
 	}
 
 	// 未知代码：空列表 + error。
-	data, _ = svc.Kline(ctx, "999999", "", "")
+	data, _ = svc.Kline(ctx, "999999", "", "", false)
 	if data["error"] == nil || len(data["kline"].([]map[string]any)) != 0 {
 		t.Fatalf("unknown = %v", data)
+	}
+}
+
+func TestKlineFetchesWhenAllowed(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close) VALUES('600000','20260105',10)`); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	svc := NewService(store.New(db)).WithKlineEnsurer(func(ctx context.Context, code, start, end string) error {
+		calls++
+		_, err := db.Exec(`INSERT INTO daily_kline(code, date, close) VALUES(?, ?, 11)`, code, end)
+		return err
+	})
+
+	data, err := svc.Kline(context.Background(), "600000", "20260105", "20260106", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(data["kline"].([]map[string]any)) != 2 {
+		t.Fatalf("calls=%d kline=%v", calls, data["kline"])
+	}
+	if _, hasErr := data["error"]; hasErr {
+		t.Fatalf("补抓成功后不应报错: %v", data["error"])
+	}
+
+	// 无权限：不抓取，返回错误提示。
+	data, err = svc.Kline(context.Background(), "600000", "20260105", "20260107", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || data["error"] == nil {
+		t.Fatalf("calls=%d error=%v", calls, data["error"])
 	}
 }

@@ -12,14 +12,14 @@
 | 1 | 东方财富 push2ex 涨停/炸板/跌停池 | 三类行情池 | `data/fetcher.py`（经 akshare） | ✅ `platform/marketdata/eastmoney/pool.go`（`getTopicZTPool` / `getTopicZBPool` / `getTopicDTPool`） |
 | 2 | 东方财富 push2his 指数日线 | 两市成交额降级、指数成交额 | `data/fetcher.py::_em_index_amount` | ✅ `eastmoney/eastmoney.go::IndexAmount` |
 | 3 | 东方财富 clist | 板块资金流、成交额榜、可转债映射 | `fundflow.py`、`cb_fetcher.py` | ✅ 板块资金快照 `eastmoney/sectorflow.go`；成交额榜/可转债未迁移 |
-| 4 | 东方财富 datacenter | 十大股东、自由流通股本 | `nationaltm/fetch.py`、`data/fetcher.py` | ✅ 股东历史 `nationaltm/historytrace.go`；自由流通股本 `eastmoney/freefloat.go` |
+| 4 | 东方财富 datacenter | 十大股东、自由流通股本、可转债列表兜底 | `nationaltm/fetch.py`、`data/fetcher.py`、`cb_fetcher.py` | ✅ 股东历史 `nationaltm/historytrace.go`；自由流通股本 `eastmoney/freefloat.go`；可转债列表 `eastmoney.CBUniverseFromDatacenter` |
 | 5 | 东方财富 push2ex 异动/昨涨停 | 盘口异动、昨日涨停表现 | `data/market_live.py` | ✅ `modules/live`（changes / yesterday-zt） |
 | 6 | 腾讯 `qt.gtimg.cn` | 实时行情、批量报价、成交额、竞价快照 | `data/rank_fetcher.py::_tx_raw` | ✅ `marketdata/tencent`（`Snapshots` / `MarketAmount`） |
 | 7 | 腾讯 `web.ifzq.gtimg.cn` | 指数分时/日K、个股分时兜底 | `routers/indices.py`、`data/fetcher.py` | ✅ `modules/indices`、`marketdata/tencent::Intraday` |
 | 8 | 腾讯 `proxy.finance.qq.com` | 可转债日K | `cb_fetcher.py` | ❌ 未迁移 |
 | 9 | 腾讯 `smartbox.gtimg.cn` | 标的搜索补全 | `routers/portfolio.py` | ✅ `modules/portfolio/smartbox.go` |
-| 10 | 新浪 | 交易日历、成交额榜降级 | `fetcher.py`、`fundflow.py` | ✅ 成交额榜 `marketdata/sina`；日历抓取未迁移（K-017） |
-| 11 | 同花顺 thsdk（原生 `hq.so`） | 历史涨停事件、龙虎榜异动、人气榜、行业映射、日线第三源 | `data/thsdsource.py` | ❌ 不可用；同花顺独有端点按 D-018 返回 503 |
+| 10 | 新浪 | 交易日历、成交额榜降级 | `fetcher.py`、`fundflow.py` | ✅ 成交额榜 `marketdata/sina`；交易日历 `sina/calendar.go`（原生移植 klc_td_sh 解码） |
+| 11 | 同花顺（原生 thsdk / 网页接口） | 历史涨停事件、龙虎榜异动、人气榜、行业映射、日线第三源、可转债列表 | `data/thsdsource.py`、`cb_fetcher.py` | ◐ 原生 SDK 不可用；可转债列表网页端点已用 Go 实现（`marketdata/thsweb`）；其余独有端点维持 503（D-018） |
 | 12 | 财联社 | 电报、板块资金降级、涨停原因 | `market_live.py`、`fundflow.py`、`fetcher.py` | ✅ 电报 `modules/live/telegraph.go`；板块资金/涨停原因未迁移 |
 | 13 | 中证指数网 | 创业板指数成分权重 | `fundflow.py` | ✅ `marketdata/cnindex`（`sample-detail`） |
 | 14 | 淘股吧 | 热榜 | `rank_fetcher.py` | ✅ `modules/hotrank/sources.go` |
@@ -30,7 +30,8 @@
 | 19 | 通达信协议（本项目新增） | 日线/分时/盘口/指数/板块/行业/除权/F10/资金统计 | 无（Python 未用） | ✅ `platform/marketdata/tdx` |
 | 20 | 6tail 农历（lunar-go / lunar-python） | 玄学日历 | `xuanxue/calendar.py` | ✅ `modules/xuanxue`（`lunar-go v1.4.8`） |
 | 21 | GitHub API | 每日报告回退 | `routers/report.py` | ✅ `modules/report/github.go` |
-| 22 | 东方财富 fflow 分时（emdatah5 镜像 / push2） | 大盘实时资金流 | `fundflow.py` | ✅ `eastmoney.RealtimeCapitalFlow` + `modules/fundflow`（代理池未迁移，K-028） |
+| 22 | 上交所 query.sse.com.cn / 深交所 ShowReport xlsx | 两市成交额官方口径 | `data/fetcher.py`（经 akshare） | ✅ `marketdata/exchange`（SSE JSON + SZSE xlsx 解析，作成交额最后降级） |
+| 23 | 东方财富 fflow 分时（emdatah5 镜像 / push2） | 大盘实时资金流 | `fundflow.py` | ✅ `eastmoney.RealtimeCapitalFlow` + `modules/fundflow`（代理池未迁移，K-028） |
 
 ## 2. 数据库表 → 写入来源
 
@@ -40,10 +41,10 @@
 |---|---|---|
 | `daily_kline` | 腾讯/akshare/同花顺（Python）；Go：tdx + 回补任务 | 个股日线；`data/kline/backfill` 写 |
 | `kline_year_stat` / `kline_year_code_cnt` | 由 `daily_kline` 物化 | 日更收尾 / 回补 / 整年删除后重算 |
-| `market_amount` | 交易所官方 → 腾讯 → 东财（Python）；Go：腾讯 → 东财 → tdx | 两市成交额（亿元） |
-| `market_snapshot` | 腾讯全市场快照（待确认具体函数） | 全市场行情快照 |
+| `market_amount` | 交易所官方 → 腾讯 → 东财（Python）；Go：腾讯 → 东财 → tdx → 交易所官方 | 两市成交额（亿元） |
+| `market_snapshot` | 腾讯全市场快照（仅保留涨幅 ≥4.5% 的强势样本）；Go：`txSource.RawBatch` + `dataadmin.SpotRowsFromRaw` | 全市场行情快照 |
 | `stock_list` | 上交所官方 + akshare 深市（`fetch_stock_universe`） | 股票池 |
-| `trade_calendar` | akshare 新浪交易日历 | 交易日权威 |
+| `trade_calendar` | akshare 新浪交易日历（Go：`sina.TradeCalendar`，缺年份按需抓取） | 交易日权威 |
 
 ### 2.2 涨停/情绪池
 

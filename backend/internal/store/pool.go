@@ -280,3 +280,56 @@ func (s *Store) PoolExists(ctx context.Context, kind PoolKind, date string) (boo
 	}
 	return n > 0, nil
 }
+
+// SnapshotExists 表示某日全市场快照是否已入库。
+func (s *Store) SnapshotExists(ctx context.Context, date string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM market_snapshot WHERE date = ?`, date).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// SaveMarketSnapshot 按 (date,code) 幂等写入全市场快照，返回行数。
+func (s *Store) SaveMarketSnapshot(ctx context.Context, date string, rows []map[string]any) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	allowed := map[string]bool{
+		"date": true, "code": true, "name": true, "price": true, "pct": true,
+		"amount": true, "volume": true, "turnover": true, "float_mv": true,
+		"total_mv": true, "amplitude": true,
+	}
+	for _, r := range rows {
+		r["date"] = date
+	}
+	if err := s.upsertGrouped(ctx, "market_snapshot", []string{"date", "code"}, allowed, rows); err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
+// UpdateLimitUpReasons 按 (date,code) 更新涨停原因，返回更新行数。
+func (s *Store) UpdateLimitUpReasons(ctx context.Context, date string, reasons map[string]string) (int, error) {
+	if len(reasons) == 0 {
+		return 0, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	updated := 0
+	for code, reason := range reasons {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE limit_up_pool SET up_reason = ? WHERE date = ? AND code = ?`, reason, date, code)
+		if err != nil {
+			return updated, err
+		}
+		if n, err := res.RowsAffected(); err == nil {
+			updated += int(n)
+		}
+	}
+	return updated, tx.Commit()
+}

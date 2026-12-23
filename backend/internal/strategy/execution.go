@@ -75,7 +75,7 @@ func SellFillPrice(k map[string]any, entry, exitPx float64, stopPct *float64) (f
 		return exitPx, "一字板无法成交(按理论价记账)"
 	}
 	if stopPct != nil && o != nil && entry != 0 && *o <= entry*(1+*stopPct/100) {
-		return round3(*o), "跳空击穿止损(开盘价)"
+		return round3(*o), "跳空击穿止损(开盘价" + numutil.PyFloat(*o) + ")"
 	}
 	return exitPx, ""
 }

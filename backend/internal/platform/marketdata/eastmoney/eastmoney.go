@@ -20,15 +20,16 @@ const defaultTrendsURL = "https://push2delay.eastmoney.com/api/qt/stock/trends2/
 
 // Source 通过 push2his 获取指数日线。
 type Source struct {
-	client         *http.Client
-	klineURL       string
-	trendsURL      string
-	push2exURL     string
-	clistURL       string
-	clistPush2URL  string
-	fflowMirrorURL string
-	fflowURL       string
-	datacenterURL  string
+	client            *http.Client
+	klineURL          string
+	trendsURL         string
+	push2exURL        string
+	clistURL          string
+	clistPush2URL     string
+	fflowMirrorURL    string
+	fflowURL          string
+	datacenterURL     string
+	datacenterDataURL string
 }
 
 // New 创建东财数据源。
@@ -37,15 +38,16 @@ func New(timeout time.Duration) *Source {
 		timeout = 20 * time.Second
 	}
 	return &Source{
-		client:         &http.Client{Timeout: timeout},
-		klineURL:       defaultKlineURL,
-		trendsURL:      defaultTrendsURL,
-		push2exURL:     push2exBase,
-		clistURL:       "https://push2delay.eastmoney.com/api/qt/clist/get",
-		clistPush2URL:  "https://push2.eastmoney.com/api/qt/clist/get",
-		fflowMirrorURL: "https://emdatah5.eastmoney.com/dc/ZJLX/getZJLKXData",
-		fflowURL:       "http://push2.eastmoney.com/api/qt/stock/fflow/kline/get",
-		datacenterURL:  "https://datacenter.eastmoney.com/securities/api/data/get",
+		client:            &http.Client{Timeout: timeout},
+		klineURL:          defaultKlineURL,
+		trendsURL:         defaultTrendsURL,
+		push2exURL:        push2exBase,
+		clistURL:          "https://push2delay.eastmoney.com/api/qt/clist/get",
+		clistPush2URL:     "https://push2.eastmoney.com/api/qt/clist/get",
+		fflowMirrorURL:    "https://emdatah5.eastmoney.com/dc/ZJLX/getZJLKXData",
+		fflowURL:          "http://push2.eastmoney.com/api/qt/stock/fflow/kline/get",
+		datacenterURL:     "https://datacenter.eastmoney.com/securities/api/data/get",
+		datacenterDataURL: "https://datacenter-web.eastmoney.com/api/data/v1/get",
 	}
 }
 

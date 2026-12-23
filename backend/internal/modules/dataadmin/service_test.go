@@ -341,3 +341,142 @@ func TestPoolFetchJob(t *testing.T) {
 		t.Fatalf("failed = %v", view)
 	}
 }
+
+func TestSpotRowsFromRaw(t *testing.T) {
+	mk := func(pct, fmv string) []string {
+		f := make([]string, 46)
+		f[1], f[2], f[3], f[6] = "甲", "600000", "10", "100"
+		f[32], f[37], f[38], f[43], f[44], f[45] = pct, "200", "1.5", "3", fmv, "80"
+		return f
+	}
+	rows := SpotRowsFromRaw(map[string][]string{
+		"a": mk("5.0", "50"),
+		"b": mk("4.4", "50"),  // 涨幅不足
+		"c": mk("bad", "50"),  // 非法涨幅
+		"d": mk("6.0", "0"),   // 市值 0 → nil
+		"e": {"too", "short"}, // 字段不足
+	})
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2", len(rows))
+	}
+	var first map[string]any
+	for _, r := range rows {
+		if r["code"] == "600000" && r["float_mv"] != nil {
+			first = r
+		}
+	}
+	if first == nil {
+		t.Fatalf("rows = %v", rows)
+	}
+	if first["price"] != 10.0 || first["pct"] != 5.0 || first["volume"] != 100.0 ||
+		first["amount"] != 2e6 || first["turnover"] != 1.5 || first["amplitude"] != 3.0 ||
+		first["float_mv"] != 50e8 || first["total_mv"] != 80e8 {
+		t.Fatalf("row = %v", first)
+	}
+	for _, r := range rows {
+		if r["float_mv"] == nil && r["pct"] != 6.0 {
+			continue
+		}
+		if r["pct"] == 6.0 && r["float_mv"] != nil {
+			t.Fatalf("市值 0 应为 nil: %v", r)
+		}
+	}
+}
+
+func TestEnsureSnapshot(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+
+	calls := 0
+	svc.WithSnapshotSource(func(context.Context) ([]map[string]any, error) {
+		calls++
+		return []map[string]any{
+			{"code": "600000", "name": "甲", "pct": 5.0},
+			{"code": "600001", "name": "乙", "pct": 6.0},
+		}, nil
+	})
+
+	res, err := svc.EnsureSnapshot(ctx, "20260105")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "ok" || res["count"] != 2 {
+		t.Fatalf("res = %v", res)
+	}
+	// 幂等：第二次走缓存，不再抓取。
+	res, _ = svc.EnsureSnapshot(ctx, "20260105")
+	if res["status"] != "cached" || calls != 1 {
+		t.Fatalf("cached = %v calls=%d", res, calls)
+	}
+
+	// 空结果。
+	svc.WithSnapshotSource(func(context.Context) ([]map[string]any, error) { return nil, nil })
+	if res, _ := svc.EnsureSnapshot(ctx, "20260106"); res["status"] != "empty" {
+		t.Fatalf("empty = %v", res)
+	}
+
+	// 抓取失败。
+	svc.WithSnapshotSource(func(context.Context) ([]map[string]any, error) { return nil, errors.New("down") })
+	res, _ = svc.EnsureSnapshot(ctx, "20260107")
+	if res["status"] != "failed" || res["error"] == nil {
+		t.Fatalf("failed = %v", res)
+	}
+}
+
+func TestTodayFetchesSnapshot(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+	svc.now = func() time.Time { return time.Date(2026, 1, 13, 16, 0, 0, 0, timeutil.CN) }
+	svc.WithPoolFetcher(func(context.Context, string) (map[string]any, error) {
+		return map[string]any{"limit_up": 1}, nil
+	})
+	svc.WithSnapshotSource(func(context.Context) ([]map[string]any, error) {
+		return []map[string]any{{"code": "600000", "name": "甲", "pct": 5.0}}, nil
+	})
+
+	res, err := svc.Today(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "ok" {
+		t.Fatalf("res = %v", res)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM market_snapshot WHERE date='20260113'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("snapshot rows = %d", n)
+	}
+}
+
+func TestEnrichLimitUpReasons(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+	svc.now = func() time.Time { return time.Date(2026, 1, 5, 16, 0, 0, 0, timeutil.CN) }
+	svc.WithUpReasonSource(func(context.Context) (map[string]string, error) {
+		return map[string]string{"600000": "测试原因"}, nil
+	})
+
+	// 当天：更新。
+	svc.EnrichLimitUpReasons(ctx, "20260105")
+	var reason *string
+	if err := db.QueryRow(`SELECT up_reason FROM limit_up_pool WHERE date='20260105' AND code='600000'`).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason == nil || *reason != "测试原因" {
+		t.Fatalf("reason = %v", reason)
+	}
+
+	// 非当天：不抓取、不更新。
+	if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code, name) VALUES('20260104','600000','甲')`); err != nil {
+		t.Fatal(err)
+	}
+	svc.EnrichLimitUpReasons(ctx, "20260104")
+	if err := db.QueryRow(`SELECT up_reason FROM limit_up_pool WHERE date='20260104' AND code='600000'`).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
+	if reason != nil {
+		t.Fatalf("非当天不应更新: %v", reason)
+	}
+}

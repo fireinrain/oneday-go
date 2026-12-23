@@ -26,11 +26,32 @@ import (
 type Handler struct {
 	cal   *store.Store
 	cache *cache.Cache
+	fetch func(ctx context.Context) ([]string, error)
 }
 
 // NewHandler 创建处理器；cache 可为 nil。
 func NewHandler(cal *store.Store, c *cache.Cache) *Handler {
 	return &Handler{cal: cal, cache: c}
+}
+
+// WithCalendarFetcher 注入交易日历抓取器（本地缺该年份时按需补拉）。
+func (h *Handler) WithCalendarFetcher(f func(ctx context.Context) ([]string, error)) *Handler {
+	h.fetch = f
+	return h
+}
+
+// ensureYear 在日历年缺失时抓取并写入一次。
+// 抓取失败不阻断接口：沿用原有的工作日近似行为。
+func (h *Handler) ensureYear(ctx context.Context, year int) {
+	exists, err := h.cal.CalendarYearExists(ctx, year)
+	if err != nil || exists || h.fetch == nil {
+		return
+	}
+	dates, err := h.fetch(ctx)
+	if err != nil || len(dates) == 0 {
+		return
+	}
+	_, _ = h.cal.SaveTradeCalendar(ctx, dates)
 }
 
 // TradingDay 处理 GET /api/trading-day?date=YYYYMMDD。
@@ -49,6 +70,7 @@ func (h *Handler) TradingDay(c *echo.Context) error {
 	if err != nil {
 		return apperr.BadRequest("日期格式应为 YYYYMMDD")
 	}
+	h.ensureYear(c.Request().Context(), dt.Year())
 
 	payload, err := h.cached(c.Request().Context(),
 		cache.Key("api", "main/trading_day", map[string]any{"date": date}),
@@ -85,6 +107,7 @@ func (h *Handler) TradeCalendar(c *echo.Context) error {
 	if year <= 0 {
 		year = timeutil.Now().Year()
 	}
+	h.ensureYear(c.Request().Context(), year)
 
 	payload, err := h.cached(c.Request().Context(),
 		cache.Key("api", "main/trade_calendar", map[string]any{"year": year}),

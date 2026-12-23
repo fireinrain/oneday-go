@@ -18,14 +18,15 @@ import (
 
 // Config 是后端的完整运行配置。
 type Config struct {
-	Server   ServerConfig   `toml:"server"`
-	Data     DataConfig     `toml:"data"`
-	Database DatabaseConfig `toml:"database"`
-	Admin    AdminConfig    `toml:"admin"`
-	Network  NetworkConfig  `toml:"network"`
-	CORS     CORSConfig     `toml:"cors"`
-	Cache    CacheConfig    `toml:"cache"`
-	Reports  ReportsConfig  `toml:"reports"`
+	Server    ServerConfig    `toml:"server"`
+	Data      DataConfig      `toml:"data"`
+	Database  DatabaseConfig  `toml:"database"`
+	Admin     AdminConfig     `toml:"admin"`
+	Network   NetworkConfig   `toml:"network"`
+	CORS      CORSConfig      `toml:"cors"`
+	Cache     CacheConfig     `toml:"cache"`
+	Reports   ReportsConfig   `toml:"reports"`
+	Scheduler SchedulerConfig `toml:"scheduler"`
 }
 
 // ServerConfig 控制 HTTP 服务的监听与生命周期。
@@ -76,6 +77,11 @@ type CacheConfig struct {
 	ProbeCooldownSec int    `toml:"probe_cooldown_sec"`
 }
 
+// SchedulerConfig 控制后台调度。
+type SchedulerConfig struct {
+	Enabled bool `toml:"enabled"`
+}
+
 // ReportsConfig 是每日报告归档配置。
 // Dir 为空时由服务自动探测（../stock-report、/app/stock-report）。
 type ReportsConfig struct {
@@ -109,9 +115,8 @@ func Default() Config {
 			FetchRetry:   2,
 			FetchTimeout: 20,
 		},
-		CORS: CORSConfig{
-			AllowOrigins: []string{"*"},
-		},
+		// 默认不放开跨域：生产前端与后端同源；只有显式配置才启用 CORS。
+		CORS: CORSConfig{AllowOrigins: nil},
 		Cache: CacheConfig{
 			Enabled:          true,
 			Addr:             "127.0.0.1:6379",
@@ -123,6 +128,7 @@ func Default() Config {
 			GitHubRepo:   "fireinrain/fight-for-stock",
 			GitHubBranch: "master",
 		},
+		Scheduler: SchedulerConfig{Enabled: true},
 	}
 }
 
@@ -211,6 +217,14 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("REDIS_DB"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Cache.DB = n
+		}
+	}
+	if v := os.Getenv("SCHEDULER_ENABLED"); v != "" {
+		switch strings.ToLower(v) {
+		case "0", "false", "no", "off":
+			cfg.Scheduler.Enabled = false
+		default:
+			cfg.Scheduler.Enabled = true
 		}
 	}
 	if v := os.Getenv("STOCK_REPORT_DIR"); v != "" {
