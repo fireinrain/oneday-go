@@ -55,8 +55,9 @@ docker run -p 8080:8080 -v "$PWD/data:/app/data" onedaygo
     表现为「宿主机看是新的、API 返回旧的」。
 - 做不到同命名空间时，**各用独立副本**，不要双写同一库。
 - 备份 SQLite 时连同 `-wal` / `-shm` 一起处理，或直接使用 `/api/data/backup` 生成的快照。
-- 使用 PostgreSQL / MySQL 时，`/api/data/backup` 的 SQLite 文件快照不适用：
-  请用 `pg_dump` / `mysqldump`（或用 `cmd/migrate-db` 迁回 SQLite 再备份）。
+- 使用 PostgreSQL / MySQL 时，`/api/data/backup` 会改为逻辑导出：
+  zip 内包含 `data.sql`（逐表 INSERT）、`schema_*.sql`（该方言迁移脚本）与 `manifest.json`，
+  恢复到空库的顺序为：建库 → 执行 schema → 执行 data.sql。也可用 `pg_dump` / `mysqldump` 做物理备份。
 
 ## GitHub Actions
 

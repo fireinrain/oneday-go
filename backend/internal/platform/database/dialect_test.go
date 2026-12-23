@@ -97,6 +97,11 @@ func TestDialectCapabilities(t *testing.T) {
 		SQLiteDialect().TableExistsQuery(), MySQLDialect().TableExistsQuery(), PostgresDialect().TableExistsQuery(),
 	}
 	want := []string{"sqlite_master", "information_schema.tables", "information_schema.tables"}
+	for _, d := range []Dialect{SQLiteDialect(), MySQLDialect(), PostgresDialect()} {
+		if d.ListTablesQuery() == "" {
+			t.Errorf("%s: ListTablesQuery 为空", d.Name())
+		}
+	}
 	for i, w := range want {
 		if !contains(sqls[i], w) {
 			t.Errorf("TableExistsQuery[%d] = %q", i, sqls[i])

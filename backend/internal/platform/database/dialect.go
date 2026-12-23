@@ -21,6 +21,8 @@ type Dialect interface {
 	QuoteIdent(s string) string
 	// TableExistsQuery 返回检查表是否存在的 SQL（占位符 ? 为表名）。
 	TableExistsQuery() string
+	// ListTablesQuery 返回业务表清单（排除迁移表与内部表）。
+	ListTablesQuery() string
 	// Concat 生成字符串拼接表达式。
 	Concat(parts ...string) string
 	// ILike 生成大小写不敏感的模糊匹配（PostgreSQL 用 ILIKE）。
@@ -80,6 +82,11 @@ func (sqliteDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name=?`
 }
 
+func (sqliteDialect) ListTablesQuery() string {
+	return `SELECT name FROM sqlite_master WHERE type='table'
+		AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' ORDER BY name`
+}
+
 func (sqliteDialect) Concat(parts ...string) string { return strings.Join(parts, " || ") }
 
 func (sqliteDialect) ILike(expr, placeholder string) string {
@@ -115,6 +122,12 @@ func (mysqlDialect) QuoteIdent(s string) string {
 func (mysqlDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM information_schema.tables
 		WHERE table_schema = DATABASE() AND table_name = ?`
+}
+
+func (mysqlDialect) ListTablesQuery() string {
+	return `SELECT table_name FROM information_schema.tables
+		WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'
+		AND table_name <> 'schema_migrations' ORDER BY table_name`
 }
 
 func (mysqlDialect) Concat(parts ...string) string {
@@ -153,6 +166,12 @@ func (postgresDialect) QuoteIdent(s string) string {
 func (postgresDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM information_schema.tables
 		WHERE table_schema = 'public' AND table_name = ?`
+}
+
+func (postgresDialect) ListTablesQuery() string {
+	return `SELECT table_name FROM information_schema.tables
+		WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+		AND table_name <> 'schema_migrations' ORDER BY table_name`
 }
 
 func (postgresDialect) Concat(parts ...string) string { return strings.Join(parts, " || ") }

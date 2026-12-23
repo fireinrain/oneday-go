@@ -1,5 +1,39 @@
 # 迁移进度
 
+## 2026-12-21（第一百三十二轮：MySQL 备份实证）
+
+- 用真实 MySQL 8 容器 + 3 行小数据（中文、反斜杠、单引号）验证：
+  - `cmd/migrate-db` 迁入：49 表、3 行、行数校验通过，hex 与源库完全一致；
+  - 应用内备份任务：`data.sql` 含 `浦发银行`、`中文\\反斜杠''引号`、反引号标识符 `` `watchlist` ``。
+- 新增默认可跳过的集成测试 `TestMySQLBackupIntegration`（`MYSQL_TEST_DSN` 开启）。
+- `go test ./...`：45 个测试包全部通过。
+
+
+## 2026-12-21（第一百三十一轮：三方言应用内备份）
+
+### 已完成
+
+- `BackupManager` 支持方言：
+  - SQLite：保持原物理快照（`VACUUM INTO`）+ zip；
+  - PostgreSQL / MySQL：进程内**逻辑导出**到 `data.sql`（逐表 INSERT、方言标识符引用、
+    字符串转义，MySQL 额外转义反斜杠），并附 `schema_*.sql`（该方言迁移脚本）与
+    `manifest.json`（方言/表数/行数/时间）。
+- `Dialect.ListTablesQuery()`：三种方言的业务表清单。
+- 恢复流程：建空库 → 执行 schema → 执行 data.sql。
+- 备份下载、取消、过期清理等原有行为不变。
+
+### 验证
+
+- `gofmt`、`go build ./...`、`go vet ./...`、`go test ./...` 全部通过（45 个测试包）。
+- 测试覆盖：SQL 字面量转义（引号/反斜杠/NaN/NULL）、逻辑导出产物
+  （data.sql、manifest、schema 文件）与内容断言。
+
+### 备注
+
+- 逻辑导出为单线程逐表读取；大数据量下比 SQLite 文件快照慢，但无需外部工具。
+- 生产库整库的逻辑导出时间尚未压测。
+
+
 ## 2026-12-21（第一百三十轮：状态盘点）
 
 - K-037 / K-038 / K-039 已修复并复跑验证，移入「已解决」。

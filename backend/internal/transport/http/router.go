@@ -529,7 +529,7 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 		dataadmin.Register(api,
 			dataadmin.NewHandler(dataadmin.NewService(deps.Store).WithPoolFetcher(poolFetch).
 				WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
-				dataadmin.NewBackupManager(deps.DB, deps.Store.DatabasePath()),
+				dataadmin.NewBackupManager(deps.DB, deps.Store.DatabasePath()).SetDialect(deps.Store.Dialect()),
 				dataadmin.NewKlineJobManager(deps.Store, klineFetch, time.Second).WithPoolFetcher(poolFetch)),
 			dataReadMW, dataTaskMW, superMW)
 

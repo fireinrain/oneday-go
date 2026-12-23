@@ -141,7 +141,7 @@ migrate-db --from sqlite:///data/stock.db --to postgres://…
 | P2 | 三份迁移集 + `migrate.go` 方言化 + schema 转换脚本 | ✅ 已完成：PostgreSQL（pgx + 重写驱动）与 MySQL（原生 `?`）均建库 49 表并通过集成测试 |
 | P3 | 标识符引用审查 + 方言差异 SQL | ✅ 完成：驱动层统一改写（PG `$n`、MySQL 冲突语法/`REPLACE`/保留字）；`Dialect.Concat`/`ILike`；`LastInsertId` 方言化。已在 **PostgreSQL 16 与 MySQL 8 上真实启动服务**（登录、自选读写）。剩余仅完整页面级回归 |
 | P4 | `cmd/migrate-db` 数据迁移与校验 | ◐ 已实现并验证 SQLite→PostgreSQL（4 行样例：49 表扫描、行数校验通过、重复执行幂等）；MySQL 目标走同一代码路径，待容器验证 |
-| P5 | 备份/恢复、文档、CI 矩阵 | ◐ 已加 `db-matrix.yml`（PostgreSQL/MySQL service 容器跑集成测试）；备份策略已在 deployment.md 说明（非 SQLite 用 pg_dump/mysqldump） |
+| P5 | 备份/恢复、文档、CI 矩阵 | ✅ `db-matrix.yml` CI 矩阵；应用内备份支持三方言（非 SQLite 为逻辑导出，可恢复到空库） |
 
 ## 8. 风险
 

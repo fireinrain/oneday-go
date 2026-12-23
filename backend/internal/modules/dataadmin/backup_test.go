@@ -3,7 +3,10 @@ package dataadmin
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,5 +121,66 @@ func TestBackupExpiryAndCancel(t *testing.T) {
 	mgr.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
 	if _, err := mgr.Get(id); !errors.Is(err, ErrBackupNotFound) {
 		t.Fatalf("expired: %v", err)
+	}
+}
+
+func TestSQLLiteral(t *testing.T) {
+	cases := []struct {
+		in    any
+		mysql bool
+		want  string
+	}{
+		{nil, false, "NULL"},
+		{int64(5), false, "5"},
+		{2.5, false, "2.5"},
+		{math.NaN(), false, "NULL"},
+		{true, false, "1"},
+		{"it's", false, "'it''s'"},
+		{`a\b`, false, `'a\b'`},
+		{`a\b`, true, `'a\\b'`},
+		{[]byte("xy"), false, "'xy'"},
+	}
+	for _, tc := range cases {
+		if got := sqlLiteral(tc.in, tc.mysql); got != tc.want {
+			t.Errorf("sqlLiteral(%v, %v) = %q, want %q", tc.in, tc.mysql, got, tc.want)
+		}
+	}
+}
+
+func TestLogicalDump(t *testing.T) {
+	mgr := newBackupTestManager(t)
+	if _, err := mgr.db.Exec(`INSERT INTO t(v) VALUES('it''s a \ test')`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := mgr.logicalDump(context.Background(), dir); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "data.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `INSERT INTO "t"(`) {
+		t.Fatalf("data.sql 不含插入语句: %.200s", string(data))
+	}
+	if !strings.Contains(string(data), `'it''s a \ test'`) {
+		t.Fatalf("字符串转义不正确: %.400s", string(data))
+	}
+
+	manifestRaw, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest["dialect"] != "sqlite" || manifest["tables"].(float64) < 1 {
+		t.Fatalf("manifest = %v", manifest)
+	}
+
+	if schema, err := os.ReadFile(filepath.Join(dir, "schema_0001_baseline.sql")); err != nil || len(schema) == 0 {
+		t.Fatalf("schema 导出失败: %v", err)
 	}
 }

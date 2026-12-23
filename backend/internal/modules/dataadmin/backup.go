@@ -5,12 +5,22 @@ import (
 	"compress/flate"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/fight-for-stock/backend/migrations"
 )
 
 // ErrBackupNotFound 表示备份任务不存在或已过期。
@@ -46,25 +56,35 @@ type backupState struct {
 
 // BackupManager 管理唯一的备份任务（与原实现一样同一时间只允许一个）。
 type BackupManager struct {
-	mu     sync.Mutex
-	state  *backupState
-	db     *sql.DB
-	dbPath string
-	dir    string
-	now    func() time.Time
-	keep   time.Duration
+	mu      sync.Mutex
+	state   *backupState
+	db      *sql.DB
+	dbPath  string
+	dir     string
+	now     func() time.Time
+	keep    time.Duration
+	dialect database.Dialect
 }
 
 // NewBackupManager 创建管理器，并在启动时清空备份目录（幂等）。
 func NewBackupManager(db *sql.DB, dbPath string) *BackupManager {
 	m := &BackupManager{
 		db: db, dbPath: dbPath,
-		dir:  filepath.Join(os.TempDir(), "ffs-db-backup"),
-		now:  time.Now,
-		keep: 60 * time.Minute,
+		dir:     filepath.Join(os.TempDir(), "ffs-db-backup"),
+		now:     time.Now,
+		keep:    60 * time.Minute,
+		dialect: database.SQLiteDialect(),
 	}
 	_ = os.RemoveAll(m.dir)
 	_ = os.MkdirAll(m.dir, 0o755)
+	return m
+}
+
+// SetDialect 设置数据库方言（非 SQLite 时走逻辑导出）。
+func (m *BackupManager) SetDialect(d database.Dialect) *BackupManager {
+	if d != nil {
+		m.dialect = d
+	}
 	return m
 }
 
@@ -166,6 +186,7 @@ func (m *BackupManager) liveLocked(taskID string) (*backupState, error) {
 }
 
 func (m *BackupManager) worker(st *backupState) {
+	ctx := context.Background()
 	tmpdir := filepath.Join(m.dir, st.TaskID)
 	if err := os.MkdirAll(tmpdir, 0o755); err != nil {
 		m.fail(st, err.Error(), 0)
@@ -175,15 +196,24 @@ func (m *BackupManager) worker(st *backupState) {
 	st.tmpdir = tmpdir
 	m.mu.Unlock()
 
-	snapshot := filepath.Join(tmpdir, "stock.db")
-	_ = os.Remove(snapshot)
-	if err := m.snapshot(snapshot); err != nil {
-		// 快照失败时把 .db/-wal/-shm 原样打包，至少能拿到原始文件。
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			src := m.dbPath + suffix
-			if data, rerr := os.ReadFile(src); rerr == nil {
-				_ = os.WriteFile(filepath.Join(tmpdir, filepath.Base(src)), data, 0o644)
+	if m.dialect.Name() == "sqlite" {
+		snapshot := filepath.Join(tmpdir, "stock.db")
+		_ = os.Remove(snapshot)
+		if err := m.snapshot(snapshot); err != nil {
+			// 快照失败时把 .db/-wal/-shm 原样打包，至少能拿到原始文件。
+			for _, suffix := range []string{"", "-wal", "-shm"} {
+				src := m.dbPath + suffix
+				if data, rerr := os.ReadFile(src); rerr == nil {
+					_ = os.WriteFile(filepath.Join(tmpdir, filepath.Base(src)), data, 0o644)
+				}
 			}
+		}
+	} else {
+		// PostgreSQL / MySQL：无法在进程内做物理快照，改为逻辑导出
+		// （data.sql + 方言 schema + manifest），可直接恢复到空库。
+		if err := m.logicalDump(ctx, tmpdir); err != nil {
+			m.fail(st, err.Error(), 0)
+			return
 		}
 	}
 
@@ -290,6 +320,159 @@ func (m *BackupManager) worker(st *backupState) {
 	m.mu.Unlock()
 }
 
+// logicalDump 逻辑导出：逐表 INSERT + 方言 schema + manifest。
+func (m *BackupManager) logicalDump(ctx context.Context, dir string) error {
+	rows, err := m.db.QueryContext(ctx, m.dialect.ListTablesQuery())
+	if err != nil {
+		return err
+	}
+	tables := make([]string, 0, 64)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		tables = append(tables, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	out, err := os.Create(filepath.Join(dir, "data.sql"))
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	_, _ = fmt.Fprintf(out, "-- onedaygo logical backup\n-- dialect: %s\n-- created: %s\n\n",
+		m.dialect.Name(), m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout))
+
+	total := 0
+	for i, table := range tables {
+		n, err := dumpTable(ctx, m.db, m.dialect, out, table)
+		if err != nil {
+			return fmt.Errorf("导出 %s: %w", table, err)
+		}
+		total += n
+		if i%8 == 0 {
+			m.setProgress(m.state, 10+int(float64(i)/float64(len(tables)+1)*20))
+		}
+	}
+
+	fsys := backupSchemaFS(m.dialect)
+	if fsys != nil {
+		_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".sql") {
+				return nil
+			}
+			body, rerr := fs.ReadFile(fsys, path)
+			if rerr != nil {
+				return nil
+			}
+			return os.WriteFile(filepath.Join(dir, "schema_"+filepath.Base(path)), body, 0o644)
+		})
+	}
+
+	manifest, _ := json.MarshalIndent(map[string]any{
+		"dialect": m.dialect.Name(), "tables": len(tables), "rows": total,
+		"created_at": m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout),
+	}, "", "  ")
+	return os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644)
+}
+
+func backupSchemaFS(d database.Dialect) fs.FS {
+	switch d.Name() {
+	case "postgres":
+		return migrations.Postgres
+	case "mysql":
+		return migrations.MySQL
+	default:
+		return migrations.FS
+	}
+}
+
+// dumpTable 把单表写成 INSERT 语句，返回行数。
+func dumpTable(ctx context.Context, db *sql.DB, d database.Dialect, w io.Writer, table string) (int, error) {
+	rows, err := db.QueryContext(ctx, "SELECT * FROM "+d.QuoteIdent(table))
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	cols, err := rows.Columns()
+	if err != nil {
+		return 0, err
+	}
+	quoted := make([]string, len(cols))
+	for i, c := range cols {
+		quoted[i] = d.QuoteIdent(c)
+	}
+	colSQL := strings.Join(quoted, ", ")
+
+	vals := make([]any, len(cols))
+	ptrs := make([]any, len(cols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	mysql := d.Name() == "mysql"
+	n := 0
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return n, err
+		}
+		lits := make([]string, len(vals))
+		for i, v := range vals {
+			lits[i] = sqlLiteral(v, mysql)
+		}
+		if _, err := fmt.Fprintf(w, "INSERT INTO %s(%s) VALUES(%s);\n",
+			d.QuoteIdent(table), colSQL, strings.Join(lits, ", ")); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, rows.Err()
+}
+
+// sqlLiteral 把驱动值写成 SQL 字面量。
+// 注：本项目数据无二进制列；[]byte 按文本处理。
+func sqlLiteral(v any, mysql bool) string {
+	switch x := v.(type) {
+	case nil:
+		return "NULL"
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case int:
+		return strconv.Itoa(x)
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return "NULL"
+		}
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	case bool:
+		if x {
+			return "1"
+		}
+		return "0"
+	case []byte:
+		return quoteLiteral(string(x), mysql)
+	case string:
+		return quoteLiteral(x, mysql)
+	case time.Time:
+		return quoteLiteral(x.In(timeutil.CN).Format(timeutil.DateTimeLayout), mysql)
+	default:
+		return quoteLiteral(fmt.Sprint(x), mysql)
+	}
+}
+
+// quoteLiteral 转义字符串字面量（MySQL 还需转义反斜杠）。
+func quoteLiteral(s string, mysql bool) string {
+	if mysql {
+		s = strings.ReplaceAll(s, "\\", "\\\\")
+	}
+	s = strings.ReplaceAll(s, "'", "''")
+	return "'" + s + "'"
+}
+
 // snapshot 用 VACUUM INTO 生成一致性快照（等价于原实现的 sqlite backup API）。
 func (m *BackupManager) snapshot(dst string) error {
 	_, err := m.db.Exec("VACUUM INTO ?", dst)
@@ -303,6 +486,9 @@ func (m *BackupManager) isCancelled(st *backupState) bool {
 }
 
 func (m *BackupManager) setProgress(st *backupState, progress int) {
+	if st == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st.Progress = progress
