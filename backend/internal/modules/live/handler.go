@@ -2,11 +2,16 @@ package live
 
 import (
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/hithink"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/marketclock"
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
 )
 
 // Handler 是盘面动态 HTTP 处理器。
@@ -20,16 +25,71 @@ func NewHandler(svc *Service) *Handler {
 }
 
 // THSChanges 处理 GET /api/live/ths/changes。
-//
-// 同花顺事件流依赖原生 thsdk，Go 版不可用；按决定返回 503
-// （与原路由在上游不可用时的状态一致）。
+// 数据来自同花顺官方金融数据服务的异动解读；未配置 API Key 时返回 503。
 func (h *Handler) THSChanges(c *echo.Context) error {
-	return apperr.Unavailable("同花顺数据源在 Go 版不可用")
+	items, err := h.svc.THSChanges(c.Request().Context())
+	if err != nil {
+		return apperr.Unavailable("同花顺数据源不可用: " + err.Error())
+	}
+	return httpx.Success(c, map[string]any{
+		"source": "ths",
+		"total":  len(items),
+		"items":  mapTHSChanges(items),
+		"n":      marketclock.Status(time.Now()),
+	})
 }
 
-// THSPopularity 处理 GET /api/live/ths/popularity。
+// THSPopularity 处理 GET /api/live/ths/popularity?limit=。
 func (h *Handler) THSPopularity(c *echo.Context) error {
-	return apperr.Unavailable("同花顺数据源在 Go 版不可用")
+	limit := 100
+	if raw := c.QueryParam("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 200 {
+			return apperr.Validation("limit: 必须在 1-200 之间")
+		}
+		limit = n
+	}
+	items, err := h.svc.THSPopularity(c.Request().Context(), limit)
+	if err != nil {
+		return apperr.Unavailable("同花顺数据源不可用: " + err.Error())
+	}
+	return httpx.Success(c, map[string]any{
+		"source": "ths",
+		"total":  len(items),
+		"items":  mapTHSPopularity(items),
+	})
+}
+
+// mapTHSChanges 映射为原接口形状；官方接口不返回关联证券列表，codes 留空。
+func mapTHSChanges(items []hithink.Anomaly) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		timeStr, published := "", ""
+		if it.LastAnomalyTime > 0 {
+			ts := time.UnixMilli(it.LastAnomalyTime).In(timeutil.CN)
+			timeStr = ts.Format("15:04")
+			published = ts.Format(timeutil.DateTimeLayout)
+		}
+		out = append(out, map[string]any{
+			"time": timeStr, "published_at": published,
+			"title": it.TagName, "main_title": it.TagName,
+			"type": it.TagCode, "codes": []any{},
+			"news_title": strings.Join(it.KeyWordList, ","),
+		})
+	}
+	return out
+}
+
+// mapTHSPopularity 映射为原人气榜形状。
+func mapTHSPopularity(items []hithink.HotStock) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		out = append(out, map[string]any{
+			"rank": it.Rank, "rank_change": it.RankChange,
+			"code": it.Ticker, "name": it.Name,
+		})
+	}
+	return out
 }
 
 // Telegraph 处理 GET /api/live/telegraph?category=&before=&pages=。

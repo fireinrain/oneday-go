@@ -2,8 +2,10 @@ package live
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/hithink"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/store"
 )
@@ -15,6 +17,34 @@ type Service struct {
 	telegraph *TelegraphSource
 	yesterday *YesterdaySource
 	now       func() time.Time
+
+	thsChanges    func(ctx context.Context) ([]hithink.Anomaly, error)
+	thsPopularity func(ctx context.Context, limit int) ([]hithink.HotStock, error)
+}
+
+// WithTHSSources 注入同花顺官方数据源（未注入时端点返回 503）。
+func (s *Service) WithTHSSources(
+	changes func(ctx context.Context) ([]hithink.Anomaly, error),
+	popularity func(ctx context.Context, limit int) ([]hithink.HotStock, error),
+) *Service {
+	s.thsChanges, s.thsPopularity = changes, popularity
+	return s
+}
+
+// THSChanges 返回盘面异动解读。
+func (s *Service) THSChanges(ctx context.Context) ([]hithink.Anomaly, error) {
+	if s.thsChanges == nil {
+		return nil, errors.New("同花顺数据源未配置")
+	}
+	return s.thsChanges(ctx)
+}
+
+// THSPopularity 返回热股榜单。
+func (s *Service) THSPopularity(ctx context.Context, limit int) ([]hithink.HotStock, error) {
+	if s.thsPopularity == nil {
+		return nil, errors.New("同花顺数据源未配置")
+	}
+	return s.thsPopularity(ctx, limit)
 }
 
 // NewService 创建服务。

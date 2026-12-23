@@ -48,6 +48,7 @@ import (
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/eastmoney"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/exchange"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/gate"
+	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/hithink"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/klinefill"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/sina"
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/tencent"
@@ -288,9 +289,20 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 				}
 				return out, nil
 			})
+		hithinkClient := hithink.New(deps.Config.Hithink.APIKey, timeout)
 		liveSvc := live.NewService(deps.Store, changesSource).
 			WithTelegraph(telegraphSource).
-			WithYesterday(yesterdaySource)
+			WithYesterday(yesterdaySource).
+			WithTHSSources(
+				func(ctx context.Context) ([]hithink.Anomaly, error) {
+					today := time.Now().In(timeutil.CN).Format("2006-01-02")
+					items, _, err := hithinkClient.AnomalyAnalysis(ctx, today, today, "")
+					return items, err
+				},
+				func(ctx context.Context, limit int) ([]hithink.HotStock, error) {
+					items, _, err := hithinkClient.HotStockList(ctx, "day", limit)
+					return items, err
+				})
 		live.Register(api, live.NewHandler(liveSvc))
 
 		// 热榜：抓取三平台，行情补全复用腾讯源；分时腾讯优先、东财兜底。

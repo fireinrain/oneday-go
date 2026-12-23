@@ -1,5 +1,29 @@
 # 迁移进度
 
+## 2026-12-21（第一百三十九轮：hithink 真实联调 + 问财结论）
+
+### 真实 API 联调（HITHINK_API_KEY）
+
+```
+search: 600519.SH 贵州茅台
+hot[0]: 000158 常山北明 rank=1
+600519 last=1535.84 turnover=4667534800
+trading days: 243 (last 20261223)
+--- PASS: TestLiveIntegration (0.24s)
+```
+
+- 新增 `live_integration_test.go`（默认跳过，需 `HITHINK_API_KEY`）。
+
+### 问财
+
+- 官方仓库文档中**没有**问财 / wencai 的 REST 接口，无法通过该 API 迁移；
+  保持未实现并记录（若需要，只能走其它数据源）。
+
+### 验证
+
+- `go test ./...`：46 个测试包全部通过。
+
+
 ## 2026-12-21（第一百三十四轮：tdx v2 升级的遗留风险核对）
 
 用临时探针**同时**导入 tdx v1 与 v2，对同一服务器逐字段比较：

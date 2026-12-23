@@ -27,6 +27,7 @@ type Config struct {
 	Cache     CacheConfig     `toml:"cache"`
 	Reports   ReportsConfig   `toml:"reports"`
 	Scheduler SchedulerConfig `toml:"scheduler"`
+	Hithink   HithinkConfig   `toml:"hithink"`
 }
 
 // ServerConfig 控制 HTTP 服务的监听与生命周期。
@@ -75,6 +76,11 @@ type CacheConfig struct {
 	Password         string `toml:"password"`
 	DialTimeoutSec   int    `toml:"dial_timeout_sec"`
 	ProbeCooldownSec int    `toml:"probe_cooldown_sec"`
+}
+
+// HithinkConfig 是同花顺官方金融数据服务配置。
+type HithinkConfig struct {
+	APIKey string `toml:"api_key"`
 }
 
 // SchedulerConfig 控制后台调度。
@@ -218,6 +224,9 @@ func applyEnv(cfg *Config) {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Cache.DB = n
 		}
+	}
+	if v := os.Getenv("HITHINK_API_KEY"); v != "" {
+		cfg.Hithink.APIKey = v
 	}
 	if v := os.Getenv("SCHEDULER_ENABLED"); v != "" {
 		switch strings.ToLower(v) {

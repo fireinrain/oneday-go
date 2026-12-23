@@ -56,3 +56,8 @@ github_token = ""
 [scheduler]
 # 后台调度（热榜抓取、竞价采集、国家队同步等）；开发/测试可用 SCHEDULER_ENABLED=0 关闭
 enabled = true
+
+[hithink]
+# 同花顺官方金融数据服务 API Key（https://fuyao.aicubes.cn/admin/）
+# 留空时 /api/live/ths/* 返回 503。
+api_key = ""
