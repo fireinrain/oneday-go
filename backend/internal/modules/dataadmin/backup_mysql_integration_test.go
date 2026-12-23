@@ -27,6 +27,19 @@ func TestMySQLBackupIntegration(t *testing.T) {
 	}
 	defer db.Close()
 
+	// 自备数据：中文、反斜杠、单引号（不依赖库里的既有行）。
+	const sel = `code IN ('T900001', 'T900002')`
+	if _, err := db.ExecContext(ctx, "DELETE FROM watchlist WHERE "+sel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO watchlist(id, code, name) VALUES
+		 (900001, 'T900001', '浦发银行'),
+		 (900002, 'T900002', '中文\\反斜杠''引号')`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = db.ExecContext(ctx, "DELETE FROM watchlist WHERE "+sel) }()
+
 	mgr := NewBackupManager(db, "")
 	mgr.dir = t.TempDir()
 	mgr.SetDialect(dialect)

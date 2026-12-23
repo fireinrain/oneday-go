@@ -85,7 +85,10 @@ func ParseURL(raw string) (Target, error) {
 	}
 }
 
-var registerRebind sync.Once
+var (
+	registerPG    sync.Once
+	registerMySQL sync.Once
+)
 
 // OpenTarget 按连接串打开数据库并返回对应方言。
 // 当前已实现 SQLite 与 PostgreSQL 运行时；MySQL 运行时在后续阶段启用。
@@ -99,7 +102,7 @@ func OpenTarget(ctx context.Context, raw string, maxOpen, maxIdle int, lifetime 
 		db, err := Open(target.DSN)
 		return db, target.Dialect, err
 	case "postgres":
-		registerRebind.Do(func() {
+		registerPG.Do(func() {
 			sql.Register("pgx-rebind", rewriteDriver{inner: pgxDefaultDriver(), fn: rebindDollar})
 		})
 		db, err := sql.Open("pgx-rebind", target.DSN)
@@ -121,7 +124,7 @@ func OpenTarget(ctx context.Context, raw string, maxOpen, maxIdle int, lifetime 
 		}
 		return db, target.Dialect, nil
 	case "mysql":
-		registerRebind.Do(func() {
+		registerMySQL.Do(func() {
 			sql.Register("mysql-rewrite", rewriteDriver{inner: &mysql.MySQLDriver{}, fn: mysqlRewrite})
 		})
 		db, err := sql.Open("mysql-rewrite", target.DSN)
