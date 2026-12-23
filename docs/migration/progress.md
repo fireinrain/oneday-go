@@ -1,5 +1,43 @@
 # 迁移进度
 
+## 2026-12-24（第一百四十轮：提交 hithink + backfill/cb_volume 收尾）
+
+### 已完成
+
+- **提交同花顺接入**（`3180b9a`）：hithink 客户端（官方文档 129 个路径）、
+  `/api/live/ths/*` 接入、`[hithink]` 配置。工作区已无 hithink/live 未提交改动。
+- **backfill_admin 补齐到 7/7 端点**：
+  - `POST /api/admin/backfill`：start/stop、`auto` 只补未完成年份、`force`；
+    已运行时拒绝调整范围；全部完成时不开开关（与原实现的消息和分支一致）。
+  - `POST /api/admin/backfill/daily-run?light_only=`：异步提交日更补跑；
+    `light_only=true` 只跑秒级组并返回失败步骤名，`false` 返回 `done`/`retry`。
+  - `GET /api/admin/backfill/daily-task/{tid}`：任务结果轮询（任务池）。
+- **按年回补 worker**：年份之间响应停止开关，写入/清理
+  `history_backfill_current`；状态接口据此返回 `running.year/done/total`
+  （原实现为内存态）。
+- **可转债观察补齐到 2/2 端点**：
+  - `GET /api/cb-volume/pool` 空库懒补一次，使用独立 `cb_volume_init` 标记，
+    不占用正式日更标记；失败仍返回空池。
+  - `POST /api/cb-volume/backfill?days=&force=`：天数夹取 10~90；非 force 同日幂等；
+    上游抓取失败 502，空结果返回 `empty` 且不写正式标记；成功后失效 `api:cb_volume`。
+
+### 说明 / 假设
+
+- 回补停止只能在年份之间生效（K-040）；原实现可在当前标的粒度中断。
+- `daily-run` 的「秒级组」在 Go 侧映射为：池、成交额、快照、板块资金、跟踪刷新；
+  全流程另加选股统计与按年汇总。失败步骤名为英文标识（`pool`、`snapshot` 等）。
+
+### 验证
+
+```
+gofmt -l .            # 无输出
+go vet ./...          # 通过
+go test ./...        # 46 个测试包全部通过
+```
+
+- 新增测试：回补开关四种分支、日更异步任务与轮询/404/未配置 503、
+  可转债 backfill 幂等/force/夹取/上游全空。
+
 ## 2026-12-21（第一百三十九轮：hithink 真实联调 + 问财结论）
 
 ### 真实 API 联调（HITHINK_API_KEY）

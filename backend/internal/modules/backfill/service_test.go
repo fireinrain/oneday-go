@@ -192,3 +192,60 @@ func TestImportMarketAmount(t *testing.T) {
 		t.Fatal("超过 500 行应报错")
 	}
 }
+
+func TestControl(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+
+	if _, err := svc.Control(ctx, ControlInput{Action: "start", YearFrom: 2024, YearTo: 2025}); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := svc.Status(ctx, false)
+	if st["on"] != true || st["force"] != false {
+		t.Fatalf("status = %v", st)
+	}
+	rng := st["range"].(map[string]any)
+	if rng["from"] != 2024 || rng["to"] != 2025 {
+		t.Fatalf("range = %v", rng)
+	}
+
+	// 重复启动不改变状态。
+	res, err := svc.Control(ctx, ControlInput{Action: "start", YearFrom: 2025, YearTo: 2026})
+	if err != nil || res["message"] != "回补正在运行中，请先停止再调整范围" {
+		t.Fatalf("res = %v err = %v", res, err)
+	}
+
+	if _, err := svc.Control(ctx, ControlInput{Action: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, _ := svc.store.GetMeta(ctx, "history_backfill"); v != "0" {
+		t.Fatalf("history_backfill = %q", v)
+	}
+
+	// auto：只覆盖未完成年份。
+	if _, err := db.Exec(`INSERT INTO meta(key, value) VALUES('fetch:backfill:2025', 'done')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = svc.Control(ctx, ControlInput{Action: "start", Auto: true, YearFrom: 2024, YearTo: 2026})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, _ := res["pending"].([]int); len(pending) != 2 {
+		t.Fatalf("pending = %v", res["pending"])
+	}
+	st, _ = svc.Status(ctx, false)
+	rng = st["range"].(map[string]any)
+	if rng["from"] != 2024 || rng["to"] != 2026 {
+		t.Fatalf("auto range = %v", rng)
+	}
+
+	if _, err := svc.Control(ctx, ControlInput{Action: "stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := svc.Control(ctx, ControlInput{Action: "start", YearFrom: 1990, YearTo: 1991}); err != nil || res["on"] != false {
+		t.Fatalf("超范围 res = %v err = %v", res, err)
+	}
+	if res, err := svc.Control(ctx, ControlInput{Action: "pause"}); err != nil || res["on"] != false {
+		t.Fatalf("非法 action res = %v err = %v", res, err)
+	}
+}

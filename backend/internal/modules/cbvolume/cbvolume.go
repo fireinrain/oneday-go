@@ -47,11 +47,17 @@ func NewService(st *store.Store) *Service {
 	return &Service{store: st, now: time.Now}
 }
 
-// Pool 返回观察池。空库直接返回空池（不触发外部懒补全）。
+// Pool 返回观察池。空库时若已注入数据源，懒补一次（失败仍返回空池）。
 func (s *Service) Pool(ctx context.Context) (map[string]any, error) {
 	exists, err := s.store.CBVolumeExists(ctx)
 	if err != nil {
 		return nil, apperr.Internal(err)
+	}
+	if !exists && s.universe != nil && s.klines != nil {
+		// 懒补一次（init 标记防轮询打穿上游）；失败仍返回空池，日更会再试。
+		if _, err := s.backfill(ctx, 45, false, true, false); err == nil {
+			exists, _ = s.store.CBVolumeExists(ctx)
+		}
 	}
 	if !exists {
 		return emptyPayload(), nil
@@ -190,9 +196,38 @@ func (h *Handler) Pool(c *echo.Context) error {
 	return httpx.Success(c, payload)
 }
 
+// Backfill 处理 POST /api/cb-volume/backfill?days=&force=（成功后失效池缓存）。
+func (h *Handler) Backfill(c *echo.Context) error {
+	ctx := c.Request().Context()
+	days := 45
+	if raw := c.QueryParam("days"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return apperr.BadRequest("days: 必须是整数")
+		}
+		days = n
+	}
+	force := false
+	switch c.QueryParam("force") {
+	case "1", "true", "True":
+		force = true
+	}
+	data, err := h.svc.Backfill(ctx, days, force)
+	if err != nil {
+		return err
+	}
+	cleared := 0
+	if h.cache != nil {
+		cleared, _ = h.cache.InvalidatePrefix(ctx, "api:cb_volume")
+	}
+	data["cache_cleared"] = cleared
+	return httpx.Success(c, data)
+}
+
 // Register 注册路由。
 func Register(g *echo.Group, h *Handler, mw ...echo.MiddlewareFunc) {
 	g.GET("/cb-volume/pool", h.Pool, mw...)
+	g.POST("/cb-volume/backfill", h.Backfill, mw...)
 }
 
 func emptyPayload() map[string]any {

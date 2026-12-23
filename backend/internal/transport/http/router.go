@@ -445,7 +445,8 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 		if deps.Auth != nil {
 			adminMW = append(adminMW, auth.RequirePermission(deps.Auth, auth.PermDataWrite))
 		}
-		backfill.Register(api, backfill.NewHandler(backfill.NewService(deps.Store, deps.Cache)), adminMW...)
+		bfHandler := backfill.NewHandler(backfill.NewService(deps.Store, deps.Cache), deps.Tasks)
+		backfill.Register(api, bfHandler, adminMW...)
 
 		var dataReadMW []echo.MiddlewareFunc
 		if deps.Auth != nil {
@@ -557,38 +558,59 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 		}, deps.Store)), reportsMW...)
 		// 后台任务：日更与按年回补（调度器存在时）。
 		if deps.Scheduler != nil {
-			dailyRun := func(ctx context.Context) error {
+			// dailySteps 执行日更步骤并返回失败步骤名；lightOnly 只跑秒级组。
+			dailySteps := func(ctx context.Context, lightOnly bool) []string {
 				today := time.Now().In(timeutil.CN).Format(timeutil.DateLayout)
-				var errs []error
-				if _, err := poolFetch(ctx, today); err != nil {
-					errs = append(errs, err)
+				failed := make([]string, 0, 6)
+				step := func(name string, fn func() error) {
+					if err := fn(); err != nil {
+						failed = append(failed, name)
+					}
 				}
-				if _, err := ma.Ensure(ctx, today); err != nil {
-					errs = append(errs, err)
+				step("pool", func() error { _, err := poolFetch(ctx, today); return err })
+				step("market_amount", func() error { _, err := ma.Ensure(ctx, today); return err })
+				step("snapshot", func() error {
+					_, err := dataadmin.NewService(deps.Store).WithSnapshotSource(snapshotSource).EnsureSnapshot(ctx, today)
+					return err
+				})
+				step("sector_flow", func() error {
+					_, err := fundflow.NewService(deps.Store).
+						WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow).EnsureSectorFlow(ctx)
+					return err
+				})
+				step("track_refresh", func() error {
+					_, err := track.NewService(deps.Store).RefreshAll(ctx, track.CatchUpLookback)
+					return err
+				})
+				if !lightOnly {
+					step("pick_perf", func() error {
+						_, err := strategymod.NewService(deps.Store).RunRecent(ctx, "", 12, nil, false, nil)
+						return err
+					})
+					step("kline_year_stat", func() error {
+						_, _, err := deps.Store.RefreshKlineYearStat(ctx)
+						return err
+					})
 				}
-				snapSvc := dataadmin.NewService(deps.Store).WithSnapshotSource(snapshotSource)
-				if _, err := snapSvc.EnsureSnapshot(ctx, today); err != nil {
-					errs = append(errs, err)
+				return failed
+			}
+			dailyRun := func(ctx context.Context) error {
+				if failed := dailySteps(ctx, false); len(failed) > 0 {
+					return fmt.Errorf("日更失败步骤: %s", strings.Join(failed, ", "))
 				}
-				ffSvc := fundflow.NewService(deps.Store).
-					WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow)
-				if _, err := ffSvc.EnsureSectorFlow(ctx); err != nil {
-					errs = append(errs, err)
-				}
-				trSvc := track.NewService(deps.Store)
-				if _, err := trSvc.RefreshAll(ctx, track.CatchUpLookback); err != nil {
-					errs = append(errs, err)
-				}
-				if _, err := strategymod.NewService(deps.Store).
-					RunRecent(ctx, "", 12, nil, false, nil); err != nil {
-					errs = append(errs, err)
-				}
-				if _, _, err := deps.Store.RefreshKlineYearStat(ctx); err != nil {
-					errs = append(errs, err)
-				}
-				return errors.Join(errs...)
+				return nil
 			}
 			_ = deps.Scheduler.AddJob(jobs.DailyJob(deps.Store, dailyRun, nil))
+			bfHandler.SetDailyRunner(func(ctx context.Context, lightOnly bool) (any, error) {
+				failed := dailySteps(ctx, lightOnly)
+				if lightOnly {
+					return failed, nil
+				}
+				if len(failed) > 0 {
+					return "retry", nil
+				}
+				return "done", nil
+			})
 
 			runYear := func(ctx context.Context, year int) error {
 				if deps.KlineRange == nil {

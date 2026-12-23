@@ -156,14 +156,21 @@ func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int)
 			force, _, _ := st.GetMeta(ctx, "history_backfill_force")
 
 			for y := from; y <= to; y++ {
+				// 停止开关在年份之间生效；当前年份由 runYear 的 ctx 检查尽力退出。
+				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
+					_ = st.SetMeta(ctx, "history_backfill_current", "")
+					return nil
+				}
 				if v, ok, _ := st.GetFetchMeta(ctx, strconv.Itoa(y), "backfill"); ok && v != "" && force != "1" {
 					continue
 				}
+				_ = st.SetMeta(ctx, "history_backfill_current", strconv.Itoa(y))
 				if err := runYear(ctx, y); err != nil {
 					return err
 				}
 				_ = st.SetFetchMeta(ctx, strconv.Itoa(y), "backfill")
 			}
+			_ = st.SetMeta(ctx, "history_backfill_current", "")
 			return st.SetMeta(ctx, "history_backfill", "0")
 		},
 	}

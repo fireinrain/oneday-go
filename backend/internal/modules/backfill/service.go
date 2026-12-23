@@ -7,6 +7,7 @@ package backfill
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
@@ -89,10 +90,16 @@ func (s *Service) Status(ctx context.Context, withCoverage bool) (map[string]any
 		}
 	}
 
-	// 原实现的 running() 来自回补 worker 的内存状态；worker 尚未迁移，
-	// 这里用开关值表示 on，其余字段保持原结构。
+	// running 由开关、worker 写入的当前年份与待补数推导（原实现为内存态）。
+	var currentYear any
+	if raw := s.meta(ctx, "history_backfill_current"); raw != "" {
+		if y, err := strconv.Atoi(raw); err == nil {
+			currentYear = y
+		}
+	}
 	running := map[string]any{
-		"on": on, "year": nil, "done": 0, "total": 0, "code": "", "cancelled": false,
+		"on": on, "year": currentYear, "done": len(years) - len(pending),
+		"total": len(years), "code": "", "cancelled": false,
 	}
 	return map[string]any{
 		"on": on, "force": force,
@@ -315,4 +322,100 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// ControlInput 是回补开关控制参数。
+type ControlInput struct {
+	Action   string `json:"action"`
+	YearFrom int    `json:"year_from"`
+	YearTo   int    `json:"year_to"`
+	Force    bool   `json:"force"`
+	Auto     bool   `json:"auto"`
+}
+
+// Control 启动或停止按年回补（worker 由调度器每 5 秒轮询开关）。
+// auto=true 时检测 YearFrom~今年内所有未完成年份；若全部完成则不开开关。
+func (s *Service) Control(ctx context.Context, in ControlInput) (map[string]any, error) {
+	if in.Action == "stop" {
+		if err := s.store.SetMeta(ctx, "history_backfill", "0"); err != nil {
+			return nil, apperr.Internal(err)
+		}
+		return map[string]any{"on": false, "message": "已停止回补（当前年份处理完后退出）"}, nil
+	}
+	if in.Action != "start" {
+		return map[string]any{"on": false, "message": "未知动作 " + in.Action}, nil
+	}
+
+	nowYear := s.now().In(timeutil.CN).Year()
+	yearFrom := s.cfg.YearFrom
+	if in.YearFrom != 0 {
+		yearFrom = in.YearFrom
+	}
+	if s.meta(ctx, "history_backfill") == "1" {
+		return map[string]any{"on": true, "message": "回补正在运行中，请先停止再调整范围"}, nil
+	}
+
+	var from, to int
+	if in.Auto {
+		from, to = yearFrom, nowYear
+	} else {
+		from, to = yearFrom, nowYear
+		if in.YearTo != 0 {
+			to = in.YearTo
+		}
+	}
+	if from < s.cfg.YearFrom {
+		return map[string]any{"on": false, "message": "年份不能早于 " + strconv.Itoa(s.cfg.YearFrom)}, nil
+	}
+	if from > to {
+		return map[string]any{"on": false, "message": "year_from 不能大于 year_to"}, nil
+	}
+
+	years := make([]int, 0, to-from+1)
+	for y := from; y <= to; y++ {
+		years = append(years, y)
+	}
+	todo, err := s.PendingYears(ctx, years, in.Force)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if len(todo) == 0 {
+		if in.Auto {
+			return map[string]any{"on": false, "pending": []int{},
+				"message": strconv.Itoa(from) + "~" + strconv.Itoa(to) + " 全部年份均已补全，无需回补"}, nil
+		}
+		return map[string]any{"on": false, "pending": []int{},
+			"message": strconv.Itoa(from) + " 年已有完成标记，如需重拉请勾选「强制重拉」"}, nil
+	}
+
+	force := "0"
+	if in.Force {
+		force = "1"
+	}
+	for k, v := range map[string]string{
+		"history_backfill_from":  strconv.Itoa(from),
+		"history_backfill_to":    strconv.Itoa(to),
+		"history_backfill_force": force,
+	} {
+		if err := s.store.SetMeta(ctx, k, v); err != nil {
+			return nil, apperr.Internal(err)
+		}
+	}
+	if err := s.store.SetMeta(ctx, "history_backfill", "1"); err != nil {
+		return nil, apperr.Internal(err)
+	}
+
+	scope := strconv.Itoa(from)
+	if in.Auto {
+		scope = strconv.Itoa(from) + "~" + strconv.Itoa(to)
+	}
+	parts := make([]string, 0, len(todo))
+	for _, y := range todo {
+		parts = append(parts, strconv.Itoa(y))
+	}
+	return map[string]any{
+		"on": true, "pending": todo,
+		"message": "检测到 " + strconv.Itoa(len(todo)) + " 个待补年份（" + scope +
+			"），已按顺序回补：" + strings.Join(parts, "、"),
+	}, nil
 }

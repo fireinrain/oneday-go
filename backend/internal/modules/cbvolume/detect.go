@@ -6,6 +6,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
 	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
@@ -224,4 +225,59 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// Backfill 手工补跑可转债放量检测并落库（days 夹取到 10~90）。
+// force=false 时同一自然日已成功补过则直接返回 cached。
+// 上游抓取失败返回 502；上游结果为空时返回 empty，不写正式日更标记。
+func (s *Service) Backfill(ctx context.Context, days int, force bool) (map[string]any, error) {
+	return s.backfill(ctx, days, force, false, true)
+}
+
+func (s *Service) backfill(ctx context.Context, days int, force, init, mapDetectErr bool) (map[string]any, error) {
+	if days < 10 {
+		days = 10
+	} else if days > 90 {
+		days = 90
+	}
+	today := s.now().In(timeutil.CN).Format(timeutil.DateLayout)
+	kind := "cb_volume"
+	if init {
+		kind = "cb_volume_init"
+	}
+	if !force {
+		if v, ok, _ := s.store.GetFetchMeta(ctx, today, kind); ok && v != "" {
+			return map[string]any{"status": "cached", "date": today}, nil
+		}
+	}
+
+	rows, detectErr := s.DetectVolume(ctx, days)
+	if detectErr != nil {
+		if init {
+			// 懒补失败也写标记，避免页面轮询反复打上游。
+			_ = s.store.SetFetchMeta(ctx, today, kind)
+		}
+		if mapDetectErr {
+			return nil, apperr.New(502, 502, "可转债数据源不可用: "+detectErr.Error())
+		}
+		return nil, detectErr
+	}
+
+	saved, err := s.store.SaveCBVolumePool(ctx, rows)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	cutoff := s.now().In(timeutil.CN).AddDate(0, 0, -keepDays).Format(timeutil.DateLayout)
+	pruned, err := s.store.PruneCBVolume(ctx, cutoff)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	// init 懒补无条件盖标记；正式日更只在有数据时盖，空结果留给当天重试。
+	if init || len(rows) > 0 {
+		_ = s.store.SetFetchMeta(ctx, today, kind)
+	}
+	if len(rows) == 0 {
+		return map[string]any{"status": "empty", "date": today, "detected": 0, "saved": 0}, nil
+	}
+	return map[string]any{"status": "ok", "date": today, "detected": len(rows), "saved": saved, "pruned": pruned}, nil
 }
