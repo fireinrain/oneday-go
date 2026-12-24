@@ -17,9 +17,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Config 是报告模块配置。

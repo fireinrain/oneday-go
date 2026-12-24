@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 )
 
 // ErrUserNotFound 表示用户不存在。

@@ -5,10 +5,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Ensurer 负责按需补齐日线。

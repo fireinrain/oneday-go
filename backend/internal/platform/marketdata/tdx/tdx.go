@@ -15,8 +15,8 @@ import (
 	tdxlib "github.com/injoyai/tdx/v2"
 	"github.com/injoyai/tdx/v2/protocol"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // marketClient 是适配器用到的通达信客户端能力（便于离线测试）。

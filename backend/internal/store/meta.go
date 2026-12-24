@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // FetchMetaKey 返回抓取幂等标记的键：fetch:{kind}:{date}。

@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Clock 便于测试注入时间。

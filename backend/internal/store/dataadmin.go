@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 var pathMu sync.RWMutex

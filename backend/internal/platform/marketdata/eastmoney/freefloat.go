@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strconv"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 // FreeFloatShares 拉取全市场自由流通股本（code → 股）。

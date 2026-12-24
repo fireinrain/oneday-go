@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 )
 
 const cacheTTL = 10 * time.Minute

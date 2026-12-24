@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/marketcycle"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/marketcycle"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 )
 
 // 情绪周期常量（与 marketcycle 一致）。

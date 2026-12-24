@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/modules/xuanxue"
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/xuanxue"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 func TestClassifyWx(t *testing.T) {

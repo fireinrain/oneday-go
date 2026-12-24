@@ -5,9 +5,9 @@ import (
 	"math"
 	"sort"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/marketcycle"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/marketcycle"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 )
 
 // ClassifyCycle 情绪周期定位（委托共享实现）。

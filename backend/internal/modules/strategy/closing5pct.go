@@ -6,10 +6,10 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
-	sbase "github.com/fireinrain/fight-for-stock/backend/internal/strategy"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
 
 const closing5Name = "closing-5pct"

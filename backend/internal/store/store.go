@@ -10,7 +10,7 @@ import (
 	"database/sql"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 )
 
 // Store 持有数据库连接。

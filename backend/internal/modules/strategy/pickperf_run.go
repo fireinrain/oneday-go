@@ -4,13 +4,13 @@ import (
 	"context"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/modules/review"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
-	sbase "github.com/fireinrain/fight-for-stock/backend/internal/strategy"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
 
 const (

@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 func f(v float64) *float64 { return &v }

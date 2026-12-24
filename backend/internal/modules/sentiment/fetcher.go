@@ -17,7 +17,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 // SourceURL 是数据来源页面。

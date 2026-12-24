@@ -10,8 +10,8 @@ package marketamount
 import (
 	"context"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // TencentFetcher 返回腾讯源的两市成交额。

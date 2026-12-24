@@ -21,8 +21,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 func main() {

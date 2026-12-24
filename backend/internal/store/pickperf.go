@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 var pickCombos = []string{"r_oo", "r_oc", "r_co", "r_cc"}

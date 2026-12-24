@@ -4,9 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 func TestClosing5PctModels(t *testing.T) {

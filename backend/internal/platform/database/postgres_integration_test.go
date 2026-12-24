@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 // TestPostgresIntegration 需要真实 PostgreSQL；默认跳过。

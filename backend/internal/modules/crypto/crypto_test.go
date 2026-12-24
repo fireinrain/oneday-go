@@ -11,8 +11,8 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 func newTestCache(t *testing.T) *cache.Cache {

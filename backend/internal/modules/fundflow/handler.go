@@ -7,10 +7,10 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/marketclock"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/marketclock"
 )
 
 // Handler 是资金趋势 HTTP 处理器（只读端点）。

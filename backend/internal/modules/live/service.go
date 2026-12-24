@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata/hithink"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/hithink"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Service 是盘面动态业务逻辑。

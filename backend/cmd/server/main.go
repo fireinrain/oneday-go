@@ -9,7 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/bootstrap"
+	"github.com/fireinrain/oneday-go/backend/internal/bootstrap"
 )
 
 func main() {

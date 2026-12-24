@@ -6,8 +6,8 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 )
 
 // principalKey 是请求上下文里的主体键（仅限单次请求生命周期）。

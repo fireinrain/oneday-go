@@ -9,8 +9,8 @@ import (
 	tdxlib "github.com/injoyai/tdx/v2"
 	"github.com/injoyai/tdx/v2/protocol"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // fakeClient 实现 marketClient，用于离线测试。

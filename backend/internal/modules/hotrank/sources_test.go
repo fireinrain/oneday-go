@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 func discardLogger() *slog.Logger {

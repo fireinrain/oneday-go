@@ -12,9 +12,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // AutoFillFunc 返回某日市场指标（zt_count/dt_count/seal_rate/total_amount）。

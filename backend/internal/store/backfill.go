@@ -4,7 +4,7 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // RefreshKlineYearStat 全量重算按年汇总两张表，返回 (年份数, 票年数)。

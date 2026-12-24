@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 )
 
 // LimitPctOf 板块涨跌停幅度（%）。

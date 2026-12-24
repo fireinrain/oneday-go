@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 // HolderFetcher 拉取某只股票的历史十大股东（东财口径）。

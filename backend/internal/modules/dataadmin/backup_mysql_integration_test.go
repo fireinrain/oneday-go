@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 )
 
 // TestMySQLBackupIntegration 需要真实 MySQL；默认跳过。

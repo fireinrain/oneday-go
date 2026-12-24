@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 const (

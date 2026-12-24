@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/cache"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 const (

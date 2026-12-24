@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // 财联社电报基础参数（与原实现一致）。

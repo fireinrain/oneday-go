@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 )
 
 func newBackupTestManager(t *testing.T) *BackupManager {

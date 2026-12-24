@@ -4,7 +4,7 @@ package marketclock
 import (
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // Status 返回 open / lunch / closed（东八区）。

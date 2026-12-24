@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // FlowSource 是板块资金快照的来源。

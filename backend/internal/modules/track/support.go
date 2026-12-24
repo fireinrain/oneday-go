@@ -4,7 +4,7 @@ package track
 import (
 	"math"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 )
 
 // FibonacciWindows 是斐波那契时间窗口（交易日）。

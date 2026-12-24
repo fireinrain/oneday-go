@@ -10,8 +10,8 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/tasks"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/tasks"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 )
 
 func TestDailyRunAndTask(t *testing.T) {

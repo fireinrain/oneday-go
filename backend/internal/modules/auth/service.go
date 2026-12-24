@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // YesterdayItem 是昨涨停今日表现的一行。

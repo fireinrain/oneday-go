@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 // MinuteRow 是分时序列中的一点。Price 为 nil 表示原始数据缺失。

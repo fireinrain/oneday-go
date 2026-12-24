@@ -8,7 +8,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 )
 
 // AccessLog 记录每个请求的方法、路径、状态码、耗时与请求 ID。

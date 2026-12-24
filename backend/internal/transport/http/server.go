@@ -10,7 +10,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/config"
+	"github.com/fireinrain/oneday-go/backend/internal/config"
 )
 
 // Server 封装 Echo 实例与标准库 http.Server 的生命周期。

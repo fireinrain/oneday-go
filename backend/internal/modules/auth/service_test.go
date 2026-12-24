@@ -11,9 +11,9 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/database"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/httpx"
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 // 由 Python 的 hashlib.pbkdf2_hmac("sha256", "test1234", bytes.fromhex(salt), 200000) 生成。

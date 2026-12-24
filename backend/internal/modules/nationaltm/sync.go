@@ -3,8 +3,8 @@ package nationaltm
 import (
 	"context"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/dbval"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // KlineBar 是同步所需的日线字段。

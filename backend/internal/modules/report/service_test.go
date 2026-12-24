@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/apperr"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // newTestService 建立临时报告目录：

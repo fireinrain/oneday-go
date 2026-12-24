@@ -1,6 +1,6 @@
 package strategy
 
-import "github.com/fireinrain/fight-for-stock/backend/internal/shared/numutil"
+import "github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 
 // 交易成本（%，单边）。
 //

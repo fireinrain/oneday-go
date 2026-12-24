@@ -1,4 +1,4 @@
-module github.com/fireinrain/fight-for-stock/backend
+module github.com/fireinrain/oneday-go/backend
 
 go 1.27.5
 

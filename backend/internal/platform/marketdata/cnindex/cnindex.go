@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 const defaultSampleURL = "https://www.cnindex.com.cn/sample-detail/detail"

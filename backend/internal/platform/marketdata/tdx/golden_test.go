@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
-	"github.com/fireinrain/fight-for-stock/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // TestGoldenDump 记录或比对适配器的黄金样本（需要真实通达信行情服务器）。

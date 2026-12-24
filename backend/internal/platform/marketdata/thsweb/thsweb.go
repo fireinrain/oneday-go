@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 const defaultCBURL = "https://data.10jqka.com.cn/ipo/kzz/"

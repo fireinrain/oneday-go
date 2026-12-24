@@ -3,7 +3,7 @@ package strategy
 import (
 	"testing"
 
-	sbase "github.com/fireinrain/fight-for-stock/backend/internal/strategy"
+	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
 
 func TestDedupSignals(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/fireinrain/fight-for-stock/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
 
 const defaultURL = "https://api.gateio.ws/api/v4/spot/tickers"

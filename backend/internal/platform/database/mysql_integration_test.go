@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/fireinrain/fight-for-stock/backend/migrations"
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 // TestMySQLIntegration 需要真实 MySQL；默认跳过。
