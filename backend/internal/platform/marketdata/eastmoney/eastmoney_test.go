@@ -2,11 +2,16 @@ package eastmoney
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/proxypool"
 )
 
 func TestIndexAmount(t *testing.T) {
@@ -278,5 +283,67 @@ func TestCBUniverseFallback(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0]["code"] != "110001" {
 		t.Fatalf("rows = %v", rows)
+	}
+}
+
+// targetTransport 把请求改写到测试代理服务器（模拟 SOCKS5 代理转发）。
+type targetTransport struct{ base string }
+
+func (t targetTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	base, err := url.Parse(t.base)
+	if err != nil {
+		return nil, err
+	}
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = base.Scheme
+	clone.URL.Host = base.Host
+	return http.DefaultTransport.RoundTrip(clone)
+}
+
+// TestRealtimeCapitalFlowProxyFallback 验证直连（镜像 + push2）全部失败后才会走
+// socks5 代理池，且代理只用 urls[0]（与 Python proxy_pool 行为一致）。
+func TestRealtimeCapitalFlowProxyFallback(t *testing.T) {
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("bad gateway"))
+	}))
+	defer direct.Close()
+
+	var proxyHits []string
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits = append(proxyHits, r.URL.Path)
+		_, _ = w.Write([]byte(`{"data":{"klines":["2026-01-05 09:31,from-proxy"]}}`))
+	}))
+	defer proxySrv.Close()
+
+	listSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("socks5://10.0.0.1:1080 #cn\n"))
+	}))
+	defer listSrv.Close()
+
+	pool := proxypool.New(proxypool.Options{
+		SourceURL:    listSrv.URL,
+		Log:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		DirectClient: direct.Client(),
+		ProxyClientFactory: func(node string) (*http.Client, error) {
+			if node != "10.0.0.1:1080" {
+				t.Errorf("proxy node = %s", node)
+			}
+			return &http.Client{Transport: targetTransport{base: proxySrv.URL}}, nil
+		},
+	})
+
+	src := New(time.Second).WithProxyPool(pool)
+	src.fflowMirrorURL = direct.URL + "/mirror"
+	src.fflowURL = direct.URL + "/push2"
+	lines, err := src.RealtimeCapitalFlow(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 1 || lines[0] != "2026-01-05 09:31,from-proxy" {
+		t.Fatalf("lines = %v", lines)
+	}
+	if len(proxyHits) != 1 || proxyHits[0] != "/mirror" {
+		t.Fatalf("proxyHits = %v（代理应只用 urls[0]）", proxyHits)
 	}
 }

@@ -256,3 +256,51 @@ func TestKlineFetchOnMissing(t *testing.T) {
 		t.Fatalf("row = %v ensures = %d err = %v", row, ensures, err)
 	}
 }
+
+func TestRefreshAll(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`INSERT INTO portfolio(id, name, capital, cash, status) VALUES
+			(1, '活跃组合', 100000, 90000, 'active'),
+			(2, '已关闭组合', 50000, 50000, 'closed'),
+			(3, '空仓组合', 20000, 20000, 'active')`,
+		`INSERT INTO portfolio_position(portfolio_id, code, name, kind, shares, avg_cost, last_price, last_date)
+			VALUES(1, '600000', '浦发银行', 'stock', 1000, 10, 10, '20260105')`,
+		`INSERT INTO daily_kline(code, date, open, high, low, close, volume, amount)
+			VALUES('600000', '20260106', 12, 13, 11.5, 12.5, 1000, 100000)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := svc.RefreshAll(ctx, "20260106")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("refreshed = %d, want 1", n)
+	}
+	var price float64
+	var lastDate string
+	if err := db.QueryRow(`SELECT last_price, last_date FROM portfolio_position WHERE portfolio_id=1 AND code='600000'`).
+		Scan(&price, &lastDate); err != nil {
+		t.Fatal(err)
+	}
+	if price != 12.5 || lastDate != "20260106" {
+		t.Fatalf("position price=%v date=%s", price, lastDate)
+	}
+	var nav, cash, posValue float64
+	if err := db.QueryRow(`SELECT nav, cash, position_value FROM portfolio_nav
+		WHERE portfolio_id=1 AND date='20260106'`).Scan(&nav, &cash, &posValue); err != nil {
+		t.Fatal(err)
+	}
+	if nav != 102500 || cash != 90000 || posValue != 12500 {
+		t.Fatalf("nav=%v cash=%v pos=%v", nav, cash, posValue)
+	}
+	// 已关闭组合与空仓组合不写净值快照。
+	var cnt int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM portfolio_nav WHERE portfolio_id IN (2,3)`).Scan(&cnt); err != nil || cnt != 0 {
+		t.Fatalf("其他组合净值行 = %d err = %v", cnt, err)
+	}
+}

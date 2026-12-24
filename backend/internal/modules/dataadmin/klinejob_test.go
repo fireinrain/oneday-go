@@ -136,3 +136,58 @@ func TestKlineJobFailure(t *testing.T) {
 		t.Fatalf("view = %v", view)
 	}
 }
+
+func TestRefreshIncremental(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO trade_calendar(cal_date, is_open) VALUES
+			('20260105',1), ('20260106',1), ('20260107',1), ('20260108',1)`,
+		`INSERT INTO daily_kline(code, date, close) VALUES
+			('600000','20260105',10), ('000001','20260108',20)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type call struct{ code, start, end string }
+	var calls []call
+	fetch := func(_ context.Context, code, start, end string) ([]marketdata.DailyBar, error) {
+		calls = append(calls, call{code, start, end})
+		if code == "600001" {
+			return nil, errors.New("boom")
+		}
+		return []marketdata.DailyBar{{
+			Code: code, Time: time.Date(2026, 1, 6, 0, 0, 0, 0, timeutil.CN),
+			Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 100, Amount: 1000,
+		}}, nil
+	}
+	mgr := NewKlineJobManager(store.New(db), fetch, 0)
+	done, failed, err := mgr.RefreshIncremental(ctx,
+		[]string{"600000", "000001", "600001"}, "20260101", "20260108")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done != 1 || failed != 1 {
+		t.Fatalf("done=%d failed=%d", done, failed)
+	}
+	if len(calls) != 2 ||
+		calls[0] != (call{"600000", "20260106", "20260108"}) ||
+		calls[1] != (call{"600001", "20260101", "20260108"}) {
+		t.Fatalf("calls = %+v", calls)
+	}
+	var closePx float64
+	if err := db.QueryRow(`SELECT close FROM daily_kline WHERE code='600000' AND date='20260106'`).Scan(&closePx); err != nil {
+		t.Fatal(err)
+	}
+	if closePx != 10.5 {
+		t.Fatalf("close = %v", closePx)
+	}
+}

@@ -1,23 +1,33 @@
 package auction
 
 import (
+	"context"
 	"strconv"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/auction"
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 )
 
 // Handler 是竞价 HTTP 处理器。
 type Handler struct {
-	svc *auction.Service
+	svc   *auction.Service
+	cache *cache.Cache
 }
 
 // NewHandler 创建处理器。
 func NewHandler(svc *auction.Service) *Handler { return &Handler{svc: svc} }
+
+// WithCache 注入缓存（历史验证结果缓存 300s，失效前缀 api:auction）。
+func (h *Handler) WithCache(c *cache.Cache) *Handler {
+	h.cache = c
+	return h
+}
 
 // Dates 处理 GET /api/auction/dates。
 func (h *Handler) Dates(c *echo.Context) error {
@@ -64,6 +74,34 @@ func (h *Handler) History(c *echo.Context) error {
 		limit = n
 	}
 	data, err := h.svc.History(c.Request().Context(), limit)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	return httpx.Success(c, data)
+}
+
+// Validation 处理 GET /api/auction/validation?max_dates=（缓存 300s）。
+func (h *Handler) Validation(c *echo.Context) error {
+	maxDates := 120
+	if raw := c.QueryParam("max_dates"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return apperr.Validation("max_dates: 必须是整数")
+		}
+		maxDates = n
+	}
+	ctx := c.Request().Context()
+	load := func(ctx context.Context) (any, error) { return h.svc.Validation(ctx, maxDates) }
+	if h.cache != nil {
+		payload, err := h.cache.GetOrSet(ctx,
+			cache.Key("api", "auction/validation", map[string]any{"max_dates": maxDates}),
+			300*time.Second, load)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		return httpx.Success(c, payload)
+	}
+	data, err := load(ctx)
 	if err != nil {
 		return apperr.Internal(err)
 	}

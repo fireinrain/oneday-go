@@ -180,11 +180,31 @@ func (s *Source) AmountTop(ctx context.Context, limit int) ([]map[string]any, er
 }
 
 // RealtimeCapitalFlow 返回大盘实时资金流分时的原始 klines 行。
-// 优先 emdatah5 镜像，失败后退 push2 直连（代理链未迁移）。
+// 优先 emdatah5 镜像，失败后退 push2 直连；配置了代理池时，直连全部失败后
+// 再按 socks5 代理池（cn 节点）降级重试（仅限本数据，与 Python 一致）。
 func (s *Source) RealtimeCapitalFlow(ctx context.Context) ([]string, error) {
 	params := url.Values{
 		"secid": {"1.000001"}, "secid2": {"0.399001"}, "klt": {"1"}, "lmt": {"0"},
 		"fields1": {"f1,f2,f3,f7"}, "fields2": {"f51,f52,f53,f54,f55,f56"}, "ut": {clistUT},
+	}
+	if s.proxyPool != nil {
+		data, err := s.proxyPool.FetchCapitalFlow(ctx,
+			[]string{s.fflowMirrorURL, s.fflowURL}, params,
+			marketdata.BrowserHeaders("https://quote.eastmoney.com/"))
+		if err != nil {
+			return nil, fmt.Errorf("资金流接口无数据: %w", err)
+		}
+		list, _ := data["klines"].([]any)
+		out := make([]string, 0, len(list))
+		for _, x := range list {
+			if line, ok := x.(string); ok {
+				out = append(out, line)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("资金流接口无数据")
+		}
+		return out, nil
 	}
 	for _, base := range []string{s.fflowMirrorURL, s.fflowURL} {
 		if base == "" {

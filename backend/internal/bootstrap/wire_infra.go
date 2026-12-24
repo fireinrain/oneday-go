@@ -19,6 +19,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/gate"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/hithink"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/klinefill"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/proxypool"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/sina"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/tdx"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/tencent"
@@ -45,6 +46,7 @@ type infra struct {
 	scheduler *jobs.CronScheduler
 	market    *tdx.Provider
 	klineFill *klinefill.Ensurer
+	proxyPool *proxypool.Pool
 
 	sinaSource     *sina.Source
 	txSource       *tencent.Source
@@ -91,9 +93,10 @@ func wireInfra(cfg *config.Config, log *slog.Logger, db *sql.DB, dataStore *stor
 	in.klineRange = in.market
 
 	timeout := time.Duration(cfg.Network.FetchTimeout) * time.Second
+	in.proxyPool = proxypool.New(proxypool.Options{Cache: in.cache, Log: log})
 	in.sinaSource = sina.New(timeout)
 	in.txSource = tencent.New(timeout)
-	in.emSource = eastmoney.New(timeout)
+	in.emSource = eastmoney.New(timeout).WithProxyPool(in.proxyPool)
 	in.exSource = exchange.New(timeout)
 	in.clsSource = cls.New(timeout)
 	in.cnindexSource = cnindex.New(timeout)

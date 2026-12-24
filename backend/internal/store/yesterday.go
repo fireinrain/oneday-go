@@ -2,6 +2,33 @@ package store
 
 import "context"
 
+// YesterdayZTPerfExists 表示某表现日是否已有昨涨停明细。
+func (s *Store) YesterdayZTPerfExists(ctx context.Context, date string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM yesterday_zt_perf WHERE date = ?`, date).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// SaveYesterdayZTPerf 按 (date, code) upsert 昨涨停表现行。
+func (s *Store) SaveYesterdayZTPerf(ctx context.Context, rows []map[string]any) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	allowed := map[string]bool{
+		"date": true, "code": true, "name": true, "price": true, "zt_price": true,
+		"change_pct": true, "amount": true, "turnover_rate": true, "amplitude": true,
+		"open_ratio": true, "yesterday_cont": true, "sector": true,
+		"zt_days": true, "zt_count": true,
+	}
+	if err := s.upsertGrouped(ctx, "yesterday_zt_perf", []string{"date", "code"}, allowed, rows); err != nil {
+		return 0, err
+	}
+	return len(rows), nil
+}
+
 // GetYesterdayZTPerf 读取某表现日的昨涨停明细（按 code 排序）。
 func (s *Store) GetYesterdayZTPerf(ctx context.Context, date string) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,

@@ -16,7 +16,7 @@ internal/bootstrap（唯一 Composition Root）
   ├── wire_database.go   打开 SQLite / PostgreSQL / MySQL 并迁移
   ├── wire_infra.go      Cache、Tasks、CronScheduler、tdx 及全部行情源、klinefill
   ├── wire_modules.go    25 个业务模块的 Service / Handler → []http.RouteMount
-  ├── wire_jobs.go       5 个 Cron Job（nt-sync / hot-rank / cb-rescan / daily / backfill）
+  ├── wire_jobs.go       7 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill）
   └── wire_http.go       NewRouter（只处理 HTTP） + NewServer
         │
         ▼

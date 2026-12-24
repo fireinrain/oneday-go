@@ -6,7 +6,7 @@
 
 | 功能 | Python 位置 | Go 模块 | Vue 页面 | 状态 | 备注 |
 |---|---|---|---|---|---|
-| 登录 / 会话 / 权限 | `routers/auth.py`, `security.py` | `modules/auth` | Login | 测试通过 | PBKDF2 兼容 + 旧 token 过渡；待与原系统同库对照验收 |
+| 登录 / 会话 / 权限 | `routers/auth.py`, `security.py` | `modules/auth` | Login | 测试通过 | PBKDF2 兼容；登录失败限流（5/20/900s→429）；旧令牌默认关闭（需显式开启且非默认密码） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 内置管理员与最后超级管理员保护 |
 | 数据库基线 / 迁移执行器 | `data/db.py` | `platform/database` | — | 测试通过 | 49 表基线，旧库自动登记 |
 | 健康检查 | `main.py` | `transport/http/handler/health.go` | — | 测试通过 | `/api/health`、`/api/ready` |
@@ -17,7 +17,7 @@
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
-| 资金趋势 | `routers/fundflow.py`, `fundflow.py` | `modules/fundflow` | FundFlow | 测试通过 | 10/10 端点；代理池未迁移（K-028） |
+| 资金趋势 | `routers/fundflow.py`, `fundflow.py` | `modules/fundflow` | FundFlow | 测试通过 | 10/10 端点；实时资金流直连失败时降级 socks5 代理池（D-026 修订） |
 | 指数行情 | `routers/indices.py` | `modules/indices` | — | 测试通过 | 腾讯源；解析/聚合有 httptest 覆盖，真实行情待联调 |
 | 市场情绪 | `routers/sentiment.py` | `modules/sentiment` | — | 测试通过 | AShareHub 抓取 + 缓存 + stale 回退；真实上游待联调 |
 | 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移 |
@@ -27,7 +27,7 @@
 | 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 测试通过 | 2/2 端点；观察池、懒补全、手动 backfill、凌晨重扫均已迁移 |
 | 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
 | 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
-| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | dates/snapshot(AQS v2)/history/capture 已迁移；自由流通市值已迁移（K-035） |
+| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job） |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
 | 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
@@ -35,7 +35,7 @@
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
 | 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 已确认处理；股东/历史成本字段标准化（K-044） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
-| 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 组中 6 组已接入；代理池刷新按 D-026 不调度 |
+| 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 6 个 Cron Job（含竞价自动采集）；日更轻量组 9 步 + 重活组 10 步；代理池刷新按 D-026 不调度 |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |
 | 数据库访问 | `data/db.py`, `store.py` | `platform/database` | — | 测试通过 | SQLite / PostgreSQL / MySQL 三方言 + 迁移与备份 |
 | 统一响应 / 错误 | `responses.py` | `shared/httpx` | — | 测试通过 | 信封格式保持一致 |
@@ -55,4 +55,5 @@
 | 交易日服务 | `store.py`, `main.py` | `store` + `modules/calendar` | — | 测试通过 | HTTP 已接入；日历年抓取已原生移植（K-017） |
 | 组合根 / 装配 | `main.py` | `internal/bootstrap` | — | 测试通过 | bootstrap 唯一 Composition Root；Router 只处理 HTTP（wire_* 拆分） |
 | 架构守卫 | — | `internal/archtest` | — | 测试通过 | 静态检查包依赖方向，随 `go test ./...` 执行 |
+| API 文档 | FastAPI `/api/docs`、`/api/openapi.json` | `transport/http/docs.go` | — | 测试通过 | OpenAPI 3.0.3 动态生成 + Swagger UI |
 | 模块边界 | `routers/` + 业务 Service | `modules/*` + `transport/http/handlers/*` | — | 测试通过 | 24 个模块的 HTTP 适配已迁出 modules；20 个模块定义 Store 小接口（*store.Store 天然满足）；archtest 白名单 0 项 |

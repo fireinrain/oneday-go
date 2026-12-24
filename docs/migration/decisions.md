@@ -210,10 +210,23 @@
 - **选择**：`nt/sync` 只写入现价与市值，PE/PB/ROE 等后续再补。
 - **影响**：基本面衍生字段为空。
 
-## D-026 K-028：实时资金流接受直连
+## D-026 K-028：实时资金流直连失败时降级 socks5 代理池（2026-12-25 修订）
 
-- **选择**：不迁移 socks5 代理池，只用 emdatah5 镜像与 push2 直连。
-- **影响**：部分网络环境下实时资金流可能不可用，前端回退缓存。
+- **原选择（2026-12-22）**：不迁移 socks5 代理池，只用 emdatah5 镜像与 push2 直连。
+- **修订背景**：为与 Python 版保持一致，并提升东财限流/风控环境下的可用性；
+  用户明确要求 Go 版也实现 socks5 代理池。
+- **新选择**：移植 Python `app/proxy_pool.py` 到 `internal/platform/marketdata/proxypool`：
+  - 节点来源：GitHub `HankNovic/ProxyClean` 的 `SOCKS5.txt`，只保留 `#cn` 节点，
+    持久化到 Redis `proxy_pool:socks5_cn`（TTL 24h）；
+  - **只在请求特定数据失败时作为 fallback**：目前只注入
+    `eastmoney.Source.RealtimeCapitalFlow`；先直连 emdatah5 镜像，再直连 push2，
+    全部失败或 `data` 为空后才依次尝试 socks5 代理（域名由代理解析，等价 `socks5h`）；
+  - 代理顺序：上次成功的 sticky 节点（1 小时内）→ 列表轮转，跳过冷却节点；
+    失败节点冷却 120 秒，候选最多 6 个；全部节点冷却中时重置一次冷却；
+  - 定时刷新：`jobs.ProxyPoolJob` 每 30 分钟检查，距上次刷新超过 6 小时重拉
+    （Go 调度器共 7 个 Job，与 Python 7 个线程对应）。
+- **影响**：Go 端新增 1 个 Cron Job（`proxy`）；其它行情源保持直连，不经过代理；
+  代理全部失败时返回错误，仍由上层回退缓存。
 
 ## D-027 大盘云图遮罩暂不动态化
 

@@ -114,6 +114,43 @@ func (s *Service) YesterdayZT(ctx context.Context, date string) (YesterdayResult
 	return res, nil
 }
 
+// CaptureYesterdayZT 抓取并落库某表现日的昨涨停表现（当天已有记录则跳过）。
+// 返回写入行数。
+func (s *Service) CaptureYesterdayZT(ctx context.Context, date string) (int, error) {
+	if s.yesterday == nil {
+		return 0, apperr.New(502, 502, "东财昨涨停数据源未配置")
+	}
+	res, err := s.YesterdayZT(ctx, date)
+	if err != nil {
+		return 0, err
+	}
+	if len(res.Items) == 0 {
+		return 0, nil
+	}
+	exists, err := s.store.YesterdayZTPerfExists(ctx, date)
+	if err != nil {
+		return 0, apperr.Internal(err)
+	}
+	if exists {
+		return 0, nil
+	}
+	rows := make([]map[string]any, 0, len(res.Items))
+	for _, it := range res.Items {
+		rows = append(rows, map[string]any{
+			"date": date, "code": it.Code, "name": it.Name, "price": it.Price,
+			"zt_price": it.ZTPrice, "change_pct": it.ChangePct, "amount": it.Amount,
+			"turnover_rate": it.TurnoverRate, "amplitude": it.Amplitude,
+			"open_ratio": it.OpenRatio, "yesterday_cont": it.YesterdayCont,
+			"sector": it.Sector, "zt_days": it.ZTDays, "zt_count": it.ZTCount,
+		})
+	}
+	n, err := s.store.SaveYesterdayZTPerf(ctx, rows)
+	if err != nil {
+		return 0, apperr.Internal(err)
+	}
+	return n, nil
+}
+
 // Changes 返回东财盘口异动（带市场状态）。
 func (s *Service) Changes(ctx context.Context, changeType string, filterST bool, limit int) (ChangesResult, error) {
 	if _, ok := ChangeTypeMap[changeType]; !ok {

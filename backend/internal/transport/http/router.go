@@ -78,6 +78,8 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 			mount(api)
 		}
 	}
+	// 文档端点：/api/openapi.json 与 /api/docs（由已注册路由动态生成）。
+	registerAPIDocs(e)
 
 	// 前端由二进制内嵌托管；未匹配的非 API 路径回退 index.html。
 	e.RouteNotFound("/*", serveSPA(webdist.FS()))
@@ -91,7 +93,8 @@ func isPublicAPIPath(path string) bool {
 		return true // 静态前端本身公开，由前端路由引导到登录页
 	}
 	switch path {
-	case "/api/health", "/api/ready", "/api/auth/login", "/api/auth/logout", "/api/auth/me":
+	case "/api/health", "/api/ready", "/api/docs", "/api/openapi.json",
+		"/api/auth/login", "/api/auth/logout", "/api/auth/me":
 		return true
 	}
 	return false

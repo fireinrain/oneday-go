@@ -87,6 +87,65 @@ func (m *KlineJobManager) Start(ctx context.Context, start, end string) (map[str
 	return map[string]any{"job_id": job.JobID, "total": len(codes), "started": true}, nil
 }
 
+// RefreshIncremental 同步增量补齐给定代码在 [start, end] 的日线。
+// 每只票按已有 max(date) 决定增量起点；已最新的跳过。返回成功与失败数量。
+// 供日更任务调用（不经过 HTTP 任务表）。
+func (m *KlineJobManager) RefreshIncremental(ctx context.Context, codes []string, start, end string) (int, int, error) {
+	if m.fetch == nil {
+		return 0, 0, errors.New("日线数据源未配置")
+	}
+	if len(codes) == 0 {
+		return 0, 0, nil
+	}
+	maxDates, err := m.store.KlineMaxDates(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	done, failed := 0, 0
+	for _, code := range codes {
+		if err := ctx.Err(); err != nil {
+			return done, failed, err
+		}
+		maxD := maxDates[code]
+		if maxD != "" && maxD >= end {
+			continue
+		}
+		s := start
+		if maxD != "" {
+			nd, err := m.store.NextTradingDay(ctx, maxD)
+			if err != nil || nd == "" || nd <= maxD {
+				continue
+			}
+			s = nd
+		}
+		if s > end {
+			continue
+		}
+		bars, err := m.fetch(ctx, code, s, end)
+		if err != nil {
+			failed++
+			continue
+		}
+		if len(bars) == 0 {
+			continue
+		}
+		rows := make([]map[string]any, 0, len(bars))
+		for _, b := range bars {
+			rows = append(rows, map[string]any{
+				"code": code, "date": b.Time.In(timeutil.CN).Format(timeutil.DateLayout),
+				"open": b.Open, "high": b.High, "low": b.Low, "close": b.Close,
+				"volume": b.Volume, "amount": b.Amount,
+			})
+		}
+		if _, err := m.store.SaveDailyKline(ctx, rows); err != nil {
+			failed++
+			continue
+		}
+		done++
+	}
+	return done, failed, nil
+}
+
 // Get 返回任务进度。
 func (m *KlineJobManager) Get(jobID string) (map[string]any, error) {
 	m.mu.Lock()

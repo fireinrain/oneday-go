@@ -263,14 +263,72 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 		return out, nil
 	}
 
-	allDates, err := s.store.CallAuctionDates(ctx)
+	items, prevDate, histDays, err := s.assembleItems(ctx, d, cur, nil, nil)
 	if err != nil {
 		return nil, err
+	}
+
+	gaps := make([]float64, 0, len(cur))
+	for _, r := range cur {
+		if g := dbval.AsFloat(r["gap_pct"]); g != nil {
+			gaps = append(gaps, *g)
+		}
+	}
+	totalAmount, totalVol := 0.0, 0.0
+	for _, r := range cur {
+		totalAmount += dbval.OrZero(dbval.AsFloat(r["amount"]))
+		totalVol += dbval.OrZero(dbval.AsFloat(r["vol"]))
+	}
+	stats := map[string]any{"count": len(cur), "avg_gap": nil, "gap_up": 0, "gap_down": 0,
+		"total_amount": totalAmount, "total_vol": totalVol}
+	if len(gaps) > 0 {
+		sum := 0.0
+		up, down := 0, 0
+		for _, g := range gaps {
+			sum += g
+			if g > 0 {
+				up++
+			} else if g < 0 {
+				down++
+			}
+		}
+		stats["avg_gap"] = numutil.Round(sum/float64(len(gaps)), 2)
+		stats["gap_up"] = up
+		stats["gap_down"] = down
+	}
+
+	out["prev_date"] = nilIfEmpty(prevDate)
+	reversed := make([]string, 0, len(histDays))
+	for i := len(histDays) - 1; i >= 0; i-- {
+		reversed = append(reversed, histDays[i])
+	}
+	out["avg5_dates"] = reversed
+	out["captured_at"] = nil
+	if len(stamps) > 0 {
+		out["captured_at"] = stamps[len(stamps)-1]
+	}
+	out["items"] = items
+	out["total"] = len(items)
+	out["source"] = "snapshot"
+	out["stats"] = stats
+	out["market_env"] = s.marketEnv(ctx, d)
+	return out, nil
+}
+
+// assembleItems 构建某日竞价条目（含上一日环比、5 日均量、AQS v2 等），
+// 是快照与历史验证共用的唯一口径（对应 Python 的 _assemble_items + aqs_v2_batch）。
+// industryMap / klines 为 nil 时自行从数据库读取；历史验证可传入全局预取结果。
+func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]any,
+	industryMap map[string]string, klines map[string][]map[string]any) (
+	[]map[string]any, string, []string, error) {
+	allDates, err := s.store.CallAuctionDates(ctx)
+	if err != nil {
+		return nil, "", nil, err
 	}
 	histDays := historyDays(allDates, d, 5)
 	hist, err := s.store.CallAuctionRowsForDates(ctx, histDays)
 	if err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	prevDate := ""
 	if len(histDays) > 0 {
@@ -294,7 +352,9 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 		}
 	}
 
-	industryMap, _ := s.store.IndustryMapFor(ctx, codesOf(cur))
+	if industryMap == nil {
+		industryMap, _ = s.store.IndustryMapFor(ctx, codesOf(cur))
+	}
 	boardGaps := make(map[string][]float64)
 	industryGaps := make(map[string][]float64)
 	for _, r := range cur {
@@ -310,15 +370,17 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 		}
 	}
 	// 历史特征只能用严格早于当日的日 K（与 AQS 文档一致）。
-	recentDates := recentKlineDates(ctx, s.store, d, 30)
-	klines := map[string][]map[string]any{}
-	if len(recentDates) > 0 {
-		lite, err := s.store.KlinesBetween(ctx, codesOf(cur), recentDates[0], recentDates[len(recentDates)-1])
-		if err == nil {
-			for _, k := range lite {
-				klines[k.Code] = append(klines[k.Code], map[string]any{
-					"date": k.Date, "close": k.Close, "high": k.High,
-				})
+	if klines == nil {
+		klines = map[string][]map[string]any{}
+		recentDates := recentKlineDates(ctx, s.store, d, 30)
+		if len(recentDates) > 0 {
+			lite, err := s.store.KlinesBetween(ctx, codesOf(cur), recentDates[0], recentDates[len(recentDates)-1])
+			if err == nil {
+				for _, k := range lite {
+					klines[k.Code] = append(klines[k.Code], map[string]any{
+						"date": k.Date, "close": k.Close, "high": k.High,
+					})
+				}
 			}
 		}
 	}
@@ -430,51 +492,7 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 	}
 	AQSV2Batch(items, neutralFill)
 
-	gaps := make([]float64, 0, len(cur))
-	for _, r := range cur {
-		if g := dbval.AsFloat(r["gap_pct"]); g != nil {
-			gaps = append(gaps, *g)
-		}
-	}
-	totalAmount, totalVol := 0.0, 0.0
-	for _, r := range cur {
-		totalAmount += dbval.OrZero(dbval.AsFloat(r["amount"]))
-		totalVol += dbval.OrZero(dbval.AsFloat(r["vol"]))
-	}
-	stats := map[string]any{"count": len(cur), "avg_gap": nil, "gap_up": 0, "gap_down": 0,
-		"total_amount": totalAmount, "total_vol": totalVol}
-	if len(gaps) > 0 {
-		sum := 0.0
-		up, down := 0, 0
-		for _, g := range gaps {
-			sum += g
-			if g > 0 {
-				up++
-			} else if g < 0 {
-				down++
-			}
-		}
-		stats["avg_gap"] = numutil.Round(sum/float64(len(gaps)), 2)
-		stats["gap_up"] = up
-		stats["gap_down"] = down
-	}
-
-	out["prev_date"] = nilIfEmpty(prevDate)
-	reversed := make([]string, 0, len(histDays))
-	for i := len(histDays) - 1; i >= 0; i-- {
-		reversed = append(reversed, histDays[i])
-	}
-	out["avg5_dates"] = reversed
-	out["captured_at"] = nil
-	if len(stamps) > 0 {
-		out["captured_at"] = stamps[len(stamps)-1]
-	}
-	out["items"] = items
-	out["total"] = len(items)
-	out["source"] = "snapshot"
-	out["stats"] = stats
-	out["market_env"] = s.marketEnv(ctx, d)
-	return out, nil
+	return items, prevDate, histDays, nil
 }
 
 type volSum struct {

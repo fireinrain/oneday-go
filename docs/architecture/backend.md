@@ -31,6 +31,7 @@ backend/
 │   │       ├── hithink/                # 同花顺官方金融数据服务（129 个 REST 路径）
 │   │       ├── thsweb/                 # 同花顺网页端点
 │   │       ├── coinlore/  gate/        # 加密 / 美股
+│   │       ├── proxypool/              # socks5 代理池（实时资金流直连失败时降级）
 │   │       └── klinefill/              # 按需补齐日线
 │   ├── store/                          # 共享数据访问（交易日、meta、日线…）
 │   ├── shared/
@@ -214,3 +215,25 @@ cmd/server/main.go
 8. `modules` 不得声明 `*store.Store` 字段/参数（`modules/review/storeadapter` 适配器除外）。
 
 白名单当前为空（0 项）。
+
+## 认证安全
+
+- 登录失败限流（`modules/auth/loginguard.go`）：固定窗口，同一 `(IP, 账号)` 默认 5 次、
+  同一 IP 默认 20 次、窗口 900 秒；超限返回 429。配置项 `[auth] login_max_fails /
+  login_ip_max_fails / login_window_sec`（`LOGIN_*` 环境变量）。
+- 旧版派生稳定令牌默认关闭：仅 `[auth].allow_legacy_token = true`
+  （`AUTH_ALLOW_LEGACY_TOKEN=1`）且管理员密码不是默认 `admin123` 时才接受。
+
+## API 文档
+
+- `GET /api/docs`：Swagger UI（公开）。
+- `GET /api/openapi.json`：OpenAPI 3.0.3（公开），由已注册的 `/api/*` 路由动态生成，
+  包含 tags、路径参数、Bearer 安全方案与统一信封 schema。
+
+## 日更任务（`bootstrap/wire_daily.go`）
+
+轻量组：`pool`、`pool_catchup`、`market_amount`、`market_amount_backfill`、
+`snapshot`、`sector_flow`、`rank_boards`、`track_catchup`、`yesterday_zt`。
+
+重活组：`related_klines`、`market_klines`、`portfolio_refresh`、`track_refresh`、
+`track_purge`、`pick_perf`、`reconcile_orphans`、`kline_year_stat`、`wal_checkpoint`、`health`。

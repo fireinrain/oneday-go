@@ -120,6 +120,13 @@ func TestWiringEndToEnd(t *testing.T) {
 		t.Fatalf("review dates = %d %s", rec.Code, rec.Body.String())
 	}
 
+	// 竞价历史验证路由已挂载（空库返回 small_sample=true 的空汇总）。
+	rec = doJSON(t, e, http.MethodGet, "/api/auction/validation?max_dates=120", "", adminToken)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"small_sample":true`) ||
+		!strings.Contains(rec.Body.String(), `"snapshots_total":0`) {
+		t.Fatalf("auction validation = %d %s", rec.Code, rec.Body.String())
+	}
+
 	// 管理员具备 data:write → 触发补抓。
 	const path = "/api/stock/600000/kline?start=20260101&end=20260106"
 	if rec := doJSON(t, e, http.MethodGet, path, "", adminToken); rec.Code != http.StatusOK {
@@ -205,7 +212,7 @@ func TestAppShutdownLifecycle(t *testing.T) {
 	}
 }
 
-// TestJobsRegisteredBeforeStart 验证 wireJobs 在调度器启动前注册了全部 5 个 Cron 任务。
+// TestJobsRegisteredBeforeStart 验证 wireJobs 在调度器启动前注册了全部 7 个 Cron 任务。
 func TestJobsRegisteredBeforeStart(t *testing.T) {
 	ctx := context.Background()
 	cfg := config.Default()
@@ -235,8 +242,8 @@ func TestJobsRegisteredBeforeStart(t *testing.T) {
 		t.Fatalf("启动前不应有任务: %d", in.scheduler.Len())
 	}
 	wireJobs(in, w)
-	if got := in.scheduler.Len(); got != 5 {
-		t.Fatalf("Cron 任务数 = %d, want 5", got)
+	if got := in.scheduler.Len(); got != 7 {
+		t.Fatalf("Cron 任务数 = %d, want 7", got)
 	}
 	// 未调用 Start，不需要停止；但确保没有启动 goroutine。
 	_ = in.tasks.Shutdown(context.Background())

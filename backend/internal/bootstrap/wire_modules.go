@@ -76,6 +76,7 @@ type moduleWiring struct {
 	ntSvc          *nationaltm.Service
 	hotSvc         *hotrank.Service
 	cbSvc          *cbvolume.Service
+	auctionSvc     *auction.Service
 	dailySteps     func(ctx context.Context, lightOnly bool) []string
 	runYear        func(ctx context.Context, year int) error
 }
@@ -170,28 +171,29 @@ func wireModules(in *infra) *moduleWiring {
 			}
 			return total, nil
 		}
+		ffSvc := fundflow.NewService(in.store).
+			WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow).
+			WithAmountTopSources(emSource.AmountTop, sinaSource.AmountTop, totalMarketAmount).
+			WithCybSources(
+				func(ctx context.Context) ([]map[string]any, error) {
+					return in.cnindexSource.Constituents(ctx, "399006")
+				},
+				func(ctx context.Context, codes []string) (map[string]fundflow.CybQuote, error) {
+					snaps, err := txSource.Snapshots(ctx, codes...)
+					if err != nil {
+						return nil, err
+					}
+					out := make(map[string]fundflow.CybQuote, len(snaps))
+					for code, sn := range snaps {
+						out[code] = fundflow.CybQuote{
+							Name: sn.Name, Price: sn.Price, Pct: sn.Pct, Amount: sn.Amount,
+							TotalMV: sn.TotalMV, FloatMV: sn.FloatMV,
+						}
+					}
+					return out, nil
+				}).WithRealtimeSource(emSource.RealtimeCapitalFlow)
 		w.mount(func(api *echo.Group) {
-			fundflowh.Register(api, fundflowh.NewHandler(fundflow.NewService(in.store).
-				WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow).
-				WithAmountTopSources(emSource.AmountTop, sinaSource.AmountTop, totalMarketAmount).
-				WithCybSources(
-					func(ctx context.Context) ([]map[string]any, error) {
-						return in.cnindexSource.Constituents(ctx, "399006")
-					},
-					func(ctx context.Context, codes []string) (map[string]fundflow.CybQuote, error) {
-						snaps, err := txSource.Snapshots(ctx, codes...)
-						if err != nil {
-							return nil, err
-						}
-						out := make(map[string]fundflow.CybQuote, len(snaps))
-						for code, sn := range snaps {
-							out[code] = fundflow.CybQuote{
-								Name: sn.Name, Price: sn.Price, Pct: sn.Pct, Amount: sn.Amount,
-								TotalMV: sn.TotalMV, FloatMV: sn.FloatMV,
-							}
-						}
-						return out, nil
-					}).WithRealtimeSource(emSource.RealtimeCapitalFlow), in.cache), ffWriteMW...)
+			fundflowh.Register(api, fundflowh.NewHandler(ffSvc, in.cache), ffWriteMW...)
 		})
 		var ntWriteMW []echo.MiddlewareFunc
 		if in.auth != nil {
@@ -366,10 +368,10 @@ func wireModules(in *infra) *moduleWiring {
 		if in.auth != nil {
 			portfolioMW = append(portfolioMW, authh.RequirePermission(in.auth, auth.PermPortfolio))
 		}
+		portfolioSvc := portfolio.NewService(in.store, quoteName, portfolio.NewSmartboxSource(timeout).Search).
+			WithKlineEnsurer(klineFill.Ensure)
 		w.mount(func(api *echo.Group) {
-			portfolioh.Register(api, portfolioh.NewHandler(
-				portfolio.NewService(in.store, quoteName, portfolio.NewSmartboxSource(timeout).Search).
-					WithKlineEnsurer(klineFill.Ensure)), portfolioMW...)
+			portfolioh.Register(api, portfolioh.NewHandler(portfolioSvc), portfolioMW...)
 		})
 
 		var watchlistMW []echo.MiddlewareFunc
@@ -420,8 +422,9 @@ func wireModules(in *infra) *moduleWiring {
 		if in.auth != nil {
 			dataWriteMW = append(dataWriteMW, authh.RequirePermission(in.auth, auth.PermDataWrite))
 		}
+		trackSvc := track.NewService(in.store)
 		w.mount(func(api *echo.Group) {
-			trackh.Register(api, trackh.NewHandler(track.NewService(in.store), in.tasks), dataWriteMW...)
+			trackh.Register(api, trackh.NewHandler(trackSvc, in.tasks), dataWriteMW...)
 		})
 
 		var gameMW []echo.MiddlewareFunc
@@ -504,10 +507,11 @@ func wireModules(in *infra) *moduleWiring {
 				}
 				return out, nil
 			}, 8)
+		auctionSvc := auction.NewService(in.store).WithCache(in.cache).
+			WithSpotSource(auctionSpot).WithFreeFloatShares(emSource.FreeFloatShares)
+		w.auctionSvc = auctionSvc
 		w.mount(func(api *echo.Group) {
-			auctionh.Register(api, auctionh.NewHandler(
-				auction.NewService(in.store).WithCache(in.cache).WithSpotSource(auctionSpot).
-					WithFreeFloatShares(emSource.FreeFloatShares)),
+			auctionh.Register(api, auctionh.NewHandler(auctionSvc).WithCache(in.cache),
 				dataReadMW, dataTaskMW)
 		})
 
@@ -542,12 +546,13 @@ func wireModules(in *infra) *moduleWiring {
 			return dataadmin.SpotRowsFromRaw(merged), nil
 		}
 		w.snapshotSource = snapshotSource
+		klineMgr := dataadmin.NewKlineJobManager(in.store, klineFetch, time.Second).WithPoolFetcher(poolFetch)
 		w.mount(func(api *echo.Group) {
 			dataadminh.Register(api,
 				dataadminh.NewHandler(dataadmin.NewService(in.store).WithPoolFetcher(poolFetch).
 					WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
 					dataadmin.NewBackupManager(in.db, in.store.DatabasePath()).SetDialect(in.store.Dialect()),
-					dataadmin.NewKlineJobManager(in.store, klineFetch, time.Second).WithPoolFetcher(poolFetch)),
+					klineMgr),
 				dataReadMW, dataTaskMW, superMW)
 		})
 
@@ -566,41 +571,11 @@ func wireModules(in *infra) *moduleWiring {
 		// 后台任务：日更与按年回补（调度器存在时）。
 		if in.scheduler != nil {
 			// dailySteps 执行日更步骤并返回失败步骤名；lightOnly 只跑秒级组。
-			dailySteps := func(ctx context.Context, lightOnly bool) []string {
-				today := time.Now().In(timeutil.CN).Format(timeutil.DateLayout)
-				failed := make([]string, 0, 6)
-				step := func(name string, fn func() error) {
-					if err := fn(); err != nil {
-						failed = append(failed, name)
-					}
-				}
-				step("pool", func() error { _, err := poolFetch(ctx, today); return err })
-				step("market_amount", func() error { _, err := ma.Ensure(ctx, today); return err })
-				step("snapshot", func() error {
-					_, err := dataadmin.NewService(in.store).WithSnapshotSource(snapshotSource).EnsureSnapshot(ctx, today)
-					return err
-				})
-				step("sector_flow", func() error {
-					_, err := fundflow.NewService(in.store).
-						WithSectorSources(emSource.SectorFlowSnapshot, clsSource.SectorFlow).EnsureSectorFlow(ctx)
-					return err
-				})
-				step("track_refresh", func() error {
-					_, err := track.NewService(in.store).RefreshAll(ctx, track.CatchUpLookback)
-					return err
-				})
-				if !lightOnly {
-					step("pick_perf", func() error {
-						_, err := strategymod.NewService(in.store).RunRecent(ctx, "", 12, nil, false, nil)
-						return err
-					})
-					step("kline_year_stat", func() error {
-						_, _, err := in.store.RefreshKlineYearStat(ctx)
-						return err
-					})
-				}
-				return failed
-			}
+			dailySteps := newDailySteps(&dailyDeps{
+				in: in, poolFetch: poolFetch, snapshotSource: snapshotSource,
+				ma: ma, fundflowSvc: ffSvc, trackSvc: trackSvc,
+				portfolioSvc: portfolioSvc, liveSvc: liveSvc, klineMgr: klineMgr,
+			})
 			w.dailySteps = dailySteps
 			bfHandler.SetDailyRunner(func(ctx context.Context, lightOnly bool) (any, error) {
 				failed := dailySteps(ctx, lightOnly)

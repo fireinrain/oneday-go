@@ -67,8 +67,12 @@ func New(ctx context.Context) (*App, error) {
 	authRepo := auth.NewSQLRepository(dbh.DB)
 	authRepo.SetDialect(dbh.Dialect)
 	authSvc := auth.NewService(authRepo, auth.Config{
-		AdminEmail:    cfg.Admin.Email,
-		AdminPassword: cfg.Admin.Password,
+		AdminEmail:       cfg.Admin.Email,
+		AdminPassword:    cfg.Admin.Password,
+		AllowLegacyToken: cfg.Auth.AllowLegacyToken,
+		LoginMaxFails:    cfg.Auth.LoginMaxFails,
+		LoginIPMaxFails:  cfg.Auth.LoginIPMaxFails,
+		LoginWindow:      time.Duration(cfg.Auth.LoginWindowSec) * time.Second,
 	})
 	if err := authSvc.Init(ctx); err != nil {
 		_ = dbh.DB.Close()

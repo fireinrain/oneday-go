@@ -3,11 +3,13 @@ package auth
 import (
 	"context"
 	"database/sql"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
@@ -37,9 +39,39 @@ func TestPasswordCompatibility(t *testing.T) {
 	}
 }
 
-func TestLegacyToken(t *testing.T) {
-	svc := NewService(nil, Config{AdminEmail: "admin@admin.com", AdminPassword: "admin123"})
+func TestLegacyTokenDisabledByDefault(t *testing.T) {
+	svc, db := newTestService(t)
+	defer db.Close()
 	p, err := svc.ResolveToken(context.Background(), LegacyToken("admin@admin.com", "admin123"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p != nil {
+		t.Fatalf("默认不应接受旧版稳定令牌: %+v", p)
+	}
+}
+
+func TestLegacyTokenBlockedWithDefaultPassword(t *testing.T) {
+	base, db := newTestService(t)
+	defer db.Close()
+	svc := NewService(base.repo, Config{
+		AdminEmail: "admin@admin.com", AdminPassword: DefaultAdminPassword, AllowLegacyToken: true,
+	})
+	p, err := svc.ResolveToken(context.Background(), LegacyToken("admin@admin.com", DefaultAdminPassword))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p != nil {
+		t.Fatalf("默认密码下即使显式开启也不应启用: %+v", p)
+	}
+}
+
+func TestLegacyTokenExplicitlyEnabled(t *testing.T) {
+	cfg := Config{
+		AdminEmail: "admin@admin.com", AdminPassword: "StrongPass!1", AllowLegacyToken: true,
+	}
+	svc := NewService(nil, cfg)
+	p, err := svc.ResolveToken(context.Background(), LegacyToken(cfg.AdminEmail, cfg.AdminPassword))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,4 +179,82 @@ func newTestService(t *testing.T) (*Service, *sql.DB) {
 		t.Fatalf("init: %v", err)
 	}
 	return svc, db
+}
+
+func TestLoginGuardLimits(t *testing.T) {
+	clock := time.Unix(1_700_000_000, 0)
+	g := NewLoginGuard(3, 5, 60*time.Second)
+	g.now = func() time.Time { return clock }
+
+	for i := 0; i < 3; i++ {
+		if wait := g.RetryAfter("1.1.1.1", "Alice"); wait != 0 {
+			t.Fatalf("第 %d 次前不应限流: %v", i+1, wait)
+		}
+		g.Fail("1.1.1.1", "Alice")
+	}
+	if g.RetryAfter("1.1.1.1", "alice") == 0 {
+		t.Fatal("同账号达到上限后应限流（大小写不敏感）")
+	}
+	if g.RetryAfter("1.1.1.1", "bob") != 0 || g.RetryAfter("2.2.2.2", "alice") != 0 {
+		t.Fatal("其它账号/其它 IP 不应受影响")
+	}
+	clock = clock.Add(61 * time.Second)
+	if g.RetryAfter("1.1.1.1", "alice") != 0 {
+		t.Fatal("窗口过期后应放行")
+	}
+
+	// IP 维度：5 个不同账号各失败 1 次 → 同 IP 新账号被限流。
+	for i := 0; i < 5; i++ {
+		g.Fail("1.1.1.1", "user"+string(rune('a'+i)))
+	}
+	if g.RetryAfter("1.1.1.1", "newuser") == 0 {
+		t.Fatal("同 IP 达到上限后应限流")
+	}
+	if g.RetryAfter("2.2.2.2", "newuser") != 0 {
+		t.Fatal("其它 IP 不应受影响")
+	}
+}
+
+func TestLoginGuardSuccessClearsAccountOnly(t *testing.T) {
+	clock := time.Unix(1_700_000_000, 0)
+	g := NewLoginGuard(2, 2, 60*time.Second)
+	g.now = func() time.Time { return clock }
+	g.Fail("1.1.1.1", "alice")
+	g.Fail("1.1.1.1", "alice")
+	if g.RetryAfter("1.1.1.1", "alice") == 0 {
+		t.Fatal("应限流")
+	}
+	g.Success("1.1.1.1", "alice")
+	// 账号桶已清，但 IP 桶仍记着 2 次失败。
+	if g.RetryAfter("1.1.1.1", "alice") == 0 {
+		t.Fatal("IP 桶应保留到窗口结束")
+	}
+	clock = clock.Add(61 * time.Second)
+	if g.RetryAfter("1.1.1.1", "alice") != 0 {
+		t.Fatal("窗口过期后应放行")
+	}
+}
+
+func TestLoginWithLimitHTTP429(t *testing.T) {
+	svc, db := newTestService(t)
+	defer db.Close()
+	// 每次测试从空白限流状态开始，窗口内最多 2 次失败。
+	svc.loginGuard = NewLoginGuard(2, 100, time.Minute)
+	ctx := context.Background()
+
+	for i := 0; i < 2; i++ {
+		if _, err := svc.LoginWithLimit(ctx, LoginRequest{Email: "admin@admin.com", Password: "bad"}, "1.1.1.1"); err == nil {
+			t.Fatal("错误密码应失败")
+		}
+	}
+	if _, err := svc.LoginWithLimit(ctx, LoginRequest{Email: "admin@admin.com", Password: "admin123"}, "1.1.1.1"); err == nil {
+		t.Fatal("超过上限后即使密码正确也应被限流")
+	} else if ae, ok := apperr.As(err); !ok || ae.Status != http.StatusTooManyRequests {
+		t.Fatalf("err = %v, want 429", err)
+	}
+	// 另一个 IP 不受影响。
+	res, err := svc.LoginWithLimit(ctx, LoginRequest{Email: "admin@admin.com", Password: "admin123"}, "2.2.2.2")
+	if err != nil || res.Token == "" {
+		t.Fatalf("其它 IP 登录 = %+v, %v", res, err)
+	}
 }

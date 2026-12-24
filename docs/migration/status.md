@@ -49,7 +49,7 @@ npm run build
 | K-022 | 玄学 `zt_count` 保留 Go 的正确计数（D-022） |
 | K-023 | 国家队 `prev_row` 怪行为如实复刻（D-023） |
 | K-027 | `nt/sync` 基本面衍生字段未迁移（D-025） |
-| K-028 | `ff/realtime-flow` 无 socks5 代理池降级链（D-026） |
+| K-028 | 已解决：`ff/realtime-flow` 直连失败后降级 socks5 代理池（D-026 修订） |
 
 有意修正（与 Python 不同但更正确）：回测 `avg_pnl`（D-029）、Python 回测补 K 的
 信号日与窗口问题（已在两侧修复）。

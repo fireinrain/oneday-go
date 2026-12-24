@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/proxypool"
 )
 
 const defaultKlineURL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -30,6 +31,15 @@ type Source struct {
 	fflowURL          string
 	datacenterURL     string
 	datacenterDataURL string
+
+	// proxyPool 为实时资金流直连失败后的 socks5 代理池（可为 nil）。
+	proxyPool *proxypool.Pool
+}
+
+// WithProxyPool 注入 socks5 代理池（仅用于实时资金流直连失败时的降级）。
+func (s *Source) WithProxyPool(p *proxypool.Pool) *Source {
+	s.proxyPool = p
+	return s
 }
 
 // New 创建东财数据源。

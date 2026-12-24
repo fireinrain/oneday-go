@@ -29,6 +29,7 @@ type Config struct {
 	Scheduler SchedulerConfig `toml:"scheduler"`
 	Hithink   HithinkConfig   `toml:"hithink"`
 	Tasks     TasksConfig     `toml:"tasks"`
+	Auth      AuthConfig      `toml:"auth"`
 }
 
 // ServerConfig 控制 HTTP 服务的监听与生命周期。
@@ -89,6 +90,18 @@ type HithinkConfig struct {
 type SchedulerConfig struct {
 	Enabled       bool `toml:"enabled"`
 	JobTimeoutSec int  `toml:"job_timeout_sec"`
+}
+
+// AuthConfig 是登录安全相关配置。
+type AuthConfig struct {
+	// AllowLegacyToken 是否接受旧版派生稳定令牌（默认 false）。
+	AllowLegacyToken bool `toml:"allow_legacy_token"`
+	// LoginMaxFails：同一 (IP, 账号) 在窗口内的最大失败次数（默认 5）。
+	LoginMaxFails int `toml:"login_max_fails"`
+	// LoginIPMaxFails：同一 IP 在窗口内的最大失败次数（默认 20）。
+	LoginIPMaxFails int `toml:"login_ip_max_fails"`
+	// LoginWindowSec：限流窗口秒数（默认 900）。
+	LoginWindowSec int `toml:"login_window_sec"`
 }
 
 // TasksConfig 是后台任务池（模块内固定 Worker + 有界队列）的配置。
@@ -156,6 +169,12 @@ func Default() Config {
 			ShutdownGraceSec: 5,
 			ResultTTLSec:     7200,
 			MaxRetainedTasks: 1000,
+		},
+		Auth: AuthConfig{
+			AllowLegacyToken: false,
+			LoginMaxFails:    5,
+			LoginIPMaxFails:  20,
+			LoginWindowSec:   900,
 		},
 	}
 }
@@ -291,6 +310,29 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("TASKS_MAX_RETAINED"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Tasks.MaxRetainedTasks = n
+		}
+	}
+	if v := os.Getenv("AUTH_ALLOW_LEGACY_TOKEN"); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.Auth.AllowLegacyToken = true
+		default:
+			cfg.Auth.AllowLegacyToken = false
+		}
+	}
+	if v := os.Getenv("LOGIN_MAX_FAILS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Auth.LoginMaxFails = n
+		}
+	}
+	if v := os.Getenv("LOGIN_IP_MAX_FAILS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Auth.LoginIPMaxFails = n
+		}
+	}
+	if v := os.Getenv("LOGIN_WINDOW_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Auth.LoginWindowSec = n
 		}
 	}
 	if v := os.Getenv("STOCK_REPORT_DIR"); v != "" {

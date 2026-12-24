@@ -14,7 +14,6 @@
 | K-023 | 兼容 | 原国家队分析引擎 `prev_row` 只在最新行更新，变动分析恒为首见；Go 如实复刻 | 已确认：保持复刻（D-023） |
 | K-024 | 阻塞 | 外部抓取源 | 已解决：按 D-021 在 Go 中重建（东财三池/股东/日线/成交额榜/可转债列表等）；同花顺独有端点按 D-018 维持 503 |
 | K-027 | 功能 | `nt/sync` 的基本面同步只写入现价与市值；PE/PB/ROE 等衍生字段未迁移（腾讯快照不提供） | 已确认：接受现状（D-025） |
-| K-028 | 功能 | `ff/realtime-flow` 未迁移原实现的 socks5 代理池降级链（仅镜像/主站直连） | 已确认：接受直连（D-026） |
 ## 已解决
 
 | 编号 | 描述 | 解决方式 |
@@ -55,6 +54,10 @@
 | K-041 | 回测补 K 的覆盖判定 | 已实现末尾覆盖、信号日齐全、行数 ≥ 期望 80% 三条判定；按票使用自身信号日，窗口取 `max(最晚信号+20, need_cover)`（修正 Python 的全市场信号日与大 `hold_days` 空转） |
 | K-042 | PG/MySQL 驱动注册共用 `sync.Once` | 拆为每方言独立注册；集成测试串行（`-p 1`）并自备数据，三方言测试全部通过 |
 | K-045 | 任务池缺少排队状态与错误文本脱敏 | 新增对外 `queued` 状态并同步前端；错误文本脱敏（密钥/令牌/DSN 凭证）并截断 500 字节 |
+| K-046 | 缺少 `GET /api/auction/validation`（Python 有、Go 404） | 已实现 `auction.Service.Validation` + HTTP 路由 + 300s 缓存；与 `snapshot` 共用 `assembleItems` 口径；Go/Python 在同一数据副本上输出逐项一致 |
+| K-047 | `jobs.AuctionJob` 已实现但未注册，Go 不会在 09:26~09:29 自动采集竞价快照 | 已在 `wire_jobs.go` 注册 AuctionJob（第 6 个 Cron Job），调用 `auction.Service.Capture`，状态非 cached 时记录采集摘要日志 |
+| K-048 | Go 缺少登录失败限流、旧版派生令牌仍默认可用、日更没有完整步骤、没有 OpenAPI 文档端点 | 已按 Python 补齐：LoginGuard（5/20/900s，429）、`allow_legacy_token` 默认关闭且默认密码下不启用、日更轻量组 9 步 + 重活组 10 步、`/api/openapi.json` + `/api/docs` |
+| K-028 | `ff/realtime-flow` 未迁移原实现的 socks5 代理池降级链 | 已实现 `platform/marketdata/proxypool` 并仅在 `eastmoney.RealtimeCapitalFlow` 直连失败时降级；注册 `proxy` 定时刷新任务（D-026 修订） |
 | K-043 | 前端 `echarts < 6.1.0` 的 XSS 通告（GHSA-fgmj-fm8m-jvvx） | 已评估：仅在使用 **lines 系列 + 内置 tooltip + data[i].name** 时触发；本前端只注册 Bar/Candlestick/Heatmap/Line/Pie/Scatter，未使用 lines 系列，不可触发。暂不升级（echarts 6 为破坏性升级，待有可视化回归测试后再评估） |
 | K-044 | Python Q-012/Q-015 对应项（玄学整月涨停计数、国家队历史成本字段） | Go 版核对：Q-012（`CalendarMonth` 显式累加 `zt_dates`）原本即正确（K-022）；Q-015 存在同类问题——`RunHistoryTrace` 未把东财 `END_DATE`/`HOLD_NUM` 标准化为 `YYYYMMDD`/万股，且 `syncShareholders` 也写入原始格式。已按 Python 提交 `8e53c784` 口径修复并补测试 |
 

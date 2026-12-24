@@ -1,0 +1,219 @@
+package auction
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+
+	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/migrations"
+)
+
+func TestValidationHelpersMatchPython(t *testing.T) {
+	// 期望值由 Python auction_logic 生成：
+	//   spearman_ic([1,2,2,4],[10,20,30,40]) = 0.9487
+	ic := spearmanIC([]float64{1, 2, 2, 4}, []float64{10, 20, 30, 40})
+	if ic == nil || *ic != 0.9487 {
+		t.Fatalf("spearmanIC = %v, want 0.9487", ic)
+	}
+	if spearmanIC([]float64{1, 1, 1}, []float64{1, 2, 3}) != nil {
+		t.Fatal("全同值应返回 nil")
+	}
+
+	barUp := map[string]any{"open": 11.0, "high": 11.0, "low": 11.0, "close": 11.0}
+	barDn := map[string]any{"open": 9.0, "high": 9.0, "low": 9.0, "close": 9.0}
+	if !LimitUpLocked("600000", barUp, 10.0) {
+		t.Fatal("一字涨停应判定买不进")
+	}
+	if LimitUpLocked("600000", map[string]any{"open": 10.5, "high": 11.0, "low": 10.4, "close": 11.0}, 10.0) {
+		t.Fatal("有波动不应判定一字涨停")
+	}
+	// 10 → 9 是跌停价：一字跌停应判定卖不出；昨收不同则不是跌停价。
+	if !LimitDownLocked("600000", barDn, 10.0) {
+		t.Fatal("一字跌停应判定卖不出")
+	}
+	if LimitDownLocked("600000", barDn, 10.5) {
+		t.Fatal("昨收 10.5 时 9.0 不是跌停价")
+	}
+
+	entry := 10.0
+	mfe, mae := mfeMaePct(&entry, []map[string]any{
+		{"high": 10.5, "low": 9.8}, {"high": 10.9, "low": 9.6},
+	})
+	if mfe == nil || *mfe != 9.0 || mae == nil || *mae != -4.0 {
+		t.Fatalf("mfe/mae = %v / %v, want 9.0 / -4.0", mfe, mae)
+	}
+}
+
+// TestValidationSummaryMatchesPython 用 Python validation_summary 生成的期望值做逐值对照。
+func TestValidationSummaryMatchesPython(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	rows := []validationRow{
+		{date: "20260105", score: 70.0, decile: 7, candidate: true, ret: 2.5, mfe: f(4.0), mae: f(-1.0)},
+		{date: "20260105", score: 60.0, decile: 6, candidate: false, ret: -1.2, mfe: f(1.0), mae: f(-3.5)},
+		{date: "20260105", score: 55.0, decile: 5, candidate: false, ret: 0.8, mfe: f(2.0), mae: f(-0.5)},
+		{date: "20260105", score: 80.0, decile: 8, candidate: true, ret: 5.1, mfe: f(6.2), mae: f(-0.2)},
+		{date: "20260106", score: 65.0, decile: 6, candidate: true, ret: -0.5, mfe: f(1.5), mae: f(-2.0)},
+		{date: "20260106", score: 50.0, decile: 5, candidate: false, ret: 1.2, mfe: f(2.2), mae: f(-0.8)},
+		{date: "20260106", score: 75.0, decile: 7, candidate: true, ret: 3.3, mfe: f(4.4), mae: f(-0.4)},
+	}
+	s := validationSummary(rows, 20, 200)
+
+	if s.Days != 2 || s.Samples != 7 || s.From == nil || *s.From != "20260105" ||
+		s.To == nil || *s.To != "20260106" {
+		t.Fatalf("basic = %+v", s)
+	}
+	if len(s.DailyIC) != 2 ||
+		s.DailyIC[0].Date != "20260105" || s.DailyIC[0].N != 4 || s.DailyIC[0].IC != 0.8 ||
+		s.DailyIC[1].Date != "20260106" || s.DailyIC[1].N != 3 || s.DailyIC[1].IC != 0.5 {
+		t.Fatalf("daily_ic = %+v", s.DailyIC)
+	}
+	if s.ICMean == nil || *s.ICMean != 0.65 || s.ICPositiveRate == nil || *s.ICPositiveRate != 100.0 {
+		t.Fatalf("ic = %v / %v", s.ICMean, s.ICPositiveRate)
+	}
+	if !s.SmallSample || len(s.Notes) != 3 ||
+		s.Notes[0] != "样本偏少（2 个交易日 / 7 条），只适合方向性检查，不能据此调参" {
+		t.Fatalf("notes = %v", s.Notes)
+	}
+	if s.All.N != 7 || *s.All.AvgRet != 1.6 || *s.All.MedianRet != 1.2 ||
+		*s.All.WinRate != 71.4 || *s.All.AvgMFE != 3.043 || *s.All.AvgMAE != -1.2 {
+		t.Fatalf("all = %+v", s.All)
+	}
+	if s.Candidates.N != 4 || *s.Candidates.AvgRet != 2.6 || *s.Candidates.MedianRet != 2.9 ||
+		*s.Candidates.WinRate != 75.0 || *s.Candidates.AvgMFE != 4.025 || *s.Candidates.AvgMAE != -0.9 {
+		t.Fatalf("candidates = %+v", s.Candidates)
+	}
+	if len(s.Groups) != 4 {
+		t.Fatalf("groups = %v", s.Groups)
+	}
+	if g := s.Groups["5"]; g.N != 2 || *g.AvgRet != 1.0 || *g.WinRate != 100.0 {
+		t.Fatalf("group 5 = %+v", g)
+	}
+	if g := s.Groups["6"]; g.N != 2 || *g.AvgRet != -0.85 || *g.WinRate != 0.0 {
+		t.Fatalf("group 6 = %+v", g)
+	}
+	if g := s.Groups["7"]; g.N != 2 || *g.AvgRet != 2.9 || *g.AvgMFE != 4.2 {
+		t.Fatalf("group 7 = %+v", g)
+	}
+	if g := s.Groups["8"]; g.N != 1 || *g.AvgRet != 5.1 {
+		t.Fatalf("group 8 = %+v", g)
+	}
+}
+
+func seedValidationDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	codes := []string{"000001", "000002", "000003"}
+	// 生成日期：20251201 起连续 25 天（历史特征），再补 T 日 20260106 与 T+1 日 20260107。
+	dates := make([]string, 0, 27)
+	base, err := timeutil.ParseDate("20251201")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 25; i++ {
+		dates = append(dates, base.AddDate(0, 0, i).Format(timeutil.DateLayout))
+	}
+	dates = append(dates, "20260106", "20260107")
+	for ci, code := range codes {
+		for j, d := range dates {
+			closePx := 10.0 + float64(ci)*0.1 + float64(j)*0.01
+			if d == "20260106" {
+				closePx = 10.5 + float64(ci)*0.1
+			}
+			if d == "20260107" {
+				closePx = 10.8 + float64(ci)*0.1
+			}
+			if _, err := db.Exec(`INSERT INTO daily_kline(code, date, open, high, low, close, volume, amount)
+				VALUES(?, ?, ?, ?, ?, ?, 1000, 1000000)`,
+				code, d, closePx*0.99, closePx*1.02, closePx*0.98, closePx); err != nil {
+				t.Fatalf("seed kline: %v", err)
+			}
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO trade_calendar(cal_date, is_open) VALUES('20260107', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	for ci, code := range codes {
+		if _, err := db.Exec(`INSERT INTO call_auction_snapshot
+			(date, code, name, price, pre_close, gap_pct, vol, amount, float_mv, free_float_mv, captured_at)
+			VALUES('20260105', ?, ?, ?, 10, ?, ?, 1e8, 1e10, 5e9, '2026-01-05 09:26:00')`,
+			code, "测试"+code[5:], 10.0+float64(ci)*0.1, 1.0+float64(ci), 1000.0*float64(ci+1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO call_auction_snapshot
+			(date, code, name, price, pre_close, gap_pct, vol, amount, float_mv, free_float_mv, captured_at)
+			VALUES('20260106', ?, ?, ?, 10, ?, ?, 3e7, 1e10, 5e9, '2026-01-06 09:26:00')`,
+			code, "测试"+code[5:], 10.2+float64(ci)*0.1, 2.0+float64(ci), 1200.0*float64(ci+1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO stock_industry(code, industry, updated_at) VALUES(?, '银行', '2026-01-01')`, code); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+func TestValidationEndToEnd(t *testing.T) {
+	db := seedValidationDB(t)
+	svc := NewService(store.New(db))
+	res, err := svc.Validation(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Dates) != 1 || res.Dates[0] != "20260106" {
+		t.Fatalf("dates = %v", res.Dates)
+	}
+	if res.Method.Entry != "T 收盘" || res.Method.Exit != "T+1 收盘" ||
+		res.Method.CostRoundtripPct != 0.302 || len(res.Method.Assumptions) != 3 {
+		t.Fatalf("method = %+v", res.Method)
+	}
+	if res.SnapshotsTotal != 3 || res.Excluded["snapshot_rows"] != 3 {
+		t.Fatalf("snapshots_total = %d excluded = %v", res.SnapshotsTotal, res.Excluded)
+	}
+	if res.Excluded["used"] != 3 {
+		t.Fatalf("excluded = %v", res.Excluded)
+	}
+	if len(res.UsedDates) != 1 || res.UsedDates[0] != "20260106" {
+		t.Fatalf("used_dates = %v", res.UsedDates)
+	}
+	if res.Samples != 3 || res.Days != 1 || len(res.DailyIC) != 1 {
+		t.Fatalf("summary days=%d samples=%d daily_ic=%v", res.Days, res.Samples, res.DailyIC)
+	}
+	if !res.SmallSample || res.ICMean == nil {
+		t.Fatalf("small=%v ic_mean=%v", res.SmallSample, res.ICMean)
+	}
+}
+
+func TestValidationEmpty(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(store.New(db))
+	res, err := svc.Validation(context.Background(), 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Dates) != 0 || len(res.UsedDates) != 0 || res.SnapshotsTotal != 0 ||
+		len(res.Excluded) != 0 || res.Days != 0 || res.Samples != 0 ||
+		res.From != nil || res.To != nil || len(res.DailyIC) != 0 ||
+		res.ICMean != nil || res.ICPositiveRate != nil || !res.SmallSample {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(res.Notes) != 3 {
+		t.Fatalf("notes = %v", res.Notes)
+	}
+}

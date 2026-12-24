@@ -36,6 +36,24 @@ func wireJobs(in *infra, w *moduleWiring) {
 			return err
 		}, nil))
 	}
+	if in.proxyPool != nil {
+		_ = in.scheduler.AddJob(jobs.ProxyPoolJob(in.proxyPool))
+	}
+	if w.auctionSvc != nil {
+		_ = in.scheduler.AddJob(jobs.AuctionJob(in.store, func(ctx context.Context) error {
+			res, err := w.auctionSvc.Capture(ctx, "", false)
+			if err != nil {
+				return err
+			}
+			if in.log != nil && res["status"] != "cached" {
+				in.log.Info("竞价自动采集",
+					"date", res["date"], "status", res["status"], "count", res["count"],
+					"kept", res["kept"], "total", res["total"], "coverage", res["coverage"],
+					"dead_batches", res["dead_batches"], "attempt", res["attempt"])
+			}
+			return nil
+		}, nil))
+	}
 	if w.dailySteps != nil {
 		dailyRun := func(ctx context.Context) error {
 			if failed := w.dailySteps(ctx, false); len(failed) > 0 {

@@ -61,6 +61,15 @@ enabled = true
 # 单个调度任务的执行超时（秒）；Job 的 Context 由应用 root Context 派生
 job_timeout_sec = 3600
 
+[auth]
+# 旧版稳定令牌（由管理员账号密码派生、不查会话表、不可吊销）默认关闭。
+# 仅过渡期需要兼容旧 localStorage 时设为 true，且必须先修改默认管理员密码。
+allow_legacy_token = false
+# 登录失败限流：固定窗口内同一 (IP, 账号) / 同一 IP 的最大失败次数。
+login_max_fails = 5
+login_ip_max_fails = 20
+login_window_sec = 900
+
 [tasks]
 # 后台任务池：固定 Worker + 有界队列；队列满返回 429，关闭后返回 503。
 # 任务执行 Context 由任务池派生（不随 HTTP 请求取消），超时后取消。

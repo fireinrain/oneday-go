@@ -10,6 +10,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,10 +31,20 @@ const (
 // 与原系统一样使用该时区的本地时间。
 var cnZone = time.FixedZone("CST", 8*3600)
 
+// DefaultAdminPassword 是生产不可使用的默认管理员密码。
+const DefaultAdminPassword = "admin123"
+
 // Config 是认证模块配置。
 type Config struct {
 	AdminEmail    string
 	AdminPassword string
+	// AllowLegacyToken 是否接受旧版由管理员账号密码派生的稳定令牌。
+	// 默认关闭；即使开启，管理员密码为默认值时也不会启用（与 Python 一致）。
+	AllowLegacyToken bool
+	// 登录失败限流（<=0 使用默认值：同 IP+账号 5 次 / 同 IP 20 次 / 15 分钟）。
+	LoginMaxFails   int
+	LoginIPMaxFails int
+	LoginWindow     time.Duration
 }
 
 // Service 承载认证与用户管理业务规则。
@@ -41,16 +53,55 @@ type Service struct {
 	cfg         Config
 	now         func() time.Time
 	legacyToken string
+	loginGuard  *LoginGuard
 }
 
 // NewService 创建认证服务。now 可在测试中替换。
+//
+// 旧版稳定令牌默认关闭：它不查会话表、无法吊销，且在默认管理员密码下可被推导。
+// 仅当 AllowLegacyToken=true 且管理员密码不是默认值时才启用。
 func NewService(repo Repository, cfg Config) *Service {
-	return &Service{
-		repo:        repo,
-		cfg:         cfg,
-		now:         time.Now,
-		legacyToken: LegacyToken(cfg.AdminEmail, cfg.AdminPassword),
+	s := &Service{
+		repo:       repo,
+		cfg:        cfg,
+		now:        time.Now,
+		loginGuard: NewLoginGuard(cfg.LoginMaxFails, cfg.LoginIPMaxFails, cfg.LoginWindow),
 	}
+	if cfg.AllowLegacyToken {
+		if cfg.AdminPassword == "" || cfg.AdminPassword == DefaultAdminPassword {
+			slog.Default().Warn("旧版稳定令牌未启用：请先修改默认管理员密码")
+		} else {
+			s.legacyToken = LegacyToken(cfg.AdminEmail, cfg.AdminPassword)
+		}
+	}
+	return s
+}
+
+// LoginGuard 返回登录失败限流器（供 Handler 查询/测试）。
+func (s *Service) LoginGuard() *LoginGuard { return s.loginGuard }
+
+// LoginWithLimit 在 Login 之前做登录失败限流：
+// 同一 (IP, 账号) 或同一 IP 超过窗口内失败上限返回 429。
+// 只对凭证错误（401）计数，成功登录清零该 (IP, 账号) 的失败计数。
+func (s *Service) LoginWithLimit(ctx context.Context, req LoginRequest, ip string) (*LoginResponse, error) {
+	account := strings.TrimSpace(req.Account())
+	if wait := s.loginGuard.RetryAfter(ip, account); wait > 0 {
+		secs := int(wait.Seconds()) + 1
+		if secs < 1 {
+			secs = 1
+		}
+		return nil, apperr.New(http.StatusTooManyRequests, http.StatusTooManyRequests,
+			fmt.Sprintf("登录尝试过多，请 %d 秒后再试", secs))
+	}
+	res, err := s.Login(ctx, req)
+	if err != nil {
+		if ae, ok := apperr.As(err); ok && ae.Status == http.StatusUnauthorized {
+			s.loginGuard.Fail(ip, account)
+		}
+		return nil, err
+	}
+	s.loginGuard.Success(ip, account)
+	return res, nil
 }
 
 // Init 在启动时执行幂等初始化：首次启动种子内置超级管理员，并清理过期会话。
@@ -140,7 +191,7 @@ func (s *Service) ResolveToken(ctx context.Context, token string) (*Principal, e
 	if token == "" {
 		return nil, nil
 	}
-	if hmac.Equal([]byte(token), []byte(s.legacyToken)) {
+	if s.legacyToken != "" && hmac.Equal([]byte(token), []byte(s.legacyToken)) {
 		return &Principal{
 			ID:          0,
 			Username:    s.cfg.AdminEmail,

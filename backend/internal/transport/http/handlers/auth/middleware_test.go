@@ -63,7 +63,6 @@ func TestPermissionMiddleware(t *testing.T) {
 		{"anonymous", "", http.StatusUnauthorized},
 		{"viewer", viewerLogin.Token, http.StatusForbidden},
 		{"super_admin", adminLogin.Token, http.StatusOK},
-		{"legacy", auth.LegacyToken("admin@admin.com", "admin123"), http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

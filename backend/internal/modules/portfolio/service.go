@@ -253,6 +253,61 @@ func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error
 	return s.Detail(ctx, pid)
 }
 
+// RefreshAll 为所有 active 组合刷新持仓最新收盘价，并写入指定日期（默认今天）的净值快照。
+// 返回写入净值快照的组合数。与 Python scheduler._refresh_portfolios 行为一致。
+func (s *Service) RefreshAll(ctx context.Context, date string) (int, error) {
+	if date == "" {
+		date = s.now().In(timeutil.CN).Format(timeutil.DateLayout)
+	}
+	portfolios, err := s.store.ListPortfolios(ctx, 0, 0)
+	if err != nil {
+		return 0, apperr.Internal(err)
+	}
+	refreshed := 0
+	for _, p := range portfolios {
+		if status := dbval.String(p, "status"); status != "" && status != "active" {
+			continue
+		}
+		pid := int64(dbval.Int(p, "id"))
+		positions, err := s.store.PortfolioPositions(ctx, pid)
+		if err != nil {
+			return refreshed, apperr.Internal(err)
+		}
+		if len(positions) == 0 {
+			continue
+		}
+		for _, pos := range positions {
+			code := dbval.String(pos, "code")
+			last, err := s.latestKline(ctx, code)
+			if err != nil {
+				return refreshed, apperr.Internal(err)
+			}
+			if last == nil {
+				continue
+			}
+			price := dbval.Float(last, "close")
+			kdate := dbval.String(last, "date")
+			prev := dbval.Float(pos, "last_price")
+			if price != nil && prev != nil && *price == *prev {
+				continue
+			}
+			if err := s.store.SetPortfolioPositionPrice(ctx, pid, code, price, &kdate); err != nil {
+				return refreshed, apperr.Internal(err)
+			}
+			pos["last_price"] = price
+			pos["last_date"] = kdate
+		}
+		cash := dbval.OrZero(dbval.Float(p, "cash"))
+		posValue := positionsValue(positions)
+		nav := round2(cash + posValue)
+		if err := s.store.SavePortfolioNAV(ctx, pid, date, nav, round2(cash), posValue); err != nil {
+			return refreshed, apperr.Internal(err)
+		}
+		refreshed++
+	}
+	return refreshed, nil
+}
+
 // Delete 删除组合，返回删除的组合行数。
 func (s *Service) Delete(ctx context.Context, pid int64) (int, error) {
 	n, err := s.store.DeletePortfolio(ctx, pid)

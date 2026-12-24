@@ -14,6 +14,7 @@
 | 指数分时 / 日 K | 腾讯 `web.ifzq.gtimg.cn` | 无 | 价格元；日期/时间字符串 | `modules/indices` |
 | 个股分时 | 腾讯（`marketdata/tencent::Intraday`） | 东方财富（`marketdata/eastmoney::Intraday`） | `IntradayTrend{Date, PrePrice, Points}`；空结果继续降级；参数错误不降级 | `marketdata/coordinator.go`（`IntradayCoordinator`）→ `modules/hotrank` |
 | 两市成交额 | 腾讯 `MarketAmount`（带日期校验） | 东方财富指数日线 → 通达信指数成交额 → 交易所官方（SSE/SZSE） | 单位亿元；两市各自独立降级 | `modules/marketamount` |
+| 大盘实时资金流分时 | 东方财富 emdatah5 镜像 → push2 直连 | socks5 代理池（仅本数据，直连全部失败后）：GitHub ProxyClean `SOCKS5.txt` 的 `#cn` 节点，Redis `proxy_pool:socks5_cn`；sticky 1h、冷却 120s、最多 6 个候选 | 返回东财 `data.klines` 原始行；代理只使用 `urls[0]`（镜像）；其它行情源不经过代理 | `platform/marketdata/proxypool`、`eastmoney.Source.RealtimeCapitalFlow` |
 | 三池（涨停/炸板/跌停） | 东方财富 push2ex | 无 | 池字段原样落表 | `marketdata/eastmoney/pool.go` |
 | 板块资金流 | 东方财富 clist | 财联社板块资金 | 两套算法口径分开存表，不互相冒充 | `modules/fundflow` |
 | 成交额 TOP 榜 | 东方财富 clist | 新浪排行 → 本地最近快照 | 榜单来源与时间可追溯 | `modules/fundflow` |

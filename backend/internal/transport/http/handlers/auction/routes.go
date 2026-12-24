@@ -11,5 +11,6 @@ func Register(g *echo.Group, h *Handler, readMW, writeMW []echo.MiddlewareFunc) 
 	a.GET("/snapshot", h.Snapshot, readMW...)
 	a.GET("/dates", h.Dates, readMW...)
 	a.GET("/history", h.History, readMW...)
+	a.GET("/validation", h.Validation, readMW...)
 	a.POST("/capture", h.Capture, writeMW...)
 }

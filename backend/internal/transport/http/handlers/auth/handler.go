@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"net"
 	"strconv"
 	"strings"
 
@@ -36,13 +37,31 @@ func TokenFrom(authorization string) string {
 	return strings.TrimSpace(authorization)
 }
 
-// Login 处理 POST /api/auth/login。
+// ClientIP 解析客户端 IP：优先反向代理写入的 X-Forwarded-For 第一段，
+// 其次 X-Real-IP，最后 RemoteAddr 的主机部分（与 Python 的 client_ip 一致）。
+func ClientIP(c *echo.Context) string {
+	req := c.Request()
+	if xff := req.Header.Get("X-Forwarded-For"); xff != "" {
+		if first := strings.TrimSpace(strings.Split(xff, ",")[0]); first != "" {
+			return first
+		}
+	}
+	if rip := strings.TrimSpace(req.Header.Get("X-Real-IP")); rip != "" {
+		return rip
+	}
+	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		return host
+	}
+	return req.RemoteAddr
+}
+
+// Login 处理 POST /api/auth/login（含登录失败限流，超限返回 429）。
 func (h *Handler) Login(c *echo.Context) error {
 	var req auth.LoginRequest
 	if err := c.Bind(&req); err != nil {
 		return apperr.BadRequest("请求体格式错误")
 	}
-	res, err := h.svc.Login(c.Request().Context(), req)
+	res, err := h.svc.LoginWithLimit(c.Request().Context(), req, ClientIP(c))
 	if err != nil {
 		return err
 	}

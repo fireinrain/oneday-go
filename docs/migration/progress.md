@@ -1,5 +1,183 @@
 # 迁移进度
 
+## 2026-12-25（第一百五十二轮：Go 实现 socks5 代理池，修订 D-026）
+
+### 已完成
+
+- 新增 `backend/internal/platform/marketdata/proxypool`（对齐 Python `app/proxy_pool.py`）：
+  - 节点来源 GitHub `HankNovic/ProxyClean` 的 `SOCKS5.txt`，只保留 `#cn` 节点，
+    Redis key `proxy_pool:socks5_cn`（TTL 24h，经 `platform/cache` 的 JSON 读写）；
+  - **仅作为特定数据请求失败时的 fallback**：先直连 emdatah5 镜像，再直连 push2；
+    全部失败或 data 为空后才依次尝试 socks5 代理；域名由代理解析（等价 `socks5h`，
+    使用 `golang.org/x/net/proxy`）；
+  - 候选顺序：直连 → sticky（上次成功节点，1 小时内）→ 列表轮转（跳过冷却）；
+    失败节点冷却 120 秒、最多 6 个候选；全部冷却时重置一次；
+  - `RefreshProxies` / `TryLoad`：拉取失败时回退 Redis/旧内存，带日志与冷却清理；
+- `eastmoney.Source` 增加 `WithProxyPool`，`RealtimeCapitalFlow` 在配置代理池时
+  改走 `FetchCapitalFlow`（直连两个 URL → 代理只用 `urls[0]`）；
+- `bootstrap/wire_infra.go` 创建代理池并只注入 `emSource`；
+- `bootstrap/wire_jobs.go` 注册 `jobs.ProxyPoolJob`（第 7 个 Cron Job，每 30 分钟检查，
+  距上次刷新 > 6 小时重拉），与 Python `_proxy_loop` 一致；
+- 修订 `docs/migration/decisions.md` 的 **D-026**，并更新
+  `known-issues.md`（K-028）、`marketdata-capabilities.md`、`feature-matrix.md`、
+  `status.md`、`technical-debt.md`。
+
+### 验证
+
+```
+gofmt -l .                          无输出
+go vet ./...                       通过
+go test ./...                      54 个测试包全部通过
+go test -race ./internal/platform/marketdata/proxypool/ ./internal/platform/marketdata/eastmoney/ ./internal/bootstrap/ ./internal/jobs/
+                                     全部通过
+go test -v ./internal/archtest/    已检查 240+ 个 Go 文件，规则全部通过（白名单 0 项）
+```
+
+新增测试：
+- `proxypool`：`TestParseProxies`、`TestFetchCapitalFlowDirectSuccessNoProxy`、
+  `TestFetchCapitalFlowDirectSecondURLSuccess`、`TestFetchCapitalFlowFallbackToProxy`、
+  `TestFetchCapitalFlowAllFail`、`TestCandidatesStickyAndCooldown`、
+  `TestAllCoolingDownResetsOnce`、`TestRefreshRedisAndTryLoad`；
+- `eastmoney`：`TestRealtimeCapitalFlowProxyFallback`（直连两个 URL 均失败后代理只用
+  urls[0]）。
+
+## 2026-12-25（第一百五十一轮：对齐 Python 功能——登录限流、旧令牌关闭、完整日更与 OpenAPI 文档）
+
+### 已完成
+
+- **登录失败限流**（对齐 Python `app/login_guard.py`）：
+  - `modules/auth/loginguard.go`：固定窗口，同 (IP, 账号) 默认 5 次、同 IP 默认 20 次、
+    窗口 900 秒；登录成功只清账号桶，IP 桶保留至窗口结束；
+  - `Service.LoginWithLimit(ctx, req, ip)`：超限返回 HTTP 429
+    `{"message":"登录尝试过多，请 N 秒后再试"}`；只对 401 凭证失败计数；
+  - Handler `Login` 通过 `ClientIP`（X-Forwarded-For → X-Real-IP → RemoteAddr）
+    传入 IP；配置 `[auth] login_max_fails / login_ip_max_fails / login_window_sec`
+    （环境变量 `LOGIN_MAX_FAILS` / `LOGIN_IP_MAX_FAILS` / `LOGIN_WINDOW_SEC`）。
+- **旧版派生稳定令牌默认关闭**（对齐 Python `5fa43ec6`）：
+  - `auth.Config.AllowLegacyToken` 默认 false；仅显式
+    `[auth].allow_legacy_token=true`（或 `AUTH_ALLOW_LEGACY_TOKEN=1`）**且**管理员密码
+    不是默认 `admin123` 时才接受旧令牌；默认配置下 `ResolveToken(LegacyToken(...))`
+    返回 nil；
+  - `ResolveToken` 在 `legacyToken == ""` 时不比较，避免空串匹配；
+  - `backend/configs/config.toml` 增加 `[auth]` 配置段。
+- **日更任务步骤补齐**（对齐 Python `scheduler._run_light_steps` / `_job`）：
+  - 新增 `bootstrap/wire_daily.go`，轻量组：`pool`、`pool_catchup`（近 10 日缺失涨停池）、
+    `market_amount`（status=failed 计失败）、`market_amount_backfill`（近 10 日回补）、
+    `snapshot`、`sector_flow`、`rank_boards`（创业板权重 TOP12 + 成交额 TOP20 落库）、
+    `track_catchup`（近 20 个有池交易日补入池）、`yesterday_zt`（昨涨停表现落库）；
+  - 重活组：`related_klines`（当日池/快照/跟踪/组合相关标的日线增量）、
+    `market_klines`（全市场日线增量）、`portfolio_refresh`（持仓刷新 + 当日净值快照）、
+    `track_refresh`、`track_purge`（废票清理，meta `track_purge` 当日幂等）、
+    `pick_perf`、`reconcile_orphans`、`kline_year_stat`、`wal_checkpoint`、`health`（数据体检）；
+  - 新增 `portfolio.Service.RefreshAll`、`dataadmin.KlineJobManager.RefreshIncremental`、
+    `store.Checkpoint`、`store.SaveYesterdayZTPerf` / `YesterdayZTPerfExists`、
+    `live.Service.CaptureYesterdayZT`；
+  - 日更日志记录各步骤结果与失败步骤。
+- **OpenAPI 文档端点**（对齐 Python FastAPI 自带文档）：
+  - 新增 `transport/http/docs.go`：`GET /api/openapi.json`（动态汇总所有已注册
+    `/api/*` 路由，OpenAPI 3.0.3，含 tags、路径参数、Bearer 安全方案、统一信封 schema、
+    `:param` → `{param}`）、`GET /api/docs`（Swagger UI 页面，指向 `/api/openapi.json`）；
+  - `isPublicAPIPath` 放行 `/api/docs`、`/api/openapi.json`（与 Python
+    `_PUBLIC_API_PATHS` 一致）；Router 挂载完业务路由后注册文档端点。
+- **文档同步**：`docs/architecture/backend.md`、`docs/migration/feature-matrix.md`、
+  `known-issues.md`（K-048）。
+
+### 验证
+
+```
+gofmt -l .                       无输出
+go vet ./...                    通过
+go test ./...                   54 个测试包全部通过
+go test -race ./internal/modules/auth/ ./internal/platform/tasks/ ./internal/bootstrap/ ./internal/transport/http/...
+                                  全部通过
+```
+
+新增测试：
+- `auth`：`TestLoginGuardLimits`、`TestLoginGuardSuccessClearsAccountOnly`、
+  `TestLoginWithLimitHTTP429`、旧令牌默认关闭/默认密码拦截/显式开启；
+- `handlers/auth`：`TestLoginRateLimitHTTP`（429 信封 + 其它 IP 不受影响）；
+- `bootstrap`：`TestCatchUpRecentPools`、`TestRelatedCodes`、`TestShiftDateStr`；
+- `live`：`TestCaptureYesterdayZT`；`portfolio`：`TestRefreshAll`；
+  `dataadmin`：`TestRefreshIncremental`；
+- `transport/http`：`TestAPIDocsEndpoints`、`TestAPIDocsPublicWithAuth`。
+
+## 2026-12-25（第一百五十轮：注册竞价自动采集调度任务）
+
+### 已完成
+
+- `bootstrap/wire_modules.go`：将 `auction.Service` 的创建提前到挂载闭包之外并保存到
+  `moduleWiring.auctionSvc`，确保 `wireJobs` 可以拿到实例。
+- `bootstrap/wire_jobs.go`：注册 `jobs.AuctionJob`（第 6 个 Cron Job）：
+  - 每 20 秒检查，交易日的 09:26~09:29 自动调用
+    `auction.Service.Capture(ctx, "", false)`（与 Python `_auction_loop` 一致）；
+  - `Capture` 内部自带「今日已采集」幂等与覆盖率/退避重试；
+  - 采集状态非 `cached` 时输出结构化日志
+    （date/status/count/kept/total/coverage/dead_batches/attempt）。
+- 测试：`TestJobsRegisteredBeforeStart` 断言启动前注册 6 个 Cron 任务；
+  `jobs.TestAuctionJob` 覆盖周六/9:27/9:30 与非交易日/交易日分支。
+
+### 验证
+
+```
+gofmt -l .                                      无输出
+go vet ./...                                   通过
+go test ./...                                  54 个测试包全部通过
+go test -race ./internal/bootstrap/ ./internal/jobs/
+                                                 全部通过
+真实进程：
+  {"msg":"后台调度已启动","jobs":6}
+```
+
+## 2026-12-25（第一百四十九轮：补齐竞价的 AQS 历史验证接口）
+
+### 已完成
+
+- **Go 补齐 `GET /api/auction/validation?max_dates=`**（此前返回 404，Python 已有）：
+  - `modules/auction/service.go` 把快照条目构建抽成 `assembleItems`，
+    `buildSnapshot` 与历史验证共用同一口径（含 AQS v2、上一日环比、5 日均量、历史特征）；
+  - 新增 `modules/auction/validation.go`：`Validation`、`LimitUpLocked`、`LimitDownLocked`、
+    `mfeMaePct`、`spearmanIC`、`validationSummary`、`ValidationResult` 等类型；
+  - `transport/http/handlers/auction` 新增 `Validation` 处理器与路由，
+    使用 `cache.Key("api", "auction/validation", {"max_dates": ...})` 缓存 300 秒；
+  - 默认 `max_dates=120`、夹取 1~240，空库返回 `small_sample=true` 的空汇总，
+    JSON 字段与前端 `AuctionValidationResult` 类型一致；
+  - `bootstrap` 注入缓存，路由检查加入架构测试。
+- 测试：
+  - `TestValidationHelpersMatchPython`（Spearman 0.9487、涨跌停封死判定、MFE/MAE）；
+  - `TestValidationSummaryMatchesPython`（用 Python `validation_summary` 生成的逐值期望）；
+  - `TestValidationEndToEnd`（SQLite 真实种子数据，验证计数、used_dates、样本与 IC）；
+  - `TestValidationEmpty`（空库形态）；
+  - `bootstrap` 端到端测试断言 `/api/auction/validation` 返回 200。
+
+### 验证
+
+```
+gofmt -l .                    无输出
+go vet ./...                 通过
+go test ./...                54 个测试包全部通过
+go test -race ./internal/modules/auction/ ./internal/transport/http/... ./internal/bootstrap/
+                               全部通过
+```
+
+**Go / Python 同库对比**（同一份 `stock.db` 副本，`max_dates=120`）：
+
+| 字段 | Go | Python |
+|---|---|---|
+| dates_n / used_dates_n | 7 / 6 | 7 / 6 |
+| snapshots_total | 37055 | 37055 |
+| not_rankable | 6091 | 6091 |
+| not_tradable | 24462 | 24462 |
+| missing_kline_t1 | 2 | 2 |
+| limit_down_locked_t1 | 1 | 1 |
+| used / samples | 6499 / 6499 | 6499 / 6499 |
+| days / from ~ to | 6 / 20261126 ~ 20261203 | 6 / 20261126 ~ 20261203 |
+| ic_mean / ic_positive_rate | -0.092 / 50 | -0.092 / 50.0 |
+| all.avg_ret / median / win_rate / avg_mfe / avg_mae | 0.406 / -0.302 / 46.9 / 3.824 / -2.75 | 同 |
+| candidates | n=6229, avg_ret=0.448, win_rate=47.1 | 同 |
+
+真实 HTTP 验证：首次请求 `200`（8.5s，计算并写缓存），第二次 `200`（3ms，命中 Redis），
+`max_dates=abc` 返回 `422 {"message":"max_dates: 必须是整数"}`。
+
 ## 2026-12-24（第一百四十八轮：技术债清理——任务排队状态与错误脱敏）
 
 ### 已完成
