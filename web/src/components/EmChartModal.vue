@@ -28,7 +28,7 @@ function srcOf(code: string, market?: string | number): string {
 /** 切换到自绘日K：先关闭自己，再由全局 Host 打开本地弹窗。 */
 function switchToLocal() {
   emit('close')
-  openLocalKline({ code: props.code, name: props.name, kind: props.kind })
+  openLocalKline({ code: props.code, name: props.name, kind: props.kind, wide: props.wide })
 }
 
 // iframe LRU 缓存：关闭弹窗不销毁 iframe，只隐藏；同一标的再次打开直接复用，

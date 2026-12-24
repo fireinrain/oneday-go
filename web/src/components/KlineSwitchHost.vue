@@ -15,6 +15,7 @@ import { closeKlineSwitch, klineSwitch } from '../klineSwitch'
     :kind="klineSwitch.kind"
     :start="klineSwitch.start"
     :end="klineSwitch.end"
+    :wide="klineSwitch.wide"
     @close="closeKlineSwitch"
   />
   <EmChartModal
@@ -23,6 +24,7 @@ import { closeKlineSwitch, klineSwitch } from '../klineSwitch'
     :name="klineSwitch.name"
     :market="klineSwitch.market"
     :kind="klineSwitch.kind"
+    :wide="klineSwitch.wide"
     @close="closeKlineSwitch"
   />
 </template>

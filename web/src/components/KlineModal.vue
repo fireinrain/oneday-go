@@ -14,13 +14,15 @@ const props = defineProps<{
   kind?: 'stock' | 'index'
   /** 东财 market；指数同码不同市场时由调用方显式传入 */
   market?: string | number
+  /** 与东财弹窗一致的宽版尺寸（1320px） */
+  wide?: boolean
 }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 /** 切换到东方财富 iframe：先关闭自己，再由全局 Host 打开东财弹窗。 */
 function switchToEastmoney() {
   emit('close')
-  openEmKline({ code: props.code, name: props.name, market: props.market, kind: props.kind })
+  openEmKline({ code: props.code, name: props.name, market: props.market, kind: props.kind, wide: props.wide })
 }
 
 const loading = ref(false)
@@ -396,7 +398,7 @@ const option = computed(() => {
 
 <template>
   <div class="kline-modal" @click.self="emit('close')">
-    <div class="kline-box">
+    <div class="kline-box kline-chart-box" :class="{ wide }">
       <div class="flex between center mb16">
         <h3 style="margin: 0">
           {{ code }} <span class="muted">{{ name }}</span> · 日线
@@ -419,7 +421,7 @@ const option = computed(() => {
           <span v-else-if="rangeStats" class="range-hint">已统计区间，点「重新统计」可重选</span>
         </div>
         <div class="chart-wrap" :class="{ picking: selecting }">
-          <EChart :option="option" height="min(430px, 58vh)" @chart-ready="handleChartReady" />
+          <EChart :option="option" height="560px" @chart-ready="handleChartReady" />
         </div>
 
         <!-- 区间统计 -->
@@ -551,5 +553,13 @@ const option = computed(() => {
   font-size: 13px;
   font-weight: 500;
   color: var(--text, #c9d1d9);
+}
+
+/* 尺寸与东财 iframe 弹窗（EmChartModal 的 .em-chart-box）保持一致。 */
+.kline-box.kline-chart-box {
+  width: min(1180px, 96vw);
+}
+.kline-box.kline-chart-box.wide {
+  width: min(1320px, 96vw);
 }
 </style>

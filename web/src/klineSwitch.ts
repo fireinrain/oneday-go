@@ -17,6 +17,8 @@ export interface KlineSwitchTarget {
   kind?: KlineKind
   start?: string
   end?: string
+  /** 宽版弹窗（与东财弹窗的 wide 对齐） */
+  wide?: boolean
 }
 
 interface KlineSwitchState extends KlineSwitchTarget {
