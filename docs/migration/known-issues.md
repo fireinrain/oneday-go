@@ -54,3 +54,4 @@
 | K-040 | 回补「停止」只能在年份之间生效 | worker 运行年份时轮询开关并取消上下文；`runYear` 每只标的检查 `ctx.Err()`，最多再拉完当前标的 |
 | K-041 | 回测补 K 的覆盖判定 | 已实现末尾覆盖、信号日齐全、行数 ≥ 期望 80% 三条判定；按票使用自身信号日，窗口取 `max(最晚信号+20, need_cover)`（修正 Python 的全市场信号日与大 `hold_days` 空转） |
 | K-042 | PG/MySQL 驱动注册共用 `sync.Once` | 拆为每方言独立注册；集成测试串行（`-p 1`）并自备数据，三方言测试全部通过 |
+| K-043 | 前端 `echarts < 6.1.0` 的 XSS 通告（GHSA-fgmj-fm8m-jvvx） | 已评估：仅在使用 **lines 系列 + 内置 tooltip + data[i].name** 时触发；本前端只注册 Bar/Candlestick/Heatmap/Line/Pie/Scatter，未使用 lines 系列，不可触发。暂不升级（echarts 6 为破坏性升级，待有可视化回归测试后再评估） |

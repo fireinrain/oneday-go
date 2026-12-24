@@ -1,5 +1,29 @@
 # 迁移进度
 
+## 2026-12-24（第一百四十八轮：依赖与工具链加固）
+
+### 已完成
+
+- **Go 工具链 1.27.1 → 1.27.5**（`go.mod`）：`govulncheck` 从 20 个标准库漏洞降到
+  **No vulnerabilities found**。
+- `go mod tidy`：清掉 libc 降级后残留的间接依赖。
+- **前端依赖**（`npm audit fix`）：axios 1.20 → 1.23、follow-redirects 1.16.0 → 1.16.3、
+  source-map-js 1.2.1 → 1.3.0，三个 high 级通告消除。
+- **echarts XSS 通告评估（K-043）**：触发条件是 lines 系列 + 内置 tooltip +
+  `series.data[i].name`；本前端未注册 lines 系列，不触发，故不做 6.x 破坏性升级。
+
+### 验证
+
+```
+govulncheck ./...        No vulnerabilities found.
+go vet ./...             ok
+go test ./...            46 个测试包全部通过
+go mod tidy -diff        无差异
+交叉编译 linux/amd64、windows/amd64  ok
+npm ci + npm run build   通过
+npm audit --omit=dev     仅剩 echarts 1 个 moderate（已评估）
+```
+
 ## 2026-12-24（第一百四十七轮：统一日K弹窗尺寸）
 
 ### 已完成
