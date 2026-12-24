@@ -1,0 +1,12 @@
+flowchart TB
+  CMD[cmd/server] --> BOOT[bootstrap]
+  BOOT --> MOD[modules]
+  BOOT --> HTTP[transport/http]
+  BOOT --> INFRA[platform / store / jobs]
+  HTTP --> MOD
+  MOD --> PORTS[consumer-owned ports]
+  PORTS -. injected adapter .-> STORE[store adapter]
+  PORTS -. injected provider .-> MD[marketdata]
+  STORE --> DB[(database)]
+  MD --> EXT[external data providers]
+  JOBS[Cron + Task Workers] --> MOD

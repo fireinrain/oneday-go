@@ -1,0 +1,10 @@
+stateDiagram-v2
+  [*] --> Queued: Submit accepted
+  Queued --> Running: Worker acquired
+  Queued --> Rejected: queue full / manager closed
+  Running --> Succeeded: return nil error
+  Running --> Failed: return error / panic
+  Running --> Canceled: context canceled / timeout
+  Succeeded --> Expired: TTL cleanup
+  Failed --> Expired: TTL cleanup
+  Canceled --> Expired: TTL cleanup

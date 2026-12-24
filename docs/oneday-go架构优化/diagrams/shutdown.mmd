@@ -1,0 +1,12 @@
+flowchart TD
+  A[Receive SIGTERM] --> B[Stop HTTP admission]
+  B --> C[Stop Cron scheduling]
+  C --> D[Stop Task admission]
+  D --> E[Drain accepted work until deadline]
+  E --> F{Workers stopped?}
+  F -->|yes| G[Close providers and Redis]
+  F -->|no| H[Cancel application task context]
+  H --> I[Wait and record remaining tasks]
+  I --> G
+  G --> J[Close database]
+  J --> K[Exit]
