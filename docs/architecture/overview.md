@@ -3,7 +3,7 @@
 ## 目标
 
 在保留原 Python 系统业务行为的前提下，用 Go + Echo v5 重建后端，
-用 Vue 3 + JavaScript 重建前端，形成可独立运行、测试、部署与长期维护的
+用 Vue 3 + TypeScript 重建前端，形成可独立运行、测试、部署与长期维护的
 前后端分离系统。
 
 ## 形态
@@ -67,5 +67,5 @@ HTTP ──────►│ transport/http (Echo v5)     │  路由、中间�
 
 ## 前端
 
-Vue 3 + JavaScript + Vite + Vue Router，Pinia 仅在确有跨页面共享状态时引入。
+Vue 3 + TypeScript + Vite + Vue Router，Pinia 仅在确有跨页面共享状态时引入。
 页面、组件、composables、API 模块、stores 职责分离；所有请求经统一 API 客户端。

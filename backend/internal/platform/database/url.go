@@ -91,7 +91,7 @@ var (
 )
 
 // OpenTarget 按连接串打开数据库并返回对应方言。
-// 当前已实现 SQLite 与 PostgreSQL 运行时；MySQL 运行时在后续阶段启用。
+// 支持 SQLite、PostgreSQL 与 MySQL 三种方言。
 func OpenTarget(ctx context.Context, raw string, maxOpen, maxIdle int, lifetime time.Duration) (*sql.DB, Dialect, error) {
 	target, err := ParseURL(raw)
 	if err != nil {

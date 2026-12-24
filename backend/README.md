@@ -1,4 +1,4 @@
-# fight-for-stock backend（Go + Echo v5）
+# onedaygo backend（Go + Echo v5）
 
 「日盈一个点 · 复盘与选股回测系统」的 Go 重构后端。架构与迁移计划见仓库根目录
 `AGENTS.md`、`DESIGN.md` 与 `docs/`。
@@ -7,7 +7,8 @@
 
 - Go 1.27，Echo v5（`github.com/labstack/echo/v5`）
 - 标准库 `database/sql` + SQLite（纯 Go 驱动，无 cgo）
-- 行情数据源：首选 `github.com/injoyai/tdx`（通达信协议），其他源作为兜底
+- 行情数据源：首选 `github.com/injoyai/tdx`（通达信协议）；另有东方财富、腾讯、新浪、
+  财联社、中证指数、同花顺官方 hithink、CoinLore、Gate.io 等适配器
 - 配置：TOML + 环境变量覆盖
 - 日志：`log/slog` 结构化日志
 
@@ -42,12 +43,16 @@ curl http://127.0.0.1:8080/api/ready
 
 ```
 backend/
-├── cmd/server/              # 入口
+├── cmd/
+│   ├── server/              # 入口
+│   └── migrate-db/          # SQLite → PostgreSQL/MySQL 数据迁移
 ├── internal/
 │   ├── bootstrap/           # 依赖组装与生命周期
 │   ├── config/              # 配置加载
-│   ├── platform/            # 基础设施适配（database / logger / marketdata）
-│   ├── shared/              # 跨模块共享类型（apperr / httpx）
+│   ├── platform/            # 基础设施适配（database / cache / tasks / logger / marketdata）
+│   ├── shared/              # 跨模块共享类型（apperr / httpx / timeutil ...）
+│   ├── strategy/            # 策略公共因子与成交假设
+│   ├── jobs/                # 后台调度任务
 │   ├── transport/http/      # Echo 服务、路由、中间件、通用 handler
 │   └── modules/             # 业务模块（按领域一个目录）
 ├── configs/config.toml
@@ -72,7 +77,10 @@ modules/<domain>/
 ```bash
 gofmt -w .
 go vet ./...
-go test ./...
+go test ./...          # 46 个测试包
 go test -race ./...
 go build ./...
+
+# 真实数据库集成测试（默认跳过，需串行）
+PG_TEST_DSN='postgres://...' MYSQL_TEST_DSN='mysql://...' go test -p 1 ./...
 ```

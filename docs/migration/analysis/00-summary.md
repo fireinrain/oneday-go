@@ -18,7 +18,7 @@
 
 ## 2. 数据层是迁移的核心
 
-- **47+ 张表**，主键几乎全是字符串；金额/价格为 `REAL` 浮点。
+- **48 张表**（迁移基线同），主键几乎全是字符串；金额/价格为 `REAL` 浮点。
 - 大表：`daily_kline`（1024 万行）、`hot_rank_snapshot`（8.3 万）、
   `call_auction_snapshot`（3.7 万）、`strategy_pick_perf`（6.8k）、
   `limit_up_pool`（2.2 万）、`sector_fund_flow`（1.1 万）。
@@ -133,11 +133,11 @@ SQLite WAL + busy_timeout=30000 + 不启用外键、基线迁移与旧库登记�
   indices/sentiment/usmarket/crypto/live/hot-rank 的 GET、fundflow 只读端点。
 - **P2 强依赖数据层**：watchlist/zengzt/cb-volume、diary、portfolio/game、
   track/backfill/data、strategy/backtest、nationaltm（单列迁移线）。
-- **P3 前端**：Vue 3 + JavaScript 重建，逐页对照。
+- **P3 前端**：Vue 3 + TypeScript 重建，逐页对照。
 
 ## 10. 已确认的迁移边界
 
 - 迁移期 Go 与 Python **共用 SQLite 与 Redis**（D-012）。
-- 生产数据库**继续使用 SQLite**（D-013）。
+- 生产数据库**默认 SQLite**（D-013；D-030 修订为同时支持 PostgreSQL / MySQL）。
 - 部署形态为**单实例**（D-014）。
 - 安全缺口**在 Go 版直接修正**（D-015）。

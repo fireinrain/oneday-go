@@ -37,7 +37,7 @@ A 股复盘与选股回测系统。本项目是把既有 Python 系统逐步重�
 | Web 框架 | Echo v5（`github.com/labstack/echo/v5`） |
 | 数据库 | SQLite（默认，纯 Go 驱动）；`database/sql` |
 | 缓存/任务 | Redis（可选）、进程内任务池 |
-| 行情数据 | 通达信 tdx、东方财富、腾讯、新浪、财联社、中证指数、CoinLore、Gate.io |
+| 行情数据 | 通达信 tdx、东方财富、腾讯、新浪、财联社、中证指数、同花顺官方 hithink、CoinLore、Gate.io |
 | 前端 | Vue 3 + TypeScript + Vite + Vue Router |
 | 部署 | 单二进制（内嵌前端）/ Docker（Alpine + 内置 Redis） |
 
@@ -132,7 +132,7 @@ docker run --rm -p 8080:8080 -v onedaygo-data:/app/data onedaygo
 | `database.url` | `STOCK_DATABASE_URL` | 空（`<data>/stock.db`） |
 | `admin.email` / `admin.password` | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@admin.com` / `admin123` |
 | `network.fetch_retry` / `fetch_timeout` | `STOCK_FETCH_RETRY` | `2` / `20s` |
-| `cors.allow_origins` | `CORS_ALLOW_ORIGINS` | `["*"]`（生产应显式配置） |
+| `cors.allow_origins` | `CORS_ALLOW_ORIGINS` | 空（不启用跨域；前端同源托管时无需配置） |
 | `cache.enabled` / `addr` / `db` / `password` | `CACHE_ENABLED` / `REDIS_ADDR` / `REDIS_DB` / `REDIS_PASSWORD` | `true` / `127.0.0.1:6379` / `0` |
 | `reports.dir` | `STOCK_REPORT_DIR` | 自动探测 |
 | `reports.github_*` | `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_TOKEN` | `fireinrain/fight-for-stock` / `master` |
@@ -173,7 +173,7 @@ cd ../web
 npm run build                # vue-tsc --noEmit + vite build
 ```
 
-当前：`go test ./...` 39 个测试包全部通过。
+当前：`go test ./...` 46 个测试包全部通过。
 
 ## CI/CD
 
