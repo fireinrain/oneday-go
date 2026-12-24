@@ -39,8 +39,8 @@ STOCK_DATA_DIR=./data ./bin/server
 - 健康检查 `GET /api/health`。
 
 ```bash
-docker build -t onedaygo .
-docker run -p 8080:8080 -v "$PWD/data:/app/data" onedaygo
+docker build -t oneday-go .
+docker run -p 8080:8080 -v "$PWD/data:/app/data" oneday-go
 ```
 
 ## 数据卷与共享数据库（K-019）
@@ -65,7 +65,7 @@ docker run -p 8080:8080 -v "$PWD/data:/app/data" onedaygo
 |---|---|---|
 | `ci.yml` | push main / PR | `go vet`、`go test`、前端构建 |
 | `release.yml` | tag `v*` / 手动 | 构建 linux/darwin/windows（amd64/arm64）二进制并发布 Release |
-| `docker.yml` | push main / tag `v*` / 手动 | 构建并推送 `ghcr.io/fireinrain/onedaygo` |
+| `docker.yml` | push main / tag `v*` / 手动 | 构建并推送 `ghcr.io/fireinrain/oneday-go` |
 
 - 发布 tag 示例：`git tag v1.0.0 && git push origin v1.0.0`。
 - 镜像标签：分支名、语义化版本、`latest`（默认分支）。

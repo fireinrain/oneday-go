@@ -1,4 +1,4 @@
-# 日盈一个点 · onedaygo
+# 日盈一个点 · oneday-go
 
 A 股复盘与选股回测系统。本项目是把既有 Python 系统逐步重构为 **Go + Echo v5** 后端、
 并保留原 **Vue 3 + TypeScript** 前端的一次迁移。
@@ -44,7 +44,7 @@ A 股复盘与选股回测系统。本项目是把既有 Python 系统逐步重�
 ## 目录结构
 
 ```
-onedaygo/
+oneday-go/
 ├── backend/                 # Go 后端（Go module）
 │   ├── cmd/server/          # 入口
 │   ├── internal/
@@ -114,8 +114,8 @@ make build                   # bin/server
 ### Docker（Alpine + 内置 Redis）
 
 ```bash
-docker build -t onedaygo .
-docker run --rm -p 8080:8080 -v onedaygo-data:/app/data onedaygo
+docker build -t oneday-go .
+docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 ```
 
 镜像内由 `deploy/entrypoint.sh` 启动 Redis（127.0.0.1:6379、128MB、allkeys-lru、不持久化），
@@ -181,7 +181,7 @@ npm run build                # vue-tsc --noEmit + vite build
 |---|---|---|
 | `ci.yml` | push main / PR | 后端 vet/test + 前端构建 |
 | `release.yml` | tag `v*` / 手动 | 前端产物 + 5 个平台二进制 + GitHub Release |
-| `docker.yml` | push main / tag / 手动 | 推送 `ghcr.io/fireinrain/onedaygo` |
+| `docker.yml` | push main / tag / 手动 | 推送 `ghcr.io/fireinrain/oneday-go` |
 
 ## 文档索引
 

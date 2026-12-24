@@ -60,10 +60,10 @@ jobs:
           EXT=""
           if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
           go build -trimpath -ldflags="-s -w" \
-            -o "../dist/onedaygo-${GOOS}-${GOARCH}${EXT}" ./cmd/server
+            -o "../dist/oneday-go-${GOOS}-${GOARCH}${EXT}" ./cmd/server
       - uses: actions/upload-artifact@v4
         with:
-          name: onedaygo-${{ matrix.os }}-${{ matrix.arch }}
+          name: oneday-go-${{ matrix.os }}-${{ matrix.arch }}
           path: dist/
           retention-days: 7
 

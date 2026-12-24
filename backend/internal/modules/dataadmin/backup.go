@@ -345,7 +345,7 @@ func (m *BackupManager) logicalDump(ctx context.Context, dir string) error {
 		return err
 	}
 	defer out.Close()
-	_, _ = fmt.Fprintf(out, "-- onedaygo logical backup\n-- dialect: %s\n-- created: %s\n\n",
+	_, _ = fmt.Fprintf(out, "-- oneday-go logical backup\n-- dialect: %s\n-- created: %s\n\n",
 		m.dialect.Name(), m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout))
 
 	total := 0

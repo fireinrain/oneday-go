@@ -16,4 +16,4 @@ while [ "$i" -lt 20 ]; do
   sleep 0.2
 done
 
-exec /usr/local/bin/onedaygo
+exec /usr/local/bin/oneday-go

@@ -1,5 +1,5 @@
 # 全栈镜像：前端构建 → 内嵌进 Go 二进制 → Alpine 运行（内置 Redis）。
-# 构建上下文必须是仓库根目录：docker build -t onedaygo .
+# 构建上下文必须是仓库根目录：docker build -t oneday-go .
 
 # ---------- 前端 ----------
 FROM node:22-alpine AS web
@@ -16,7 +16,7 @@ COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
 COPY --from=web /src/web/dist ./internal/webdist/dist
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/onedaygo ./cmd/server
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/oneday-go ./cmd/server
 
 # ---------- 运行 ----------
 FROM alpine:3.20
@@ -27,7 +27,7 @@ RUN apk add --no-cache ca-certificates tzdata redis \
     && mkdir -p /app/data/redis /app/configs \
     && chown -R app:app /app
 WORKDIR /app
-COPY --from=build /out/onedaygo /usr/local/bin/onedaygo
+COPY --from=build /out/oneday-go /usr/local/bin/oneday-go
 COPY backend/configs ./configs
 COPY deploy/entrypoint.sh /usr/local/bin/entrypoint
 RUN chmod +x /usr/local/bin/entrypoint

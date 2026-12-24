@@ -3,7 +3,7 @@
 > 维护要求：新增任何数据抓取、表或接口时，必须同时更新本文档。
 > 标注「待确认」的条目表示尚未从代码/运行中证实。
 >
-> 原项目：`fight-for-stock/backend/app`（Python）。新实现：`onedaygo/backend`（Go）。
+> 原项目：`fight-for-stock/backend/app`（Python）。新实现：`oneday-go/backend`（Go）。
 
 ## 1. 外部数据源总表
 

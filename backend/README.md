@@ -1,4 +1,4 @@
-# onedaygo backend（Go + Echo v5）
+# oneday-go backend（Go + Echo v5）
 
 「日盈一个点 · 复盘与选股回测系统」的 Go 重构后端。架构与迁移计划见仓库根目录
 `AGENTS.md`、`DESIGN.md` 与 `docs/`。
