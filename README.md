@@ -134,6 +134,9 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 | `network.fetch_retry` / `fetch_timeout` | `STOCK_FETCH_RETRY` | `2` / `20s` |
 | `cors.allow_origins` | `CORS_ALLOW_ORIGINS` | 空（不启用跨域；前端同源托管时无需配置） |
 | `cache.enabled` / `addr` / `db` / `password` | `CACHE_ENABLED` / `REDIS_ADDR` / `REDIS_DB` / `REDIS_PASSWORD` | `true` / `127.0.0.1:6379` / `0` |
+| `cache.loader_timeout_sec` | `CACHE_LOADER_TIMEOUT_SEC` | `120` |
+| `tasks.workers` / `queue_size` / `task_timeout_sec` / `result_ttl_sec` / `max_retained_tasks` | `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | `4` / `64` / `7200` / `7200` / `1000` |
+| `scheduler.enabled` / `job_timeout_sec` | `SCHEDULER_ENABLED` | `true` / `3600` |
 | `reports.dir` | `STOCK_REPORT_DIR` | 自动探测 |
 | `reports.github_*` | `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_TOKEN` | `fireinrain/fight-for-stock` / `master` |
 | 通达信服务器 | `TDX_ADDR` | 自动选择 |
@@ -152,8 +155,10 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 
 - 统一信封：`{"code": 0, "message": "ok", "data": ...}`；分页为
   `{"items": [...], "pagination": {page, page_size, total, pages}}`。
+- 统一响应信封：`{"code": 0, "message": "ok", "data": ...}`
 - 规范：[`docs/api/response-standard.md`](docs/api/response-standard.md)
 - 端点清单：[`docs/api/api-inventory.md`](docs/api/api-inventory.md)
+- 架构与装配：[`docs/architecture/backend.md`](docs/architecture/backend.md)
 
 ## 数据来源
 

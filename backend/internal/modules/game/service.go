@@ -16,7 +16,6 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 const (
@@ -45,14 +44,14 @@ type ActionInput struct {
 
 // Service 是模拟游戏业务逻辑。
 type Service struct {
-	store        *store.Store
+	store        Store
 	now          func() time.Time
 	ensureKlines KlineEnsurer
 	intraday     IntradayFetcher
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service {
+func NewService(st Store) *Service {
 	return &Service{store: st, now: time.Now}
 }
 
@@ -90,7 +89,7 @@ func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) 
 	if style != "verdict" && style != "trade" {
 		style = "verdict"
 	}
-	days := clampInt(in.Days, 5, 500)
+	days := ClampInt(in.Days, 5, 500)
 	if in.Days == 0 {
 		days = 60
 	}
@@ -125,7 +124,7 @@ func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) 
 		code, name = chosen, chosenName
 		bars = barsFromTrend(tr)
 		startDate, endDate = intradayRange(tr, bars)
-		warmStart = clampInt(warmStart, 1, maxInt(1, len(bars)-1))
+		warmStart = ClampInt(warmStart, 1, maxInt(1, len(bars)-1))
 	} else {
 		code = in.Code
 		var rows []map[string]any
@@ -148,7 +147,7 @@ func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) 
 			}
 		}
 		bars = barsFromRows(rows, days)
-		warmStart = clampInt(warmStart, 1, maxInt(1, len(bars)-1))
+		warmStart = ClampInt(warmStart, 1, maxInt(1, len(bars)-1))
 		if len(bars) > 0 {
 			startDate, endDate = dbval.AsString(bars[0]["date"]), dbval.AsString(bars[len(bars)-1]["date"])
 		}
@@ -157,7 +156,7 @@ func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) 
 	if len(bars) < 5 {
 		return nil, apperr.New(502, 502, "数据不足，无法训练")
 	}
-	warmStart = clampInt(warmStart, 1, len(bars)-1)
+	warmStart = ClampInt(warmStart, 1, len(bars)-1)
 
 	sid, err := s.store.CreateGameSession(ctx, capital, len(bars))
 	if err != nil {
@@ -437,7 +436,7 @@ func (s *Service) Detail(ctx context.Context, sid int64) (map[string]any, error)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	visible := clampInt(dbval.Int(sess, "day_index"), 1, len(bars))
+	visible := ClampInt(dbval.Int(sess, "day_index"), 1, len(bars))
 	if dbval.String(sess, "status") == "finished" {
 		visible = len(bars)
 	}
@@ -446,7 +445,7 @@ func (s *Service) Detail(ctx context.Context, sid int64) (map[string]any, error)
 
 // History 返回历史战绩分页。
 func (s *Service) History(ctx context.Context, page, pageSize int) ([]map[string]any, int, int, error) {
-	pageSize = clampInt(pageSize, 1, 100)
+	pageSize = ClampInt(pageSize, 1, 100)
 	total, err := s.store.CountGameSessions(ctx)
 	if err != nil {
 		return nil, 0, 0, apperr.Internal(err)
@@ -455,7 +454,7 @@ func (s *Service) History(ctx context.Context, page, pageSize int) ([]map[string
 	if pages < 1 {
 		pages = 1
 	}
-	page = clampInt(page, 1, pages)
+	page = ClampInt(page, 1, pages)
 
 	rows, err := s.store.ListGameSessions(ctx, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -525,7 +524,7 @@ func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, ba
 	)
 	if style == "trade" {
 		stats = tradeStats(steps, trades, capital)
-		bench := benchmarkRet(bars, clampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
+		bench := benchmarkRet(bars, ClampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
 		for k, v := range bench {
 			stats[k] = v
 		}
@@ -639,7 +638,7 @@ func (s *Service) snapshot(ctx context.Context, sess map[string]any, bars []map[
 	if style == "trade" {
 		stats = tradeStats(steps, trades, capital)
 		if dbval.String(sess, "status") == "finished" {
-			bench := benchmarkRet(bars, clampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
+			bench := benchmarkRet(bars, ClampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
 			for k, v := range bench {
 				stats[k] = v
 			}
@@ -651,7 +650,7 @@ func (s *Service) snapshot(ctx context.Context, sess map[string]any, bars []map[
 		stats = verdictStats(steps)
 	}
 
-	cur := clampInt(visible, 1, maxInt(1, len(bars)))
+	cur := ClampInt(visible, 1, maxInt(1, len(bars)))
 	var curClose any
 	if len(bars) > 0 {
 		curClose = bars[cur-1]["close"]
@@ -791,7 +790,7 @@ func tradeStats(steps, trades []map[string]any, capital float64) map[string]any 
 }
 
 func benchmarkRet(bars []map[string]any, warmStart int, capital float64) map[string]any {
-	idx := clampInt(warmStart, 1, maxInt(1, len(bars)-1))
+	idx := ClampInt(warmStart, 1, maxInt(1, len(bars)-1))
 	if len(bars) == 0 {
 		return map[string]any{"bench_ret_pct": nil, "bench_pnl": nil}
 	}
@@ -835,7 +834,7 @@ func barsFromRows(rows []map[string]any, days int) []map[string]any {
 
 func barClose(b map[string]any) *float64 { return dbval.AsFloat(b["close"]) }
 
-func clampInt(v, lo, hi int) int {
+func ClampInt(v, lo, hi int) int {
 	if hi < lo {
 		return lo
 	}

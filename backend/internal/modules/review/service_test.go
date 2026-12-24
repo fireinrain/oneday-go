@@ -21,7 +21,47 @@ func newTestService(t *testing.T) *Service {
 		t.Fatalf("migrate: %v", err)
 	}
 	seed(t, db)
-	return NewService(store.New(db), nil)
+	return NewService(testStoreRepo{st: store.New(db)}, nil)
+}
+
+// testStoreRepo 是测试用的 Repository 实现（仅用 review 需要的三个方法）。
+type testStoreRepo struct{ st *store.Store }
+
+func (r testStoreRepo) PoolDates(ctx context.Context) ([]string, error) {
+	return r.st.PoolDates(ctx)
+}
+
+func (r testStoreRepo) PoolRows(ctx context.Context, kind PoolKind, start, end string) ([]PoolStock, error) {
+	var k store.PoolKind
+	switch kind {
+	case PoolLimitUp:
+		k = store.PoolLimitUp
+	case PoolBreak:
+		k = store.PoolBreak
+	case PoolLimitDown:
+		k = store.PoolLimitDown
+	}
+	rows, err := r.st.GetPool(ctx, k, start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PoolStock, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, PoolStock(row))
+	}
+	return out, nil
+}
+
+func (r testStoreRepo) MarketAmounts(ctx context.Context, start, end string) (map[string]MarketAmount, error) {
+	m, err := r.st.MarketAmountRange(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]MarketAmount, len(m))
+	for d, a := range m {
+		out[d] = MarketAmount{TotalAmount: a.TotalAmount}
+	}
+	return out, nil
 }
 
 func seed(t *testing.T, db *sql.DB) {
@@ -96,7 +136,7 @@ func TestLadder(t *testing.T) {
 	if len(levels) != 2 || levels[0].Height != 3 || levels[1].Height != 1 {
 		t.Fatalf("levels = %+v", levels)
 	}
-	if levels[0].Stocks[0]["code"] != "000002" {
+	if levels[0].Stocks[0].Code != "000002" {
 		t.Fatalf("stock = %+v", levels[0].Stocks[0])
 	}
 }
@@ -160,5 +200,63 @@ func TestRecentWindow(t *testing.T) {
 	}
 	if latest != "20260106" || early != "20260105" {
 		t.Fatalf("window = %s ~ %s", early, latest)
+	}
+}
+
+// fakeRepo 证明 Service 单测无需 SQLite：只用实现 Repository 的内存数据。
+type fakeRepo struct {
+	dates   []string
+	rows    map[PoolKind][]map[string]any
+	amounts map[string]MarketAmount
+}
+
+func (f *fakeRepo) PoolDates(context.Context) ([]string, error) { return f.dates, nil }
+func (f *fakeRepo) PoolRows(_ context.Context, kind PoolKind, start, end string) ([]PoolStock, error) {
+	out := make([]PoolStock, 0)
+	for _, r := range f.rows[kind] {
+		d, _ := r["date"].(string)
+		if d >= start && d <= end {
+			out = append(out, PoolStock(r))
+		}
+	}
+	return out, nil
+}
+func (f *fakeRepo) MarketAmounts(context.Context, string, string) (map[string]MarketAmount, error) {
+	return f.amounts, nil
+}
+
+func TestDailyOverviewWithFakeRepository(t *testing.T) {
+	amt := 120.5
+	repo := &fakeRepo{
+		dates: []string{"20260105", "20260106"},
+		rows: map[PoolKind][]map[string]any{
+			PoolLimitUp: {
+				{"date": "20260105", "code": "000002", "name": "万科A", "consecutive": 2, "industry": "房地产"},
+				{"date": "20260106", "code": "000002", "name": "万科A", "consecutive": 3, "industry": "房地产"},
+				{"date": "20260106", "code": "900002", "name": "*ST测试", "consecutive": 5, "industry": "其他"},
+			},
+			PoolBreak: {
+				{"date": "20260106", "code": "000004", "name": "炸板股"},
+			},
+			PoolLimitDown: {
+				{"date": "20260106", "code": "000005", "name": "跌停股"},
+				{"date": "20260106", "code": "900004", "name": "ST跌停"},
+			},
+		},
+		amounts: map[string]MarketAmount{"20260106": {TotalAmount: &amt}},
+	}
+	svc := NewService(repo, nil)
+	ov, err := svc.DailyOverview(context.Background(), "20260106")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.ZTCount != 1 || ov.ZBCount != 1 || ov.DTCount != 1 || ov.MaxHeight != 3 {
+		t.Fatalf("ov = %+v", ov)
+	}
+	if ov.SealRate != 50.0 || ov.PromotionRate == nil || *ov.PromotionRate != 100.0 {
+		t.Fatalf("rates = %v / %v", ov.SealRate, ov.PromotionRate)
+	}
+	if ov.Amount == nil || *ov.Amount != amt {
+		t.Fatalf("amount = %v", ov.Amount)
 	}
 }

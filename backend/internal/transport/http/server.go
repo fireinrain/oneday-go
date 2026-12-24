@@ -42,6 +42,18 @@ func NewServer(cfg config.ServerConfig, e *echo.Echo, log *slog.Logger) *Server 
 	return &Server{echo: e, http: srv, log: log, shutdownTimeout: shutdown}
 }
 
+// Shutdown 优雅关闭 HTTP 服务（停止接收新请求并等待在途请求完成）。
+// 可重复调用；未启动时返回 nil。
+func (s *Server) Shutdown(ctx context.Context) error {
+	if s == nil || s.http == nil {
+		return nil
+	}
+	return s.http.Shutdown(ctx)
+}
+
+// Handler 返回底层 Echo 实例（供集成测试直接发起请求）。
+func (s *Server) Handler() *echo.Echo { return s.echo }
+
 // Run 启动服务并阻塞，直到 ctx 取消或监听失败。
 // ctx 取消时执行优雅关闭：停止接收新请求，等待在途请求完成。
 func (s *Server) Run(ctx context.Context) error {

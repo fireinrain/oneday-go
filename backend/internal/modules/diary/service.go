@@ -21,14 +21,17 @@ import (
 // 由路由层注入，避免 diary 直接依赖 review。
 type AutoFillFunc func(ctx context.Context, date string) map[string]any
 
+// Filter 是日记列表筛选条件（与 store.DiaryFilter 字段一致，供 HTTP 层使用）。
+type Filter = store.DiaryFilter
+
 // Service 是日记业务逻辑。
 type Service struct {
-	store    *store.Store
+	store    Store
 	autoFill AutoFillFunc
 }
 
 // NewService 创建服务；autoFill 可为 nil。
-func NewService(st *store.Store, autoFill AutoFillFunc) *Service {
+func NewService(st Store, autoFill AutoFillFunc) *Service {
 	return &Service{store: st, autoFill: autoFill}
 }
 
@@ -102,7 +105,7 @@ func (s *Service) Get(ctx context.Context, date string) (map[string]any, error) 
 }
 
 // List 返回分页列表。page 会被夹到 [1, pages]，page_size 夹到 [1, 200]。
-func (s *Service) List(ctx context.Context, f store.DiaryFilter, page, pageSize int) (items []map[string]any, total, pages int, err error) {
+func (s *Service) List(ctx context.Context, f Filter, page, pageSize int) (items []map[string]any, total, pages int, err error) {
 	if pageSize < 1 {
 		pageSize = 1
 	}

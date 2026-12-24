@@ -34,6 +34,8 @@ type Config struct {
 	DialTimeout   time.Duration
 	ReadTimeout   time.Duration
 	ProbeCooldown time.Duration
+	// LoaderTimeout 是 single-flight 共享回源的上限，独立于调用者 Context。
+	LoaderTimeout time.Duration
 }
 
 // DefaultConfig 返回默认配置：本地 Redis，2s 超时，30s 冷却。
@@ -45,6 +47,7 @@ func DefaultConfig() Config {
 		DialTimeout:   2 * time.Second,
 		ReadTimeout:   2 * time.Second,
 		ProbeCooldown: 30 * time.Second,
+		LoaderTimeout: 2 * time.Minute,
 	}
 }
 
@@ -58,11 +61,21 @@ type Cache struct {
 
 	mu        sync.Mutex
 	nextProbe time.Time
+	closed    bool
+
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	closeOnce       sync.Once
+	closeErr        error
 }
+
+// ErrClosed 表示缓存已关闭，不再接收新的共享回源。
+var ErrClosed = errors.New("cache: 已关闭")
 
 // New 创建缓存。Enabled=false 时所有操作直接回源。
 func New(cfg Config, log *slog.Logger) *Cache {
-	c := &Cache{cfg: cfg, log: log}
+	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	c := &Cache{cfg: cfg, log: log, lifecycleCtx: lifecycleCtx, lifecycleCancel: lifecycleCancel}
 	if !cfg.Enabled {
 		return c
 	}
@@ -78,6 +91,9 @@ func New(cfg Config, log *slog.Logger) *Cache {
 	}
 	if cfg.ProbeCooldown <= 0 {
 		c.cfg.ProbeCooldown = 30 * time.Second
+	}
+	if cfg.LoaderTimeout <= 0 {
+		c.cfg.LoaderTimeout = 2 * time.Minute
 	}
 	c.client = redis.NewClient(&redis.Options{
 		Addr:         c.cfg.Addr,
@@ -101,7 +117,16 @@ func (c *Cache) Available() bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Now().After(c.nextProbe)
+	return !c.closed && time.Now().After(c.nextProbe)
+}
+
+func (c *Cache) isClosed() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
 }
 
 // Ping 探测 Redis；成功会清除冷却。
@@ -119,12 +144,34 @@ func (c *Cache) Ping(ctx context.Context) error {
 	return nil
 }
 
-// Close 释放连接，可重复调用。
+// Close 取消在途共享回源、禁止新的共享回源并释放连接，可重复调用。
 func (c *Cache) Close() error {
 	if !c.Enabled() {
 		return nil
 	}
-	return c.client.Close()
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		c.mu.Unlock()
+		c.lifecycleCancel()
+		c.closeErr = c.client.Close()
+	})
+	return c.closeErr
+}
+
+// loaderContext 派生共享回源的 Context：来自缓存生命周期（不随首个调用者取消），
+// 并带 LoaderTimeout 上限；Close 会取消它。
+func (c *Cache) loaderContext() (context.Context, context.CancelFunc) {
+	c.mu.Lock()
+	parent := c.lifecycleCtx
+	c.mu.Unlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	if c.cfg.LoaderTimeout > 0 {
+		return context.WithTimeout(parent, c.cfg.LoaderTimeout)
+	}
+	return context.WithCancel(parent)
 }
 
 // Key 生成缓存 key：{prefix}:{scope}:{params 的 md5 前 12 位}。
@@ -147,8 +194,19 @@ func Key(prefix, scope string, params any) string {
 // GetOrSet 先读缓存，未命中则执行 fn 并写入（ttl <= 0 表示不缓存）。
 //
 // Redis 故障时降级为直接调用 fn，不返回缓存错误。
+// 共享回源的生命周期：回源 Context 由缓存生命周期派生并带 LoaderTimeout 上限，
+// 不随首个调用者（leader）或任意 waiter 的取消而取消。所有 waiter 都可以各自取消等待；
+// 即使全部 waiter 都已取消，已启动的回源仍会在上限内跑完并写入缓存（供后续请求复用）。
+// Cache.Close 会取消在途回源，并让之后的新请求返回 ErrClosed。
 func (c *Cache) GetOrSet(ctx context.Context, key string, ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
-	if !c.Available() || ttl <= 0 {
+	if !c.Enabled() || ttl <= 0 {
+		return fn(ctx)
+	}
+	if c.isClosed() {
+		return nil, ErrClosed
+	}
+	if !c.Available() {
+		// Redis 熔断/不可用：直接回源（契约不变）。
 		return fn(ctx)
 	}
 	if v, ok := c.get(ctx, key); ok {
@@ -156,15 +214,17 @@ func (c *Cache) GetOrSet(ctx context.Context, key string, ttl time.Duration, fn 
 	}
 
 	ch := c.sf.DoChan(key, func() (any, error) {
+		loaderCtx, cancel := c.loaderContext()
+		defer cancel()
 		// 等锁期间可能已被其他调用者填好。
-		if v, ok := c.get(ctx, key); ok {
+		if v, ok := c.get(loaderCtx, key); ok {
 			return v, nil
 		}
-		v, err := fn(ctx)
+		v, err := fn(loaderCtx)
 		if err != nil {
 			return nil, err
 		}
-		c.set(ctx, key, v, ttl)
+		c.set(loaderCtx, key, v, ttl)
 		return v, nil
 	})
 

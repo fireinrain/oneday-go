@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
@@ -146,7 +147,7 @@ func (s *Service) BuildPicks(ctx context.Context, strategyName, d string,
 	if err != nil {
 		return nil, err
 	}
-	ov, err := review.NewService(s.store, nil).DailyOverview(ctx, d)
+	ov, err := review.NewService(storeadapter.NewFromSource(s.store), nil).DailyOverview(ctx, d)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}

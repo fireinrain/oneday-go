@@ -1,5 +1,174 @@
 # 迁移进度
 
+## 2026-12-24（第一百四十八轮：技术债清理——任务排队状态与错误脱敏）
+
+### 已完成
+
+- **Task 对外状态新增 `queued`**：
+  - 任务被接纳后进入 `queued`，Worker 开始执行时转为 `running`，
+    终态仍为 `done` / `error`；任务 ID、`started/finished`、TTL 与 JSON 字段不变；
+  - `SubmitOptions.Timeout` 现在真正生效（此前被忽略，统一用 Manager 默认超时）；
+  - 前端 `web/src`（及 Python 前端同步）更新：`TaskStatus` / `PickTaskResult`
+    类型加入 `queued`；`Picker.vue`、`DataManage.vue` 把 `queued` 视为进行中。
+- **任务错误文本脱敏**：
+  - `sanitizeErrorText` 掩码 `password/passwd/pwd/secret/token/api_key/access_token/
+    refresh_token/cookie/credential/dsn` 键值（含 JSON 引号形式）、
+    `Authorization: Bearer ...`、独立 `Bearer ...`、`scheme://user:pass@host`
+    与 `scheme://user@host`，最后截断 500 字节；
+  - 普通错误文本（如 `boom`）保持原样，兼容既有测试与前端展示。
+- **修复测试竞态**：`handlers/backfill/handler_test.go` 的队列满用例现在等待首个任务进入
+  `running` 再提交第二个，避免因 worker 启动时序导致的偶发 `task queue is full`。
+
+### 验证
+
+```
+gofmt -l .                    无输出
+go vet ./...                 通过
+go test ./...
+go test -race ./internal/platform/tasks/ ./internal/transport/http/handlers/backfill/
+                               全部通过
+cd web && npm run build     通过（vue-tsc + vite）
+```
+
+### 仍未处理（有意保留，见 technical-debt.md）
+
+- 模块 Store 接口签名仍使用 `store.*` 数据契约类型；
+- Review 池记录 / Backtest 交易与指标仍透传 `map[string]any`；
+- 部分模块自带外部抓取器（由 bootstrap 注入）。
+
+## 2026-12-24（第一百四十七轮：模块边界收口 + P-Q-012/Q-015 对应检查）
+
+### 背景
+
+用户询问技术债清单中两项「迁移期例外」能否消除，并提供了 Python 侧本地提交
+`8e53c784`（Q-012 玄学整月涨停计数、Q-015 国家队历史成本字段标准化）要求核对 Go 版。
+
+### 已完成
+
+- **P-015 国家队股东字段标准化（Go 确实存在同类问题，已修复）**
+  - 新增 `nationaltm/holders.go`：
+    - `normalizeTraceHolders`：`HOLDER_NAME` 去空白、`END_DATE`（`YYYY-MM-DD 00:00:00`）→
+      `end_date=YYYYMMDD`、`HOLD_NUM`（股）→ `hold_amount=万股`；空名称/非法日期丢弃；
+    - `NormalizeShareholderRows`：同步写入 `nt_shareholders` 时同样标准化 `end_date`/`ann_date`、
+      `hold_amount`/`chg_amount`（万股）、`hold_ratio`，并按
+      `(ts_code, holder_name, end_date, report_type)` 去重；
+  - `NewEastmoneyHolderFetcher` 按接口区分 `sty`：仅 `RPT_F10_EH_FREEHOLDERS` 请求
+    `HOLD_RATIO,HOLD_NUM_CHANGE`（`RPT_F10_EH_HOLDERS` 不支持，会返回字段不存在）；
+  - `RunHistoryTrace` 先标准化再匹配/计算；`syncShareholders` 使用标准化行；
+  - 测试数据改为东财真实格式，新增 `TestNormalizeTraceHolders` 与同步落库字段断言。
+- **P-012 玄学整月涨停计数（Go 原本正确）**
+  - `xuanxue.Service.CalendarMonth` 用显式 `for` 累加 `ztDates[d]++`，
+    且 `TestCalendarMonth` 已断言 2/1/0；无差异，无需修改（对应 K-022）。
+- **模块内 Echo 适配全部迁出**
+  - 24 个业务模块的 `handler.go` / `routes.go` 从 `internal/modules/<domain>/`
+    移到 `internal/transport/http/handlers/<domain>/`，模块包不再导入 Echo；
+  - `modules/auth` 的 HTTP 处理器与 `RequireUser` / `RequirePermission` /
+    `PrincipalFrom` / `HasPermission` 一并移到 `transport/http/handlers/auth`；
+  - `modules/backtest` 增加 `Service.SaveRun` / `Service.RecentRuns`，
+    handler 不再访问未导出 `store` 字段；
+  - `cbvolume` / `zengzt` 的 Handler 从合并文件中拆出到 handlers 包；
+  - `modules/live` 新增领域类型 `THSAnomaly` / `THSHotStock`，Handler 不再依赖 `hithink`；
+  - `diary` / `track` / `strategy` 定义 `Filter` / `PickPerfFilter` 类型别名，
+    Handler 不再直接导入 `store`；
+  - `game.ClampInt` 改为导出。
+- **所有业务模块定义 Store 小接口**
+  - 20 个模块新增 `ports.go`（`type Store interface { ... }`，只列本模块实际调用的方法），
+    模块内所有 `*store.Store` 字段/参数改为本模块 `Store`；
+    `*store.Store` 天然满足这些接口，运行时与构造方式不变；
+  - `review` 保持独立 `Repository` + `storeadapter`；
+  - `storeadapter.NewFromSource` 支持其它模块的 `Store` 接口构造 Review Service。
+- **架构守卫加强**：`internal/archtest` 白名单清空（0 项），规则新增
+  「modules 不得声明 `*store.Store`」，并禁止 modules 导入 Echo。
+
+### 验证
+
+```
+gofmt -l .                    无输出
+go vet ./...                 通过
+go test ./...                54 个测试包全部通过
+go test -v ./internal/archtest/
+  已检查 238 个 Go 文件，架构依赖规则全部通过（白名单 0 项）
+go test -race ./internal/platform/tasks/ ./internal/platform/cache/ ./internal/bootstrap/ ./internal/jobs/ ./internal/modules/nationaltm/ ./internal/modules/xuanxue/ ./internal/modules/review/... ./internal/transport/http/... ./internal/archtest/
+  全部通过
+真实进程（临时数据副本 + Redis）
+  后台调度已启动 jobs:5；/api/health 200；/api/review/dates 未登录 401；/api/auth/me → guest
+```
+
+## 2026-12-24（第一百四十六轮：架构优化 Phase 0~7）
+
+依据 `oneday-go架构优化/` 全部文档完成架构优化，未改变 HTTP 契约、数据库 schema、
+策略算法、交易参数与前端页面。
+
+### 已完成
+
+- **Phase 0**：新增 `docs/architecture/refactor-baseline.md`（基线提交、测试结果、
+  依赖地图、任务提交点、前端任务状态、Provider 实例化清单）。
+- **Phase 1**：`bootstrap` 拆为 `app.go` / `wire_database.go` / `wire_infra.go` /
+  `wire_modules.go` / `wire_http.go` / `wire_jobs.go`；`transport/http/router.go` 从
+  687 行缩到约 100 行，`RouterDeps` 只保留 `Config`、`Log`、`DB`（健康检查）、`Auth`
+  与 `Mounts []RouteMount`，不再创建任何行情源、Service、任务或 Cron。
+- **Phase 2**：`platform/tasks` 改为固定 Worker + 有界队列：
+  - `Config{Workers, QueueSize, TaskTimeout, ShutdownGracePeriod, ResultTTL, MaxRetainedTasks}`，
+    配置项 `[tasks]` / `TASKS_*`；
+  - `Submit(ctx, SubmitOptions{Kind, Timeout}, TaskFunc)` 返回 `(TaskID, error)`，
+    `ErrQueueFull`（HTTP 429）、`ErrClosed`（HTTP 503）；
+  - 任务 Context 由 Manager root 派生，独立超时，不继承 HTTP 请求取消；
+  - panic recover、超时/取消失败终态、按 TTL 与最大条数清理最旧终态任务；
+  - 对外 JSON 与状态（`running/done/error`）、ID 格式、2 小时 TTL 不变。
+- **Phase 3**：
+  - `CronScheduler` 接收应用 root Context，每个 Job 独立超时
+    （`[scheduler] job_timeout_sec`，默认 3600），panic 保护，结构化日志；
+  - `App.Shutdown(ctx)` 幂等、聚合错误；顺序为 HTTP → Cron → 取消 root →
+    Task 池停止接纳/排空/取消 → Cache → Market → DB；`Close()` 为兼容包装；
+  - `cmd/server/main.go` 用信号推导应用 root Context，并区分运行错误与关闭错误。
+- **Phase 4**：`platform/cache` single-flight 回源 Context 由 Cache 生命周期派生并带
+  `LoaderTimeout`（`cache.loader_timeout_sec`，默认 120s）；waiter 取消不影响共享回源；
+  全部 waiter 取消后回源仍跑完并写入缓存；`Cache.Close()` 取消在途回源并让新调用返回
+  `ErrClosed`；Redis 熔断降级契约不变。
+- **Phase 5**：`modules/review/ports.go` 定义 `Repository`、`PoolKind`、`PoolStock`、
+  `MarketAmount`；`modules/review/storeadapter` 实现适配器；`review.Service` 不再依赖
+  `*store.Store`，单测可用 Fake Repository；`LadderLevel.Stocks` 类型化为 `LadderStock`。
+- **Phase 6**：所有行情源在 `wire_infra.go` 创建；新增
+  `marketdata.IntradayCoordinator`（分时组合器，带来源元数据与结构化日志），
+  热榜分时改为 `tencent → eastmoney` 命名来源；新增
+  `docs/architecture/marketdata-capabilities.md` 能力矩阵。
+- **Phase 7**：新增 `internal/archtest/arch_test.go` 静态依赖守卫（7 条规则 + 2 项白名单）；
+  新增 `docs/architecture/agent-architecture-rules.md` 并在 `AGENTS.md` 末尾引用。
+- 文档同步：`docs/README.md`、`docs/architecture/backend.md`、`README.md` 配置表、
+  `docs/migration/feature-matrix.md`。
+
+### 新增测试
+
+- `tasks`：并发上限、队列满、Shutdown 拒绝新提交并排空、Shutdown 超时取消并报告、
+  任务超时、忽略错误但仍超时判失败、panic 后 Worker 继续、TTL、最大条数清理、
+  Submit/Get/Shutdown 并发且已接纳任务全部执行（`-race`）、`Get` 返回独立快照。
+- `cache`：leader 取消不影响共享回源、follower 取消、全部 waiter 取消仍写缓存、
+  loader 超时（多 waiter 收到同一错误）、Close 取消在途回源并拒绝新调用。
+- `marketdata`：组合器主源成功、主源错误/空结果降级、参数错误不降级、
+  全部失败/空、超时、日志字段。
+- `jobs`：Cron Job 注入 root Context、单 Job 超时、root 取消中断；
+  backfill worker 取消（上一轮）。
+- `bootstrap`：完整装配端到端（全局鉴权、复盘日期、日 K 补抓权限）、
+  App.Shutdown 幂等与任务取消（被取消时数据库仍可用）、5 个 Cron 任务在启动前注册。
+- `review`：Fake Repository 单测、HTTP 契约测试（路径/状态码/JSON 字段/池记录透传）、
+  Store Adapter 集成测试。
+- `docs/audit/technical-debt.md`：剩余技术债与原因记录。
+
+### 验证
+
+```
+gofmt -l .                        无输出
+go vet ./...                      通过
+go test ./...                     50 个测试包全部通过
+go test -race ./internal/platform/tasks/ ./internal/platform/cache/ ./internal/bootstrap/ ./internal/jobs/ ./internal/platform/marketdata/
+                                    全部通过
+go test -v ./internal/archtest/   已检查 215 个 Go 文件，规则全部通过（白名单 2 项）
+```
+
+真实进程冒烟（临时数据副本 + Redis）：`/api/health` 200、未登录 401、
+`/api/auth/me` 返回 guest；`/api/auction/snapshot?date=20261203` 首次 1.19s、
+二次 0.55s（命中 `auction:day:20261203` 缓存）。
+
 ## 2026-12-24（第一百四十八轮：依赖与工具链加固）
 
 ### 已完成

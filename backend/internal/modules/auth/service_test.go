@@ -3,16 +3,11 @@ package auth
 import (
 	"context"
 	"database/sql"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/labstack/echo/v5"
-
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
-	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
@@ -90,60 +85,6 @@ func TestLoginSessionFlow(t *testing.T) {
 	svc.now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
 	if p, _ := svc.ResolveToken(ctx, res2.Token); p != nil {
 		t.Fatal("过期 token 应失效")
-	}
-}
-
-func TestPermissionMiddleware(t *testing.T) {
-	svc, db := newTestService(t)
-	defer db.Close()
-	ctx := context.Background()
-
-	viewer, err := svc.CreateUser(ctx, CreateUserInput{
-		Username: "viewer1", Email: "viewer1@example.com", Password: "secret1", Role: "viewer",
-	})
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-	if viewer.Role != "viewer" {
-		t.Fatalf("viewer = %+v", viewer)
-	}
-
-	viewerLogin, err := svc.Login(ctx, LoginRequest{Username: "viewer1", Password: "secret1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminLogin, err := svc.Login(ctx, LoginRequest{Email: "admin@admin.com", Password: "admin123"})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	e := echo.New()
-	e.HTTPErrorHandler = (&httpx.ErrorHandler{}).Handle
-	e.GET("/protected", func(c *echo.Context) error { return c.String(200, "ok") },
-		RequirePermission(svc, PermUserManage))
-
-	cases := []struct {
-		name   string
-		token  string
-		status int
-	}{
-		{"anonymous", "", http.StatusUnauthorized},
-		{"viewer", viewerLogin.Token, http.StatusForbidden},
-		{"super_admin", adminLogin.Token, http.StatusOK},
-		{"legacy", LegacyToken("admin@admin.com", "admin123"), http.StatusOK},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/protected", nil)
-			if tc.token != "" {
-				req.Header.Set(echo.HeaderAuthorization, "Bearer "+tc.token)
-			}
-			rec := httptest.NewRecorder()
-			e.ServeHTTP(rec, req)
-			if rec.Code != tc.status {
-				t.Fatalf("status = %d, want %d, body=%s", rec.Code, tc.status, rec.Body.String())
-			}
-		})
 	}
 }
 

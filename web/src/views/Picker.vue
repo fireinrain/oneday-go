@@ -189,7 +189,7 @@ async function runPerf(force = false) {
     // force 全量重算实测 20 日 ≈ 10 分钟，默认 20 分钟上限偏紧，放宽到 40。
     const t = await pollTask(
       () => api.pickPerfTask(sub.task_id),
-      (x) => x.status !== 'running',
+      (x) => x.status !== 'running' && x.status !== 'queued',
       (x) => x,
       {
         timeoutMs: force ? 40 * 60_000 : 20 * 60_000,

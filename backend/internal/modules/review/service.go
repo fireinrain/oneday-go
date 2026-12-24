@@ -18,32 +18,32 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 var errMissingRange = errors.New("缺少起止日期")
 
 // Service 是复盘业务逻辑。
+// 只依赖本模块定义的 Repository 小接口，不依赖具体存储实现。
 type Service struct {
-	store        *store.Store
+	repo         Repository
 	ensureAmount func(ctx context.Context, date string) error
 }
 
 // NewService 创建服务。
 // ensureAmount 可为 nil；非 nil 时，情绪序列会先尝试补齐当日两市成交额
 // （失败忽略，与原实现一致）。
-func NewService(st *store.Store, ensureAmount func(ctx context.Context, date string) error) *Service {
-	return &Service{store: st, ensureAmount: ensureAmount}
+func NewService(repo Repository, ensureAmount func(ctx context.Context, date string) error) *Service {
+	return &Service{repo: repo, ensureAmount: ensureAmount}
 }
 
 // Dates 返回有池数据的交易日（升序）。
 func (s *Service) Dates(ctx context.Context) ([]string, error) {
-	return s.store.PoolDates(ctx)
+	return s.repo.PoolDates(ctx)
 }
 
 // Latest 返回最新有数据的交易日；无数据时返回空字符串。
 func (s *Service) Latest(ctx context.Context) (string, error) {
-	dates, err := s.store.PoolDates(ctx)
+	dates, err := s.repo.PoolDates(ctx)
 	if err != nil || len(dates) == 0 {
 		return "", err
 	}
@@ -52,7 +52,7 @@ func (s *Service) Latest(ctx context.Context) (string, error) {
 
 // RecentWindow 返回最新交易日，以及 daySpan 个自然日内最早的交易日。
 func (s *Service) RecentWindow(ctx context.Context, daySpan int) (latest, early string, err error) {
-	dates, err := s.store.PoolDates(ctx)
+	dates, err := s.repo.PoolDates(ctx)
 	if err != nil {
 		return "", "", err
 	}
@@ -85,34 +85,34 @@ type IndustryCount struct {
 
 // Overview 是单日复盘总览。
 type Overview struct {
-	Date          string           `json:"date"`
-	ZTCount       int              `json:"zt_count"`
-	ZBCount       int              `json:"zb_count"`
-	DTCount       int              `json:"dt_count"`
-	MaxHeight     int              `json:"max_height"`
-	SealRate      float64          `json:"seal_rate"`
-	BreakRate     float64          `json:"break_rate"`
-	PromotionRate *float64         `json:"promotion_rate"`
-	Amount        *float64         `json:"amount"`
-	AmountChg     *float64         `json:"amount_chg"`
-	Tiers         []Tier           `json:"tiers"`
-	Industries    []IndustryCount  `json:"industries"`
-	LimitUp       []map[string]any `json:"limit_up"`
-	BreakPool     []map[string]any `json:"break_pool"`
-	LimitDown     []map[string]any `json:"limit_down"`
+	Date          string          `json:"date"`
+	ZTCount       int             `json:"zt_count"`
+	ZBCount       int             `json:"zb_count"`
+	DTCount       int             `json:"dt_count"`
+	MaxHeight     int             `json:"max_height"`
+	SealRate      float64         `json:"seal_rate"`
+	BreakRate     float64         `json:"break_rate"`
+	PromotionRate *float64        `json:"promotion_rate"`
+	Amount        *float64        `json:"amount"`
+	AmountChg     *float64        `json:"amount_chg"`
+	Tiers         []Tier          `json:"tiers"`
+	Industries    []IndustryCount `json:"industries"`
+	LimitUp       []PoolStock     `json:"limit_up"`
+	BreakPool     []PoolStock     `json:"break_pool"`
+	LimitDown     []PoolStock     `json:"limit_down"`
 }
 
 // DailyOverview 计算单日复盘总览。
 func (s *Service) DailyOverview(ctx context.Context, date string) (*Overview, error) {
-	lu, err := s.store.GetPool(ctx, store.PoolLimitUp, date, date)
+	lu, err := s.repo.PoolRows(ctx, PoolLimitUp, date, date)
 	if err != nil {
 		return nil, err
 	}
-	br, err := s.store.GetPool(ctx, store.PoolBreak, date, date)
+	br, err := s.repo.PoolRows(ctx, PoolBreak, date, date)
 	if err != nil {
 		return nil, err
 	}
-	dt, err := s.store.GetPool(ctx, store.PoolLimitDown, date, date)
+	dt, err := s.repo.PoolRows(ctx, PoolLimitDown, date, date)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +138,7 @@ func (s *Service) DailyOverview(ctx context.Context, date string) (*Overview, er
 		breakRate = round1(float64(zbCount) / float64(totalAttempt) * 100)
 	}
 
-	dates, err := s.store.PoolDates(ctx)
+	dates, err := s.repo.PoolDates(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +151,11 @@ func (s *Service) DailyOverview(ctx context.Context, date string) (*Overview, er
 
 	var promotion *float64
 	if prev != "" {
-		prevLU, err := s.store.GetPool(ctx, store.PoolLimitUp, prev, prev)
+		prevLU, err := s.repo.PoolRows(ctx, PoolLimitUp, prev, prev)
 		if err != nil {
 			return nil, err
 		}
-		prevConsec := make([]map[string]any, 0, len(prevLU))
+		prevConsec := make([]PoolStock, 0, len(prevLU))
 		for _, x := range prevLU {
 			if consecutiveOf(x) >= 2 && !isST(x) {
 				prevConsec = append(prevConsec, x)
@@ -237,7 +237,7 @@ type EmotionPoint struct {
 
 // EmotionSeries 返回 [start, end] 的情绪周期序列。
 func (s *Service) EmotionSeries(ctx context.Context, start, end string) ([]EmotionPoint, error) {
-	dates, err := s.store.PoolDates(ctx)
+	dates, err := s.repo.PoolDates(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func (s *Service) EmotionSeries(ctx context.Context, start, end string) ([]Emoti
 		}
 	}
 
-	amounts, err := s.store.MarketAmountRange(ctx, start, end)
+	amounts, err := s.repo.MarketAmounts(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -289,33 +289,45 @@ func (s *Service) EmotionSeries(ctx context.Context, start, end string) ([]Emoti
 	return out, nil
 }
 
+// LadderStock 是连板梯队中的一只股票。
+// 可空字段保持 any，以原样输出上游的 NULL / 数值类型。
+type LadderStock struct {
+	Code       string `json:"code"`
+	Name       string `json:"name"`
+	Industry   any    `json:"industry"`
+	FirstSeal  any    `json:"first_seal"`
+	BreakCount any    `json:"break_count"`
+	Turnover   any    `json:"turnover"`
+	Amount     any    `json:"amount"`
+}
+
 // LadderLevel 是连板梯队的一层。
 type LadderLevel struct {
-	Height int              `json:"height"`
-	Stocks []map[string]any `json:"stocks"`
-	Count  int              `json:"count"`
+	Height int           `json:"height"`
+	Stocks []LadderStock `json:"stocks"`
+	Count  int           `json:"count"`
 }
 
 // Ladder 返回连板梯队树。
 func (s *Service) Ladder(ctx context.Context, date string) (map[string]any, error) {
-	rows, err := s.store.GetPool(ctx, store.PoolLimitUp, date, date)
+	rows, err := s.repo.PoolRows(ctx, PoolLimitUp, date, date)
 	if err != nil {
 		return nil, err
 	}
-	groups := make(map[int][]map[string]any)
+	groups := make(map[int][]LadderStock)
 	for _, x := range rows {
 		if isST(x) {
 			continue
 		}
 		h := consecutiveOf(x)
-		groups[h] = append(groups[h], map[string]any{
-			"code":        x["code"],
-			"name":        x["name"],
-			"industry":    x["industry"],
-			"first_seal":  x["first_seal"],
-			"break_count": x["break_count"],
-			"turnover":    x["turnover"],
-			"amount":      x["amount"],
+		groups[h] = append(groups[h], LadderStock{
+			Code:       dbval.String(x, "code"),
+			Name:       dbval.String(x, "name"),
+			Industry:   x["industry"],
+			FirstSeal:  x["first_seal"],
+			BreakCount: x["break_count"],
+			Turnover:   x["turnover"],
+			Amount:     x["amount"],
 		})
 	}
 	heights := make([]int, 0, len(groups))
@@ -352,7 +364,7 @@ func (s *Service) SectorBoard(ctx context.Context, date, start, end string) (map
 	if start == "" || end == "" {
 		return nil, errMissingRange
 	}
-	dates, err := s.store.PoolDates(ctx)
+	dates, err := s.repo.PoolDates(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +376,7 @@ func (s *Service) SectorBoard(ctx context.Context, date, start, end string) (map
 		if day < start || day > end {
 			continue
 		}
-		rows, err := s.store.GetPool(ctx, store.PoolLimitUp, day, day)
+		rows, err := s.repo.PoolRows(ctx, PoolLimitUp, day, day)
 		if err != nil {
 			return nil, err
 		}
@@ -421,7 +433,7 @@ func (s *Service) amountOf(ctx context.Context, date string) *float64 {
 	if date == "" {
 		return nil
 	}
-	m, err := s.store.MarketAmountRange(ctx, date, date)
+	m, err := s.repo.MarketAmounts(ctx, date, date)
 	if err != nil {
 		return nil
 	}
@@ -431,8 +443,8 @@ func (s *Service) amountOf(ctx context.Context, date string) *float64 {
 	return nil
 }
 
-func filterNotST(rows []map[string]any) []map[string]any {
-	out := make([]map[string]any, 0, len(rows))
+func filterNotST(rows []PoolStock) []PoolStock {
+	out := make([]PoolStock, 0, len(rows))
 	for _, x := range rows {
 		if !isST(x) {
 			out = append(out, x)
@@ -441,20 +453,16 @@ func filterNotST(rows []map[string]any) []map[string]any {
 	return out
 }
 
-func isST(row map[string]any) bool {
-	return strings.Contains(strings.ToUpper(dbval.String(row, "name")), "ST")
+func isST(row PoolStock) bool {
+	return strings.Contains(strings.ToUpper(row.Name()), "ST")
 }
 
-func consecutiveOf(row map[string]any) int {
-	n := dbval.Int(row, "consecutive")
-	if n == 0 {
-		return 1
-	}
-	return n
+func consecutiveOf(row PoolStock) int {
+	return row.Consecutive()
 }
 
 // industryCounts 按家数降序统计行业，平局保持首次出现顺序（与 Python Counter 一致）。
-func industryCounts(rows []map[string]any, limit int) []IndustryCount {
+func industryCounts(rows []PoolStock, limit int) []IndustryCount {
 	counts := make(map[string]int)
 	order := make([]string, 0)
 	for _, x := range rows {

@@ -1,11 +1,11 @@
 // Package hotrank 迁移全网热榜的数据库类只读端点。
 //
-// 已迁移：/api/hot-rank/snapshots、/history、/trend、/evolution。
-// 未迁移：/live、/intraday（外部抓取）、/capture（写操作）。
+// 端点：/snapshots、/history、/trend、/evolution、/live、/intraday、/capture。
 package hotrank
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -39,9 +39,9 @@ const nameCacheTTL = 5 * time.Minute
 
 // Service 是热榜业务逻辑。
 type Service struct {
-	store    *store.Store
+	store    Store
 	fetcher  *Fetcher
-	intraday []IntradayProvider
+	intraday *marketdata.IntradayCoordinator
 	now      func() time.Time
 
 	nameMu  sync.Mutex
@@ -50,48 +50,58 @@ type Service struct {
 }
 
 // NewService 创建服务；fetcher 可为 nil（只使用数据库类端点时）。
-func NewService(st *store.Store, f *Fetcher) *Service {
+func NewService(st Store, f *Fetcher) *Service {
 	return &Service{store: st, fetcher: f, now: time.Now}
 }
 
 // WithIntraday 注入分时数据源（按顺序降级）。
+// 名称按顺序为 source-1、source-2…；需要来源名称时使用 WithIntradayCoordinator。
 func (s *Service) WithIntraday(providers ...IntradayProvider) *Service {
-	s.intraday = providers
+	sources := make([]marketdata.NamedIntradaySource, 0, len(providers))
+	for i, p := range providers {
+		sources = append(sources, marketdata.NamedIntradaySource{
+			Name:  fmt.Sprintf("source-%d", i+1),
+			Fetch: p,
+		})
+	}
+	s.intraday = marketdata.NewIntradayCoordinator(nil, sources...)
+	return s
+}
+
+// WithIntradayCoordinator 注入分时组合器（bootstrap 装配带名称的来源）。
+func (s *Service) WithIntradayCoordinator(c *marketdata.IntradayCoordinator) *Service {
+	s.intraday = c
 	return s
 }
 
 // IntradayProvider 提供个股分时。
 type IntradayProvider func(ctx context.Context, code string) (marketdata.IntradayTrend, error)
 
-// Intraday 返回个股分时：按注入顺序尝试，空结果继续降级。
+// Intraday 返回个股分时：由分时组合器按优先级尝试，空结果继续降级。
 func (s *Service) Intraday(ctx context.Context, code string) (map[string]any, error) {
 	if code == "" {
 		return nil, apperr.BadRequest("需要 code 参数")
 	}
-	var lastErr error
-	for _, p := range s.intraday {
-		tr, err := p(ctx, code)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if len(tr.Points) > 0 {
-			points := make([]map[string]any, 0, len(tr.Points))
-			for _, pt := range tr.Points {
-				points = append(points, map[string]any{
-					"time": pt.Time, "open": pt.Open, "price": pt.Price,
-					"high": pt.High, "low": pt.Low, "volume": pt.Volume,
-					"amount": pt.Amount, "avg": pt.Avg,
-				})
-			}
-			return map[string]any{"date": tr.Date, "pre_price": tr.PrePrice, "points": points}, nil
-		}
+	if s.intraday == nil {
+		return nil, apperr.New(502, 502, "分时拉取失败: 未配置分时数据源")
 	}
-	msg := "分时数据为空: " + code + " (非交易日或接口无返回)"
-	if lastErr != nil {
-		msg = "分时拉取失败: " + lastErr.Error()
+	res, err := s.intraday.Intraday(ctx, code)
+	if err != nil {
+		if errors.Is(err, marketdata.ErrNoData) {
+			return nil, apperr.New(502, 502, "分时数据为空: "+code+" (非交易日或接口无返回)")
+		}
+		return nil, apperr.New(502, 502, "分时拉取失败: "+err.Error())
 	}
-	return nil, apperr.New(502, 502, msg)
+	tr := res.Trend
+	points := make([]map[string]any, 0, len(tr.Points))
+	for _, pt := range tr.Points {
+		points = append(points, map[string]any{
+			"time": pt.Time, "open": pt.Open, "price": pt.Price,
+			"high": pt.High, "low": pt.Low, "volume": pt.Volume,
+			"amount": pt.Amount, "avg": pt.Avg,
+		})
+	}
+	return map[string]any{"date": tr.Date, "pre_price": tr.PrePrice, "points": points}, nil
 }
 
 // SnapshotTS 返回 25 分钟粒度的快照戳（与原实现一致）。

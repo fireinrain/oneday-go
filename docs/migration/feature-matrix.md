@@ -32,8 +32,8 @@
 | 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
 | 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
-| 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算 |
-| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 待处理 |
+| 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
+| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 已确认处理；股东/历史成本字段标准化（K-044） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
 | 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 组中 6 组已接入；代理池刷新按 D-026 不调度 |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |
@@ -51,5 +51,8 @@
 | 每日报告页 | `views/Reports.vue` | `web/src/views/Reports.vue` | Reports | 测试通过 | 浏览器实测：切换报告正文 |
 | 玄学预测页 | `views/Xuanxue.vue` | `web/src/views/Xuanxue.vue` | Xuanxue | 测试通过 | 浏览器实测：六个接口 200、盘局渲染 |
 | 国家投资页 | `views/NationalTm.vue` | `web/src/views/NationalTm.vue` | NationalTM | 测试通过 | 浏览器实测：重算任务 done（11719 行） |
-| 后台任务池 | `tasks.py` | `platform/tasks` | — | 测试通过 | 进程内 Manager；结果 TTL 2 小时 |
+| 后台任务池 | `tasks.py` | `platform/tasks` | — | 测试通过 | 固定 Worker + 有界队列、超时/取消/panic recover/关闭接纳；结果 TTL 2 小时，对外状态为 queued/running/done/error（前端已适配） |
 | 交易日服务 | `store.py`, `main.py` | `store` + `modules/calendar` | — | 测试通过 | HTTP 已接入；日历年抓取已原生移植（K-017） |
+| 组合根 / 装配 | `main.py` | `internal/bootstrap` | — | 测试通过 | bootstrap 唯一 Composition Root；Router 只处理 HTTP（wire_* 拆分） |
+| 架构守卫 | — | `internal/archtest` | — | 测试通过 | 静态检查包依赖方向，随 `go test ./...` 执行 |
+| 模块边界 | `routers/` + 业务 Service | `modules/*` + `transport/http/handlers/*` | — | 测试通过 | 24 个模块的 HTTP 适配已迁出 modules；20 个模块定义 Store 小接口（*store.Store 天然满足）；archtest 白名单 0 项 |

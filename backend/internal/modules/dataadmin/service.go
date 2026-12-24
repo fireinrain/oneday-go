@@ -15,7 +15,7 @@ import (
 
 // Service 是数据管理业务逻辑。
 type Service struct {
-	store          *store.Store
+	store          Store
 	now            func() time.Time
 	poolFetch      PoolFetcher
 	snapshotSource SnapshotSource
@@ -84,7 +84,7 @@ func (s *Service) EnsureSnapshot(ctx context.Context, date string) (map[string]a
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service { return &Service{store: st, now: time.Now} }
+func NewService(st Store) *Service { return &Service{store: st, now: time.Now} }
 
 // Status 返回数据库状态。
 func (s *Service) Status(ctx context.Context) (map[string]any, error) {

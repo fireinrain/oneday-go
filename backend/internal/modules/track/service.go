@@ -15,12 +15,15 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
+// Filter 是跟踪池筛选条件（与 store.TrackFilter 字段一致，供 HTTP 层使用）。
+type Filter = store.TrackFilter
+
 // Service 是跟踪池只读业务逻辑。
 //
 // 已迁移：池列表、详情、ready、summary、backtest-stats。
 // 未迁移：状态流转引擎、手动加池、补跑、purge（见功能矩阵）。
 type Service struct {
-	store *store.Store
+	store Store
 	now   func() time.Time
 
 	datesMu    sync.Mutex
@@ -29,12 +32,12 @@ type Service struct {
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service {
+func NewService(st Store) *Service {
 	return &Service{store: st, now: time.Now}
 }
 
 // Pool 返回跟踪池（附凯利仓位）。
-func (s *Service) Pool(ctx context.Context, f store.TrackFilter) ([]map[string]any, error) {
+func (s *Service) Pool(ctx context.Context, f Filter) ([]map[string]any, error) {
 	rows, err := s.store.TrackPool(ctx, f)
 	if err != nil {
 		return nil, apperr.Internal(err)

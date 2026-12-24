@@ -18,7 +18,6 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
 
@@ -27,12 +26,12 @@ type KlineEnsurer func(ctx context.Context, code, start, end string, force bool)
 
 // Service 是回测业务逻辑。
 type Service struct {
-	store  *store.Store
+	store  Store
 	ensure KlineEnsurer
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service { return &Service{store: st} }
+func NewService(st Store) *Service { return &Service{store: st} }
 
 // WithKlineEnsurer 注入日线补抓器（信号窗口覆盖不足时使用）。
 func (s *Service) WithKlineEnsurer(f KlineEnsurer) *Service {
@@ -118,6 +117,18 @@ func shiftDate(date string, days int) string {
 		return date
 	}
 	return d.AddDate(0, 0, days).Format("20060102")
+}
+
+// SaveRun 持久化一次回测结果并返回 run_id。
+// params 为回测参数摘要；metrics 取自 result["metrics"]。
+func (s *Service) SaveRun(ctx context.Context, strategy, from, to string, params map[string]any, result map[string]any) (int64, error) {
+	metrics, _ := result["metrics"].(map[string]any)
+	return s.store.SaveBacktestRun(ctx, strategy, from, to, params, metrics)
+}
+
+// RecentRuns 返回最近的回测运行记录。
+func (s *Service) RecentRuns(ctx context.Context, limit int) ([]map[string]any, error) {
+	return s.store.RecentBacktestRuns(ctx, limit)
 }
 
 // Run 执行回测。buyRule: confirm；holdDays 默认 1。

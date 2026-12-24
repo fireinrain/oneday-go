@@ -22,11 +22,11 @@ const (
 
 // LongKongLong 是龙空龙策略（有龙做龙，无龙空仓）。
 type LongKongLong struct {
-	store *store.Store
+	store Store
 }
 
 // NewLongKongLong 创建策略。
-func NewLongKongLong(st *store.Store) *LongKongLong { return &LongKongLong{store: st} }
+func NewLongKongLong(st Store) *LongKongLong { return &LongKongLong{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *LongKongLong) Name() string { return longKongLongName }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
@@ -316,7 +317,7 @@ func (s *Service) tradingDatesAfter(ctx context.Context, ztDate string) ([]strin
 
 // marketCycle 计算情绪周期；失败退回「震荡」（与原实现一致）。
 func (s *Service) marketCycle(ctx context.Context, date string) string {
-	ov, err := review.NewService(s.store, nil).DailyOverview(ctx, date)
+	ov, err := review.NewService(storeadapter.NewFromSource(s.store), nil).DailyOverview(ctx, date)
 	if err != nil {
 		return "震荡"
 	}

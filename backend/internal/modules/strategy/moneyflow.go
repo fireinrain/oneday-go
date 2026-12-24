@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
@@ -26,11 +27,11 @@ var mfBoardScore = map[int]float64{1: 6, 2: 10, 3: 22, 4: 18, 5: 4, 6: 16}
 
 // MoneyFlow 是龙头资金接力策略（仅当日涨停池）。
 type MoneyFlow struct {
-	store *store.Store
+	store Store
 }
 
 // NewMoneyFlow 创建策略。
-func NewMoneyFlow(st *store.Store) *MoneyFlow { return &MoneyFlow{store: st} }
+func NewMoneyFlow(st Store) *MoneyFlow { return &MoneyFlow{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *MoneyFlow) Name() string { return moneyFlowName }
@@ -54,7 +55,7 @@ func (m *MoneyFlow) Run(ctx context.Context, from, to string, params map[string]
 		return []sbase.Signal{}, nil
 	}
 
-	reviewSvc := review.NewService(m.store, nil)
+	reviewSvc := review.NewService(storeadapter.NewFromSource(m.store), nil)
 	signals := make([]sbase.Signal, 0)
 
 	for _, d := range dates {

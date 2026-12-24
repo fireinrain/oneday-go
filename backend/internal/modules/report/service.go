@@ -19,7 +19,6 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Config 是报告模块配置。
@@ -108,7 +107,7 @@ type dayGroup struct {
 // Service 是报告业务逻辑。
 type Service struct {
 	cfg Config
-	st  *store.Store
+	st  Store
 	gh  *GitHub
 	now func() time.Time
 
@@ -118,7 +117,7 @@ type Service struct {
 }
 
 // NewService 创建服务；st 可为 nil（缺报检查退化为工作日）。
-func NewService(cfg Config, st *store.Store) *Service {
+func NewService(cfg Config, st Store) *Service {
 	return &Service{
 		cfg: cfg,
 		st:  st,

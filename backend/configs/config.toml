@@ -43,6 +43,8 @@ db = 0
 password = ""
 dial_timeout_sec = 2
 probe_cooldown_sec = 30
+# single-flight 共享回源上限（秒）：与调用者 Context 隔离，不随首个请求取消
+loader_timeout_sec = 120
 
 [reports]
 # 每日报告目录；留空自动探测 ../stock-report、/app/stock-report
@@ -56,6 +58,18 @@ github_token = ""
 [scheduler]
 # 后台调度（热榜抓取、竞价采集、国家队同步等）；开发/测试可用 SCHEDULER_ENABLED=0 关闭
 enabled = true
+# 单个调度任务的执行超时（秒）；Job 的 Context 由应用 root Context 派生
+job_timeout_sec = 3600
+
+[tasks]
+# 后台任务池：固定 Worker + 有界队列；队列满返回 429，关闭后返回 503。
+# 任务执行 Context 由任务池派生（不随 HTTP 请求取消），超时后取消。
+workers = 4
+queue_size = 64
+task_timeout_sec = 7200       # 单任务超时（秒）
+shutdown_grace_sec = 5        # 关闭时取消后等待 Worker 退出的宽限（秒）
+result_ttl_sec = 7200         # 任务结果保留时间（秒）
+max_retained_tasks = 1000     # 最多保留的任务记录数（只清理最旧的终态任务）
 
 [hithink]
 # 同花顺官方金融数据服务 API Key（https://fuyao.aicubes.cn/admin/）

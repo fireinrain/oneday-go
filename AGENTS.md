@@ -625,3 +625,13 @@ docs/
 当信息不足时，先调查仓库和现有实现；无法从证据确认时，将问题标记为待确认，不要自行创造业务规则。
 
 **宁可分阶段交付经过验证的功能，也不要一次性生成大量未经验证的代码。**
+
+
+---
+
+## 16. 架构优化补充规则
+
+架构重构期间的专项规则见 [`docs/architecture/agent-architecture-rules.md`](docs/architecture/agent-architecture-rules.md)。
+要点：`internal/bootstrap` 是唯一 Composition Root；`transport/http` 不实例化业务依赖；
+Task Manager 有界且可关闭；Singleflight 共享回源 Context 与调用者隔离；
+静态依赖守卫在 `backend/internal/archtest`，随 `go test ./...` 执行。

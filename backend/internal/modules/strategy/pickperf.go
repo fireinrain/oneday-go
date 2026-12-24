@@ -13,8 +13,11 @@ import (
 // maxPickPerfRows 是单个 (日期, 策略) 读取上限。
 const maxPickPerfRows = 1000
 
+// PickPerfFilter 是选股历史筛选条件（与 store.PickPerfFilter 字段一致，供 HTTP 层使用）。
+type PickPerfFilter = store.PickPerfFilter
+
 // PickPerfRows 返回分页明细，并附加语义化收益字段。
-func (s *Service) PickPerfRows(ctx context.Context, f store.PickPerfFilter, page, pageSize int) (
+func (s *Service) PickPerfRows(ctx context.Context, f PickPerfFilter, page, pageSize int) (
 	[]map[string]any, int, int, error) {
 	if pageSize < 1 {
 		pageSize = 1

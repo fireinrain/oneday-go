@@ -23,11 +23,11 @@ const (
 
 // ZhabanDipBuy 是涨停炸板次日低吸策略。
 type ZhabanDipBuy struct {
-	store *store.Store
+	store Store
 }
 
 // NewZhabanDipBuy 创建策略。
-func NewZhabanDipBuy(st *store.Store) *ZhabanDipBuy { return &ZhabanDipBuy{store: st} }
+func NewZhabanDipBuy(st Store) *ZhabanDipBuy { return &ZhabanDipBuy{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *ZhabanDipBuy) Name() string { return zhabanName }

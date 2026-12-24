@@ -15,11 +15,11 @@ const pullbackName = "limit-up-pullback"
 
 // LimitUpPullback 是涨停缩量回调策略。
 type LimitUpPullback struct {
-	store *store.Store
+	store Store
 }
 
 // NewLimitUpPullback 创建策略。
-func NewLimitUpPullback(st *store.Store) *LimitUpPullback { return &LimitUpPullback{store: st} }
+func NewLimitUpPullback(st Store) *LimitUpPullback { return &LimitUpPullback{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *LimitUpPullback) Name() string { return pullbackName }
@@ -326,7 +326,7 @@ func (m *LimitUpPullback) Run(ctx context.Context, from, to string, params map[s
 }
 
 // poolEnv 计算某日情绪周期（剔除 ST 的池统计 + 成交额环比）。
-func poolEnv(ctx context.Context, st *store.Store, d string,
+func poolEnv(ctx context.Context, st Store, d string,
 	luMap, brMap, dnMap map[string][]map[string]any, allDates []string) (string, error) {
 	nonST := func(rows []map[string]any) []map[string]any {
 		out := make([]map[string]any, 0, len(rows))

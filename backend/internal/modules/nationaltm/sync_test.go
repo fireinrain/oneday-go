@@ -28,8 +28,8 @@ func TestSyncAllAndIncremental(t *testing.T) {
 	svc := NewService(store.New(db)).
 		WithHolderFetcher(func(context.Context, string) ([]map[string]any, error) {
 			return []map[string]any{{
-				"HOLDER_NAME": "中央汇金", "END_DATE": "20260105", "HOLD_NUM": 100,
-				"HOLD_RATIO": 1.5, "_report_type": "TOP10",
+				"HOLDER_NAME": "中央汇金", "END_DATE": "2026-01-05 00:00:00", "HOLD_NUM": 1000000,
+				"HOLD_RATIO": 1.5, "HOLD_NUM_CHANGE": 500000, "_report_type": "TOP10_FLOAT",
 			}}, nil
 		}).
 		WithKlineFetcher(func(context.Context, string, string, string) ([]KlineBar, error) {
@@ -66,6 +66,22 @@ func TestSyncAllAndIncremental(t *testing.T) {
 	}
 	if n := count(`SELECT COUNT(*) FROM nt_shareholders`); n != 1 {
 		t.Fatalf("shareholders = %d", n)
+	}
+	// 股东数据标准化：日期 YYYYMMDD、持股/变动为万股、公告日沿用报告期、防重键字段一致。
+	var (
+		endDate, annDate, holder string
+		holdAmount, chgAmount    float64
+		reportType               string
+	)
+	if err := db.QueryRow(`SELECT end_date, ann_date, report_type, holder_name, hold_amount, chg_amount
+		FROM nt_shareholders WHERE ts_code='600000'`).Scan(
+		&endDate, &annDate, &reportType, &holder, &holdAmount, &chgAmount); err != nil {
+		t.Fatal(err)
+	}
+	if endDate != "20260105" || annDate != "20260105" || reportType != "TOP10_FLOAT" ||
+		holder != "中央汇金" || holdAmount != 100 || chgAmount != 50 {
+		t.Fatalf("shareholder = %s %s %s %s %v %v",
+			endDate, annDate, reportType, holder, holdAmount, chgAmount)
 	}
 	if n := count(`SELECT COUNT(*) FROM nt_market_data`); n != 100 {
 		t.Fatalf("market data = %d", n)

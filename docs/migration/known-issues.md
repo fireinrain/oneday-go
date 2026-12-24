@@ -54,4 +54,7 @@
 | K-040 | 回补「停止」只能在年份之间生效 | worker 运行年份时轮询开关并取消上下文；`runYear` 每只标的检查 `ctx.Err()`，最多再拉完当前标的 |
 | K-041 | 回测补 K 的覆盖判定 | 已实现末尾覆盖、信号日齐全、行数 ≥ 期望 80% 三条判定；按票使用自身信号日，窗口取 `max(最晚信号+20, need_cover)`（修正 Python 的全市场信号日与大 `hold_days` 空转） |
 | K-042 | PG/MySQL 驱动注册共用 `sync.Once` | 拆为每方言独立注册；集成测试串行（`-p 1`）并自备数据，三方言测试全部通过 |
+| K-045 | 任务池缺少排队状态与错误文本脱敏 | 新增对外 `queued` 状态并同步前端；错误文本脱敏（密钥/令牌/DSN 凭证）并截断 500 字节 |
 | K-043 | 前端 `echarts < 6.1.0` 的 XSS 通告（GHSA-fgmj-fm8m-jvvx） | 已评估：仅在使用 **lines 系列 + 内置 tooltip + data[i].name** 时触发；本前端只注册 Bar/Candlestick/Heatmap/Line/Pie/Scatter，未使用 lines 系列，不可触发。暂不升级（echarts 6 为破坏性升级，待有可视化回归测试后再评估） |
+| K-044 | Python Q-012/Q-015 对应项（玄学整月涨停计数、国家队历史成本字段） | Go 版核对：Q-012（`CalendarMonth` 显式累加 `zt_dates`）原本即正确（K-022）；Q-015 存在同类问题——`RunHistoryTrace` 未把东财 `END_DATE`/`HOLD_NUM` 标准化为 `YYYYMMDD`/万股，且 `syncShareholders` 也写入原始格式。已按 Python 提交 `8e53c784` 口径修复并补测试 |
+

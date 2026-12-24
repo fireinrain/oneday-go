@@ -284,7 +284,7 @@ export interface PerfRunResult {
 
 
 export interface TaskStatus {
-  status: 'running' | 'done' | 'error'
+  status: 'queued' | 'running' | 'done' | 'error'
   error?: string | null
 }
 
@@ -319,7 +319,7 @@ export interface TrackRefreshResult {
 export type TrackTaskResult = TrackRefreshResult & Partial<TrackCatchUp>
 
 export interface PickTaskResult {
-  status: 'running' | 'done' | 'error'
+  status: 'queued' | 'running' | 'done' | 'error'
   result?: PickResult | null
   error?: string | null
   started?: number

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/bootstrap"
 )
@@ -20,20 +21,32 @@ func main() {
 		}()
 	}
 
-	app, err := bootstrap.New(context.Background())
+	// 收到中断信号时取消应用级 Context：停止 HTTP 接收、取消调度与后台任务。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	app, err := bootstrap.New(ctx)
 	if err != nil {
 		// 启动早期还没有日志器，直接写 stderr。
 		_, _ = os.Stderr.WriteString("启动失败: " + err.Error() + "\n")
 		os.Exit(1)
 	}
-	defer func() { _ = app.Close() }()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	runErr := app.Server.Run(ctx)
+	app.Log.Info("HTTP 服务已退出")
 
-	if err := app.Server.Run(ctx); err != nil {
-		app.Log.Error("HTTP 服务异常退出", "error", err)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	shutErr := app.Shutdown(shutdownCtx)
+	if shutErr != nil {
+		app.Log.Error("应用关闭出错", "error", shutErr)
+	}
+
+	if runErr != nil {
+		app.Log.Error("HTTP 服务异常退出", "error", runErr)
 		os.Exit(1)
 	}
-	app.Log.Info("HTTP 服务已退出")
+	if shutErr != nil {
+		os.Exit(1)
+	}
 }

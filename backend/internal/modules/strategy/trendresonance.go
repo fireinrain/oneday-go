@@ -15,11 +15,11 @@ const trendResonanceName = "trend-resonance"
 
 // TrendResonance 是趋势共振选股策略（Minervini SEPA 思想的 A 股适配）。
 type TrendResonance struct {
-	store *store.Store
+	store Store
 }
 
 // NewTrendResonance 创建策略。
-func NewTrendResonance(st *store.Store) *TrendResonance { return &TrendResonance{store: st} }
+func NewTrendResonance(st Store) *TrendResonance { return &TrendResonance{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *TrendResonance) Name() string { return trendResonanceName }

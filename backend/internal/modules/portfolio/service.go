@@ -32,7 +32,7 @@ type KlineEnsurer func(ctx context.Context, code, start, end string) error
 
 // Service 是组合业务逻辑。
 type Service struct {
-	store     *store.Store
+	store     Store
 	quoteName QuoteNamer
 	smartbox  SmartboxSearcher
 	now       func() time.Time
@@ -40,7 +40,7 @@ type Service struct {
 }
 
 // NewService 创建服务；quoteName / smartbox 可为 nil。
-func NewService(st *store.Store, quoteName QuoteNamer, smartbox SmartboxSearcher) *Service {
+func NewService(st Store, quoteName QuoteNamer, smartbox SmartboxSearcher) *Service {
 	return &Service{store: st, quoteName: quoteName, smartbox: smartbox, now: time.Now}
 }
 

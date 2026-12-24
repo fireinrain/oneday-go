@@ -28,7 +28,7 @@ type SectorSnapshotSource func(ctx context.Context) ([]map[string]any, error)
 
 // Service 是资金趋势业务逻辑。
 type Service struct {
-	store          *store.Store
+	store          Store
 	sectorEM       SectorSnapshotSource
 	sectorCLS      SectorSnapshotSource
 	amountTopEM    AmountTopSource
@@ -46,7 +46,7 @@ type Service struct {
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service {
+func NewService(st Store) *Service {
 	return &Service{store: st, now: time.Now}
 }
 

@@ -174,7 +174,7 @@ async function runDaily(lightOnly: boolean) {
     dailyPoll = setInterval(async () => {
       try {
         const st = await api.backfillDailyTask(r.task_id)
-        if (st.status === 'running') return
+        if (st.status === 'running' || st.status === 'queued') return
         stopDailyPoll()
         dailyRun.value = false
         const res = st.result

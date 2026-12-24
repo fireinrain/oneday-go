@@ -110,25 +110,10 @@ func (s *Service) syncShareholders(ctx context.Context, codes []string) (int, er
 		if err != nil || len(rows) == 0 {
 			continue
 		}
-		mapped := make([]map[string]any, 0, len(rows))
-		for _, r := range rows {
-			holder := dbval.AsString(r["HOLDER_NAME"])
-			endDate := dbval.AsString(r["END_DATE"])
-			if holder == "" || endDate == "" {
-				continue
-			}
-			reportType := dbval.AsString(r["_report_type"])
-			if reportType == "" {
-				reportType = "TOP10"
-			}
-			mapped = append(mapped, map[string]any{
-				"ts_code": code, "end_date": endDate, "report_type": reportType,
-				"holder_name": holder,
-				"hold_amount": numOrNil(r["HOLD_NUM"]),
-				"hold_ratio":  numOrNil(r["HOLD_RATIO"]),
-				"chg_amount":  numOrNil(r["HOLD_NUM_CHANGE"]),
-			})
-		}
+		// 标准化：end_date/ann_date=YYYYMMDD、hold_amount=万股、chg_amount=万股，
+		// 并按 (ts_code, holder_name, end_date, report_type) 去重（与 Python
+		// fetch_shareholder_data 一致）。
+		mapped := NormalizeShareholderRows(code, rows)
 		if len(mapped) == 0 {
 			continue
 		}

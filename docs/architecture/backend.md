@@ -7,10 +7,17 @@
 ```
 backend/
 ├── cmd/
-│   ├── server/main.go                  # 入口：加载应用、监听信号、运行服务
+│   ├── server/main.go                  # 入口：加载应用、监听信号、Shutdown
 │   └── migrate-db/main.go              # SQLite → PostgreSQL/MySQL 数据迁移工具
 ├── internal/
-│   ├── bootstrap/bootstrap.go          # 依赖组装与生命周期
+│   ├── bootstrap/                      # 唯一 Composition Root
+│   │   ├── app.go                      # App、New、Shutdown（幂等、聚合错误）
+│   │   ├── wire_database.go           # 打开数据库与迁移
+│   │   ├── wire_infra.go              # Cache / Tasks / Cron / 全部行情 Provider
+│   │   ├── wire_modules.go            # 业务 Service/Handler 与 RouteMount
+│   │   ├── wire_http.go               # Router + Server
+│   │   └── wire_jobs.go               # Cron 任务注册
+│   ├── archtest/arch_test.go          # 包依赖静态守卫（go test 自动执行）
 │   ├── config/config.go                # TOML + 环境变量
 │   ├── platform/
 │   │   ├── database/                   # 连接、方言层、迁移执行器、备份导出
@@ -41,12 +48,18 @@ backend/
 │   │   ├── router.go                   # Echo 组装、中间件顺序、路由注册
 │   │   ├── middleware/accesslog.go      # 访问日志
 │   │   └── handler/health.go            # /api/health、/api/ready
-│   └── modules/                        # 业务模块（按领域一包）
+│   ├── modules/                        # 业务模块（纯 Service / 模型 / ports，不依赖 Echo）
+│   │   ├── auction/  auth/  backfill/  backtest/  calendar/  cbvolume/
+│   │   ├── crypto/  dataadmin/  diary/  fundflow/  game/  hotrank/
+│   │   ├── indices/  live/  marketamount/  nationaltm/  portfolio/
+│   │   ├── report/  review/（含 storeadapter/）  sentiment/  strategy/
+│   │   └── track/  usmarket/  watchlist/  xuanxue/  zengzt/
+│   └── transport/http/handlers/       # HTTP 适配（每域一包：handler.go / routes.go）
 │       ├── auction/  auth/  backfill/  backtest/  calendar/  cbvolume/
 │       ├── crypto/  dataadmin/  diary/  fundflow/  game/  hotrank/
-│       ├── indices/  live/  marketamount/  nationaltm/  portfolio/
-│       ├── report/  review/  sentiment/  strategy/  track/  usmarket/
-│       └── watchlist/  xuanxue/  zengzt/
+│       ├── indices/  live/  nationaltm/  portfolio/  report/  review/
+│       └── sentiment/  strategy/  track/  usmarket/  watchlist/
+│           xuanxue/  zengzt/
 ├── configs/config.toml
 ├── migrations/                         # 基线 + 方言迁移脚本
 ├── Dockerfile
@@ -59,14 +72,15 @@ backend/
 每个领域一个目录，避免「万能 Service」：
 
 ```
-modules/<domain>/
-├── model.go        # 领域实体（与数据库行解耦）
-├── dto.go          # 请求/响应结构（API 契约）
-├── repository.go   # 持久化接口 + SQL 实现
-├── service.go      # 业务规则、事务编排
-├── handler.go      # Echo Handler：绑定 → 校验 → 调 Service → 响应
-├── routes.go       # Register(g *echo.Group, deps)
-└── service_test.go
+modules/<domain>/          # 业务层：只依赖 context / shared / 本模块 ports
+├── model.go / dto.go / service.go / ports.go（Store、Filter 等小接口）
+├── *_test.go
+└── storeadapter/（仅 review 试点：用共享 store.Store 实现 Repository）
+
+transport/http/handlers/<domain>/   # HTTP 适配层
+├── handler.go             # Echo Handler：绑定 → 校验 → 调 Service → 响应
+├── routes.go              # Register(g *echo.Group, h *Handler, mw...)
+└── *_test.go
 ```
 
 并非每个模块都需要全部文件：只在存在替换、隔离或测试需求时才定义接口。
@@ -116,3 +130,87 @@ Service → Handler → 路由 → 测试 → 行为对照。
 - 数据源：Fake 实现或 `httptest` 服务器，不依赖外网。
 - 集成测试：`PG_TEST_DSN` / `MYSQL_TEST_DSN` 开启，需 `-p 1` 串行。
 - 并发：`go test -race ./...`。
+
+## 应用装配（Composition Root）
+
+`internal/bootstrap` 是唯一创建具体实现的地方：
+
+```text
+cmd/server/main.go
+  └── bootstrap.New(ctx)                // ctx 为应用级 root Context
+        ├── wire_database.go  openDatabase
+        ├── auth.NewService + Init
+        ├── wire_infra.go      cache / tasks / jobs.CronScheduler / tdx / 各行情源 / klinefill
+        ├── wire_modules.go   全部模块 Service/Handler → []http.RouteMount
+        ├── wire_jobs.go      nt-sync / hot-rank / cb-rescan / daily / backfill
+        └── wire_http.go      NewRouter + NewServer
+```
+
+- `transport/http.RouterDeps` 只有 `Config`、`Log`、`DB`（健康检查用）、`Auth` 与
+  `Mounts []RouteMount`；不再构造行情源、Service、任务或 Cron。
+- 各业务模块的 HTTP 适配在 `transport/http/handlers/<domain>`，由 `bootstrap`
+  通过 `RouteMount` 挂载。
+- 模块中的 Service/Handler 可在 `wire_modules.go` 中看到全部构造与依赖注入。
+
+## 后台任务池（`platform/tasks`）
+
+- 固定 Worker + 有界队列，默认 `4` Worker、队列 `64`、单任务超时 `2h`、结果 TTL `2h`、
+  最多保留 `1000` 条终态任务。
+- 配置项 `[tasks]`：`workers`、`queue_size`、`task_timeout_sec`、`shutdown_grace_sec`、
+  `result_ttl_sec`、`max_retained_tasks`（环境变量 `TASKS_*` 覆盖）。
+- `Submit(ctx, SubmitOptions{Kind, Timeout}, TaskFunc)` 返回 `(TaskID, error)`：
+  队列满 `ErrQueueFull`（HTTP 429）、已关闭 `ErrClosed`（HTTP 503）。
+- 任务的执行 Context 由 Manager 的 root Context 派生并带超时，不继承 HTTP 请求取消；
+  panic 会被 recover 并把任务置为 `error`，Worker 继续工作。
+- 对外 JSON 契约：`{status, result, error, started, finished}`，
+  `status` 为 `queued`（已接纳、排队中）/ `running`（执行中）/ `done` / `error`，
+  task ID 仍为 16 位十六进制；前端 `useTaskPoll`、`Picker.vue`、`DataManage.vue`
+  已同步把 `queued` 视为进行中。
+- 终态 `error` 的错误文本由 `sanitizeErrorText` 处理：隐藏
+  password/token/api_key/Authorization/Bearer/DSN 凭证等，并截断到 500 字节。
+- `Shutdown(ctx)`：停止接纳 → 排空已接纳任务 → ctx 到期后取消 root Context →
+  最多再等 `shutdown_grace_sec` → 返回错误（含未退出任务数）。
+
+## 缓存 single-flight（`platform/cache`）
+
+- 共享回源的 Context 由 `Cache` 生命周期派生，并带 `LoaderTimeout`（配置
+  `cache.loader_timeout_sec`，默认 120 秒，环境变量 `CACHE_LOADER_TIMEOUT_SEC`）。
+- waiter 的取消只影响它自己等待，不影响共享回源；即使所有 waiter 都取消，
+  已启动的回源仍会在上限内完成并写缓存。
+- `Cache.Close()` 会取消在途回源，并让之后的新请求返回 `ErrClosed`。
+- Redis 熔断/不可用时仍按原契约直接回源。
+
+## Review Repository 试点
+
+- `modules/review/ports.go` 定义消费方小接口 `Repository`：
+  `PoolDates`、`PoolRows`、`MarketAmounts`，以及 `PoolStock`（保留原列透传语义）
+  和 `MarketAmount`。
+- `modules/review/storeadapter` 用共享 `store.Store` 实现该接口；
+  `review.Service` 不再依赖 `*store.Store`，单测可用 Fake Repository。
+- 其余 20 个业务模块也在各自的 `ports.go` 定义了消费方 `Store` 接口
+  （由 `*store.Store` 天然满足，运行时零变化），模块内不再声明 `*store.Store` 字段或参数。
+- `LadderLevel.Stocks` 已类型化为 `LadderStock`；可空字段保留 `any` 以保持 JSON 原样。
+
+## 行情源治理
+
+- 所有行情源实例在 `bootstrap/wire_infra.go` 创建；
+  能力矩阵与 fallback 规则见
+  [`marketdata-capabilities.md`](marketdata-capabilities.md)。
+- 分时能力使用 `marketdata.IntradayCoordinator`：按优先级降级、记录
+  provider/capability/duration/success/error_class/fallback_used/data_at，
+  不记录密钥。
+
+## 架构守卫
+
+`internal/archtest/arch_test.go` 随 `go test ./...` 执行，检查：
+
+1. `platform` 不导入 `modules` / `transport`；
+2. `modules` 不导入 `transport`；
+3. `modules` 不导入 Echo（HTTP 适配已全部迁到 `transport/http/handlers/<domain>`）；
+4. `transport/http` 不导入具体行情源子包、`store`、`platform/database`；
+5. `store` 不导入 `modules` / `transport` / Echo；
+6. `jobs` 不导入 `transport`；
+7. `cmd/server` 只依赖 `bootstrap`；
+8. `modules` 不得声明 `*store.Store` 字段/参数（`modules/review/storeadapter` 适配器除外）。
+
+白名单当前为空（0 项）。

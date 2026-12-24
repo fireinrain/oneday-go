@@ -22,6 +22,10 @@
 | [architecture/backend.md](architecture/backend.md) | 后端目录、模块模板、中间件、错误模型、测试 |
 | [architecture/deployment.md](architecture/deployment.md) | 单二进制、Docker 镜像、数据卷、CI/CD |
 | [architecture/database-dialects.md](architecture/database-dialects.md) | SQLite/MySQL/PostgreSQL 方言设计 |
+| [architecture/marketdata-capabilities.md](architecture/marketdata-capabilities.md) | 行情数据源能力矩阵与 fallback 规则 |
+| [architecture/agent-architecture-rules.md](architecture/agent-architecture-rules.md) | 架构重构专项规则与落地位置 |
+| [architecture/refactor-baseline.md](architecture/refactor-baseline.md) | 架构优化基线报告（Phase 0，改造前证据） |
+| [audit/technical-debt.md](audit/technical-debt.md) | 技术债清单（架构优化后剩余项） |
 
 ## API
 

@@ -48,14 +48,17 @@ func NewEastmoneyHolderFetcher(timeout time.Duration) HolderFetcher {
 	client := &http.Client{Timeout: timeout}
 	return func(ctx context.Context, secucode string) ([]map[string]any, error) {
 		out := make([]map[string]any, 0)
-		for _, spec := range []struct{ api, reportType string }{
-			{"RPT_F10_EH_HOLDERS", "TOP10"},
-			{"RPT_F10_EH_FREEHOLDERS", "TOP10_FLOAT"},
+		// 与 Python fetch_shareholder_data 一致：RPT_F10_EH_HOLDERS 不支持
+		// HOLD_RATIO/HOLD_NUM_CHANGE，请求这些字段会报「返回字段不存在」，
+		// 因此 FREEHOLDERS 才请求它们。
+		for _, spec := range []struct{ api, reportType, sty string }{
+			{"RPT_F10_EH_HOLDERS", "TOP10", "END_DATE,HOLDER_NAME,HOLD_NUM"},
+			{"RPT_F10_EH_FREEHOLDERS", "TOP10_FLOAT", "END_DATE,HOLDER_NAME,HOLD_NUM,HOLD_RATIO,HOLD_NUM_CHANGE"},
 		} {
 			rptType := spec.api
 			params := url.Values{
 				"type":   {rptType},
-				"sty":    {"END_DATE,HOLDER_NAME,HOLD_NUM"},
+				"sty":    {spec.sty},
 				"filter": {`(SECUCODE="` + secucode + `")`},
 				"p":      {"1"}, "ps": {"5000"}, "st": {"END_DATE"}, "sr": {"1"},
 				"source": {"SELECT_SECU_DATA"}, "client": {"WEB"},
@@ -143,6 +146,13 @@ func (s *Service) RunHistoryTrace(ctx context.Context, mode string) (map[string]
 		if err != nil || len(apiRows) == 0 {
 			continue
 		}
+		// 东财原始行：END_DATE="YYYY-MM-DD 00:00:00"、HOLD_NUM=股。
+		// 成本计算需要 end_date=YYYYMMDD、hold_amount=万股（与 Python
+		// history_trace._fetch_history_holders 的标准化一致）。
+		apiRows = normalizeTraceHolders(apiRows)
+		if len(apiRows) == 0 {
+			continue
+		}
 
 		matched := make([]map[string]any, 0)
 		for _, ar := range apiRows {
@@ -154,15 +164,6 @@ func (s *Service) RunHistoryTrace(ctx context.Context, mode string) (map[string]
 				cp := make(map[string]any, len(ar))
 				for k, v := range ar {
 					cp[k] = v
-				}
-				// 东财返回大写字段，而成本计算读取小写键。
-				// 原实现直接复用大写行，导致 end_date/hold_amount 恒为空、
-				// 历史成本永远写不进去（K-025，已修复）。
-				if v, ok := cp["END_DATE"]; ok {
-					cp["end_date"] = v
-				}
-				if v, ok := cp["HOLD_NUM"]; ok {
-					cp["hold_amount"] = v
 				}
 				cp["HOLDER_NAME"] = th
 				matched = append(matched, cp)

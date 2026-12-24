@@ -38,11 +38,11 @@ var lunarDayMap = map[string]int{
 
 // XuanxueWuxing 是玄学黄道五行策略。
 type XuanxueWuxing struct {
-	store *store.Store
+	store Store
 }
 
 // NewXuanxueWuxing 创建策略。
-func NewXuanxueWuxing(st *store.Store) *XuanxueWuxing { return &XuanxueWuxing{store: st} }
+func NewXuanxueWuxing(st Store) *XuanxueWuxing { return &XuanxueWuxing{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *XuanxueWuxing) Name() string { return xuanxueWxName }

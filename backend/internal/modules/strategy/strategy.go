@@ -12,7 +12,6 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Meta 是单个策略的展示信息。
@@ -66,13 +65,13 @@ func (r Registry) MarshalJSON() ([]byte, error) {
 
 // Service 是策略模块业务逻辑。
 type Service struct {
-	store        *store.Store
+	store        Store
 	now          func() time.Time
 	ensureKlines func(ctx context.Context, code, start, end string) error
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service {
+func NewService(st Store) *Service {
 	return &Service{store: st, now: time.Now}
 }
 

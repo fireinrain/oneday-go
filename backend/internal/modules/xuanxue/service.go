@@ -12,11 +12,11 @@ import (
 
 // Service 是玄学日历业务逻辑。
 type Service struct {
-	store *store.Store
+	store Store
 }
 
 // NewService 创建服务；store 可为 nil（整月接口的涨停数退化为 0）。
-func NewService(st *store.Store) *Service {
+func NewService(st Store) *Service {
 	return &Service{store: st}
 }
 

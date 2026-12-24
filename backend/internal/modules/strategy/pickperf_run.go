@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
@@ -299,7 +300,7 @@ func (s *Service) ReconcileOrphans(ctx context.Context, today string, maxAge int
 
 // cycleOf 计算信号日情绪周期；失败返回空串。
 func (s *Service) cycleOf(ctx context.Context, d string) string {
-	ov, err := review.NewService(s.store, nil).DailyOverview(ctx, d)
+	ov, err := review.NewService(storeadapter.NewFromSource(s.store), nil).DailyOverview(ctx, d)
 	if err != nil {
 		return ""
 	}

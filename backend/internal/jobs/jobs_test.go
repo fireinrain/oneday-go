@@ -484,3 +484,83 @@ func TestBackfillWorkerCancel(t *testing.T) {
 		t.Fatalf("被取消年份写了完成标记: %q", v)
 	}
 }
+
+func TestCronJobUsesRootContextAndTimeout(t *testing.T) {
+	s := NewCron(discardLog(), timeutil.CN)
+	root, cancelRoot := context.WithCancel(context.Background())
+	defer cancelRoot()
+	s.SetRootContext(root)
+	s.SetJobTimeout(50 * time.Millisecond)
+
+	done := make(chan error, 1)
+	if err := s.AddJob(&Job{
+		Name: "ctx-timeout", Every: 5 * time.Millisecond,
+		Run: func(ctx context.Context) error {
+			<-ctx.Done()
+			done <- ctx.Err()
+			return ctx.Err()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	}()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Job ctx = %v, want deadline exceeded", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Job 未在超时后收到取消")
+	}
+}
+
+func TestCronJobCancelledByRoot(t *testing.T) {
+	s := NewCron(discardLog(), timeutil.CN)
+	root, cancelRoot := context.WithCancel(context.Background())
+	s.SetRootContext(root)
+	s.SetJobTimeout(time.Hour)
+
+	started := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	if err := s.AddJob(&Job{
+		Name: "ctx-root", Every: 5 * time.Millisecond,
+		Run: func(ctx context.Context) error {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			done <- ctx.Err()
+			return ctx.Err()
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.Stop(ctx)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Job 未启动")
+	}
+	cancelRoot()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Job ctx = %v, want canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("root 取消后 Job 未收到取消")
+	}
+}

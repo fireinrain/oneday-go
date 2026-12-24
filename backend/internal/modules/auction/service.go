@@ -12,17 +12,17 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
 
 // Service 是竞价业务逻辑。
 type Service struct {
-	store *store.Store
+	store Store
 	now   func() time.Time
 	spot  SpotSource
 	cache *cache.Cache
@@ -34,7 +34,7 @@ type Service struct {
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service { return &Service{store: st, now: time.Now} }
+func NewService(st Store) *Service { return &Service{store: st, now: time.Now} }
 
 // Dates 返回有快照的日期。
 func (s *Service) Dates(ctx context.Context) (map[string]any, error) {
@@ -104,7 +104,7 @@ var sortKeys = map[string]bool{
 }
 
 // recentKlineDates 返回 d 之前最近 n 个日线日期（升序）。
-func recentKlineDates(ctx context.Context, st *store.Store, d string, n int) []string {
+func recentKlineDates(ctx context.Context, st Store, d string, n int) []string {
 	desc, err := st.KlineDatesBefore(ctx, d, n, true)
 	if err != nil || len(desc) == 0 {
 		return nil
@@ -518,7 +518,7 @@ func (s *Service) marketEnv(ctx context.Context, d string) any {
 	if err != nil || prev == "" {
 		return nil
 	}
-	ov, err := review.NewService(s.store, nil).DailyOverview(ctx, prev)
+	ov, err := review.NewService(storeadapter.NewFromSource(s.store), nil).DailyOverview(ctx, prev)
 	if err != nil {
 		return nil
 	}

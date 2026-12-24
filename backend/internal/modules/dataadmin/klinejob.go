@@ -43,7 +43,7 @@ type KlineJobManager struct {
 	mu         sync.Mutex
 	jobs       map[string]*KlineJob
 	seq        int
-	store      *store.Store
+	store      Store
 	fetch      KlineFetcher
 	poolFetch  PoolFetcher
 	delay      time.Duration
@@ -53,7 +53,7 @@ type KlineJobManager struct {
 }
 
 // NewKlineJobManager 创建管理器；fetch 为 nil 时任务不可用。
-func NewKlineJobManager(st *store.Store, fetch KlineFetcher, delay time.Duration) *KlineJobManager {
+func NewKlineJobManager(st Store, fetch KlineFetcher, delay time.Duration) *KlineJobManager {
 	return &KlineJobManager{
 		jobs: make(map[string]*KlineJob), store: st, fetch: fetch,
 		delay: delay, fetchDelay: 300 * time.Millisecond, now: time.Now, keep: 60 * time.Minute,

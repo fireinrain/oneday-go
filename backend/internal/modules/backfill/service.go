@@ -28,14 +28,14 @@ type Config struct {
 
 // Service 是回补管理业务逻辑。
 type Service struct {
-	store *store.Store
+	store Store
 	cache *cache.Cache
 	now   func() time.Time
 	cfg   Config
 }
 
 // NewService 创建服务；cache 可为 nil。
-func NewService(st *store.Store, c *cache.Cache) *Service {
+func NewService(st Store, c *cache.Cache) *Service {
 	return &Service{store: st, cache: c, now: time.Now, cfg: Config{YearFrom: YearFrom}}
 }
 

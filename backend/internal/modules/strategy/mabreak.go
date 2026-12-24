@@ -23,11 +23,11 @@ const (
 
 // MABreak 是 MA20 放量突破 · 缩量小阳线入场策略。
 type MABreak struct {
-	store *store.Store
+	store Store
 }
 
 // NewMABreak 创建策略。
-func NewMABreak(st *store.Store) *MABreak {
+func NewMABreak(st Store) *MABreak {
 	return &MABreak{store: st}
 }
 

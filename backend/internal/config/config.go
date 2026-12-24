@@ -28,6 +28,7 @@ type Config struct {
 	Reports   ReportsConfig   `toml:"reports"`
 	Scheduler SchedulerConfig `toml:"scheduler"`
 	Hithink   HithinkConfig   `toml:"hithink"`
+	Tasks     TasksConfig     `toml:"tasks"`
 }
 
 // ServerConfig 控制 HTTP 服务的监听与生命周期。
@@ -76,6 +77,7 @@ type CacheConfig struct {
 	Password         string `toml:"password"`
 	DialTimeoutSec   int    `toml:"dial_timeout_sec"`
 	ProbeCooldownSec int    `toml:"probe_cooldown_sec"`
+	LoaderTimeoutSec int    `toml:"loader_timeout_sec"`
 }
 
 // HithinkConfig 是同花顺官方金融数据服务配置。
@@ -85,7 +87,18 @@ type HithinkConfig struct {
 
 // SchedulerConfig 控制后台调度。
 type SchedulerConfig struct {
-	Enabled bool `toml:"enabled"`
+	Enabled       bool `toml:"enabled"`
+	JobTimeoutSec int  `toml:"job_timeout_sec"`
+}
+
+// TasksConfig 是后台任务池（模块内固定 Worker + 有界队列）的配置。
+type TasksConfig struct {
+	Workers          int `toml:"workers"`
+	QueueSize        int `toml:"queue_size"`
+	TaskTimeoutSec   int `toml:"task_timeout_sec"`
+	ShutdownGraceSec int `toml:"shutdown_grace_sec"`
+	ResultTTLSec     int `toml:"result_ttl_sec"`
+	MaxRetainedTasks int `toml:"max_retained_tasks"`
 }
 
 // ReportsConfig 是每日报告归档配置。
@@ -129,12 +142,21 @@ func Default() Config {
 			DB:               0,
 			DialTimeoutSec:   2,
 			ProbeCooldownSec: 30,
+			LoaderTimeoutSec: 120,
 		},
 		Reports: ReportsConfig{
 			GitHubRepo:   "fireinrain/fight-for-stock",
 			GitHubBranch: "master",
 		},
-		Scheduler: SchedulerConfig{Enabled: true},
+		Scheduler: SchedulerConfig{Enabled: true, JobTimeoutSec: 3600},
+		Tasks: TasksConfig{
+			Workers:          4,
+			QueueSize:        64,
+			TaskTimeoutSec:   7200,
+			ShutdownGraceSec: 5,
+			ResultTTLSec:     7200,
+			MaxRetainedTasks: 1000,
+		},
 	}
 }
 
@@ -220,6 +242,11 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("REDIS_PASSWORD"); v != "" {
 		cfg.Cache.Password = v
 	}
+	if v := os.Getenv("CACHE_LOADER_TIMEOUT_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Cache.LoaderTimeoutSec = n
+		}
+	}
 	if v := os.Getenv("REDIS_DB"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Cache.DB = n
@@ -234,6 +261,36 @@ func applyEnv(cfg *Config) {
 			cfg.Scheduler.Enabled = false
 		default:
 			cfg.Scheduler.Enabled = true
+		}
+	}
+	if v := os.Getenv("TASKS_WORKERS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.Workers = n
+		}
+	}
+	if v := os.Getenv("TASKS_QUEUE_SIZE"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.QueueSize = n
+		}
+	}
+	if v := os.Getenv("TASKS_TIMEOUT_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.TaskTimeoutSec = n
+		}
+	}
+	if v := os.Getenv("TASKS_SHUTDOWN_GRACE_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.ShutdownGraceSec = n
+		}
+	}
+	if v := os.Getenv("TASKS_RESULT_TTL_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.ResultTTLSec = n
+		}
+	}
+	if v := os.Getenv("TASKS_MAX_RETAINED"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Tasks.MaxRetainedTasks = n
 		}
 	}
 	if v := os.Getenv("STOCK_REPORT_DIR"); v != "" {

@@ -2,7 +2,9 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -16,7 +18,14 @@ type CronScheduler struct {
 	c   *cron.Cron
 	log *slog.Logger
 	loc *time.Location
+
+	mu         sync.RWMutex
+	rootCtx    context.Context
+	jobTimeout time.Duration
 }
+
+// DefaultJobTimeout 是单个 Job 的默认超时。
+const DefaultJobTimeout = time.Hour
 
 // NewCron 创建 cron 调度器。
 func NewCron(log *slog.Logger, loc *time.Location) *CronScheduler {
@@ -30,7 +39,43 @@ func NewCron(log *slog.Logger, loc *time.Location) *CronScheduler {
 		cron.WithLocation(loc),
 		cron.WithChain(cron.SkipIfStillRunning(&cronLogger{log: log})),
 	)
-	return &CronScheduler{c: c, log: log, loc: loc}
+	return &CronScheduler{
+		c: c, log: log, loc: loc,
+		rootCtx:    context.Background(),
+		jobTimeout: DefaultJobTimeout,
+	}
+}
+
+// SetRootContext 设置应用级 Context：每个 Job 的执行 Context 都由它派生，
+// 取消它即可中断正在运行的 Job。请在 Start 之前调用。
+func (s *CronScheduler) SetRootContext(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	s.mu.Lock()
+	s.rootCtx = ctx
+	s.mu.Unlock()
+}
+
+// SetJobTimeout 设置单个 Job 的超时（<= 0 使用默认值）。
+func (s *CronScheduler) SetJobTimeout(d time.Duration) {
+	if d <= 0 {
+		d = DefaultJobTimeout
+	}
+	s.mu.Lock()
+	s.jobTimeout = d
+	s.mu.Unlock()
+}
+
+func (s *CronScheduler) jobContext() (context.Context, context.CancelFunc) {
+	s.mu.RLock()
+	root := s.rootCtx
+	timeout := s.jobTimeout
+	s.mu.RUnlock()
+	if timeout > 0 {
+		return context.WithTimeout(root, timeout)
+	}
+	return context.WithCancel(root)
 }
 
 // AddJob 注册任务（@every + ShouldRun 守卫）。
@@ -47,8 +92,23 @@ func (s *CronScheduler) AddJob(j *Job) error {
 		if j.ShouldRun != nil && !j.ShouldRun(now) {
 			return
 		}
-		if err := j.Run(context.Background()); err != nil {
-			s.log.Warn("调度任务失败", "job", j.Name, "error", err)
+		ctx, cancel := s.jobContext()
+		defer cancel()
+		started := time.Now()
+		err := func() (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			return j.Run(ctx)
+		}()
+		dur := time.Since(started).Milliseconds()
+		if err != nil {
+			s.log.Warn("调度任务失败", "job", j.Name, "error", err,
+				"duration_ms", dur, "ctx_err", ctx.Err())
+		} else {
+			s.log.Info("调度任务完成", "job", j.Name, "duration_ms", dur)
 		}
 	})
 	return err

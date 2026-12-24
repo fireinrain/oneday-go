@@ -6,6 +6,32 @@
 用 Vue 3 + TypeScript 重建前端，形成可独立运行、测试、部署与长期维护的
 前后端分离系统。
 
+## 当前形态（2026-12-24 架构优化后）
+
+```text
+cmd/server/main.go
+  │  signal.NotifyContext（应用 root Context）
+  ▼
+internal/bootstrap（唯一 Composition Root）
+  ├── wire_database.go   打开 SQLite / PostgreSQL / MySQL 并迁移
+  ├── wire_infra.go      Cache、Tasks、CronScheduler、tdx 及全部行情源、klinefill
+  ├── wire_modules.go    25 个业务模块的 Service / Handler → []http.RouteMount
+  ├── wire_jobs.go       5 个 Cron Job（nt-sync / hot-rank / cb-rescan / daily / backfill）
+  └── wire_http.go       NewRouter（只处理 HTTP） + NewServer
+        │
+        ▼
+internal/transport/http  中间件、认证门禁、健康检查、挂载 RouteMount、SPA 兜底
+        │
+        ▼
+internal/modules/*       业务规则（Review 已依赖自身 ports.Repository）
+        │
+        ▼
+internal/store + platform/*  数据库 / 缓存 / 任务池 / 行情源
+```
+
+详细结构见 [`backend.md`](backend.md)，依赖规则见
+[`agent-architecture-rules.md`](agent-architecture-rules.md)。
+
 ## 形态
 
 **模块化单体（modular monolith）**：单一 Go 进程，内部按业务领域分模块。

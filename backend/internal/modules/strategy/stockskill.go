@@ -15,11 +15,11 @@ const stockSkillName = "stock-skill"
 
 // StockSkill 是短线情绪四大形态策略。
 type StockSkill struct {
-	store *store.Store
+	store Store
 }
 
 // NewStockSkill 创建策略。
-func NewStockSkill(st *store.Store) *StockSkill { return &StockSkill{store: st} }
+func NewStockSkill(st Store) *StockSkill { return &StockSkill{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *StockSkill) Name() string { return stockSkillName }

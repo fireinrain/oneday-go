@@ -39,7 +39,7 @@ var tagGroups = []Group{
 
 // Service 是国家投资业务逻辑。
 type Service struct {
-	store        *store.Store
+	store        Store
 	now          func() time.Time
 	fetchHolders HolderFetcher
 	fetchKlines  KlineBarFetcher
@@ -47,7 +47,7 @@ type Service struct {
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store) *Service { return &Service{store: st, now: time.Now} }
+func NewService(st Store) *Service { return &Service{store: st, now: time.Now} }
 
 // Groups 返回机构分组列表（首项为全部）。
 func (s *Service) Groups(ctx context.Context) ([]Group, error) {

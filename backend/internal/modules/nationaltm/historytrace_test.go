@@ -54,6 +54,29 @@ func TestCalcSingleHolderResetsAfterGap(t *testing.T) {
 	}
 }
 
+func TestNormalizeTraceHolders(t *testing.T) {
+	rows := []map[string]any{
+		{"HOLDER_NAME": " 甲 ", "END_DATE": "2025-09-30 00:00:00", "HOLD_NUM": 50000.0},
+		{"HOLDER_NAME": "乙", "END_DATE": "20250930", "HOLD_NUM": "10000"},
+		{"HOLDER_NAME": "", "END_DATE": "2025-09-30 00:00:00", "HOLD_NUM": 1},
+		{"HOLDER_NAME": "丙", "END_DATE": "2025/09/30", "HOLD_NUM": 1},
+		{"HOLDER_NAME": "丁", "END_DATE": "2025-09-30 00:00:00", "HOLD_NUM": "abc"},
+	}
+	got := normalizeTraceHolders(rows)
+	if len(got) != 3 {
+		t.Fatalf("len = %d: %+v", len(got), got)
+	}
+	if got[0]["HOLDER_NAME"] != "甲" || got[0]["end_date"] != "20250930" || got[0]["hold_amount"] != 5.0 {
+		t.Fatalf("got[0] = %+v", got[0])
+	}
+	if got[1]["end_date"] != "20250930" || got[1]["hold_amount"] != 1.0 {
+		t.Fatalf("got[1] = %+v", got[1])
+	}
+	if got[2]["hold_amount"] != 0.0 {
+		t.Fatalf("got[2] = %+v", got[2])
+	}
+}
+
 func TestHolderMatch(t *testing.T) {
 	if !IsHolderMatch("中央汇金资产管理有限责任公司", "中央汇金") {
 		t.Error("包含关系应匹配")
@@ -93,8 +116,12 @@ func TestRunHistoryTrace(t *testing.T) {
 			t.Errorf("secucode = %s", secucode)
 		}
 		return []map[string]any{
-			{"HOLDER_NAME": "中央汇金资产管理有限责任公司", "END_DATE": "20260105", "HOLD_NUM": 100},
-			{"HOLDER_NAME": "中央汇金资产管理有限责任公司", "END_DATE": "20260106", "HOLD_NUM": 150},
+			// 东财原始格式：END_DATE="YYYY-MM-DD 00:00:00"、HOLD_NUM=股
+			{"HOLDER_NAME": "中央汇金资产管理有限责任公司", "END_DATE": "2026-01-05 00:00:00", "HOLD_NUM": 1000000},
+			{"HOLDER_NAME": "中央汇金资产管理有限责任公司", "END_DATE": "2026-01-06 00:00:00", "HOLD_NUM": 1500000},
+			// 无效行：空股东名 / 非法日期 → 丢弃
+			{"HOLDER_NAME": "  ", "END_DATE": "2026-01-07 00:00:00", "HOLD_NUM": 2000000},
+			{"HOLDER_NAME": "中央汇金资产管理有限责任公司", "END_DATE": "bad-date", "HOLD_NUM": 2000000},
 		}, nil
 	}
 

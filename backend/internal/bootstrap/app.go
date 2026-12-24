@@ -1,0 +1,178 @@
+// Package bootstrap 是应用唯一的 Composition Root：
+// 负责创建数据库、缓存、任务池、行情源、业务 Service、HTTP 服务与调度任务，
+// 并管理它们的生命周期。
+//
+// 依赖方向：bootstrap → transport/http → modules → platform/shared。
+// 不在包级变量保存可变状态，便于测试与并行运行。
+package bootstrap
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/fireinrain/oneday-go/backend/internal/config"
+	"github.com/fireinrain/oneday-go/backend/internal/jobs"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/auth"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/logger"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/tdx"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/tasks"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
+	httptransport "github.com/fireinrain/oneday-go/backend/internal/transport/http"
+)
+
+// App 是组装完成的应用。
+type App struct {
+	Config *config.Config
+	Log    *slog.Logger
+	DB     *sql.DB
+	Market *tdx.Provider
+	Cache  *cache.Cache
+	Tasks  *tasks.Manager
+	Jobs   *jobs.CronScheduler
+	Server *httptransport.Server
+
+	rootCtx    context.Context
+	rootCancel context.CancelFunc
+
+	shutdownOnce sync.Once
+	shutdownErr  error
+}
+
+// New 加载配置并组装全部依赖。
+// ctx 是应用级 root Context：取消它会中断正在运行的调度任务与后台任务。
+func New(ctx context.Context) (*App, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rootCtx, rootCancel := context.WithCancel(ctx)
+	cfg, err := config.Load()
+	if err != nil {
+		rootCancel()
+		return nil, err
+	}
+	log := logger.NewFromEnv()
+
+	dbh, err := openDatabase(ctx, cfg)
+	if err != nil {
+		rootCancel()
+		return nil, err
+	}
+
+	authRepo := auth.NewSQLRepository(dbh.DB)
+	authRepo.SetDialect(dbh.Dialect)
+	authSvc := auth.NewService(authRepo, auth.Config{
+		AdminEmail:    cfg.Admin.Email,
+		AdminPassword: cfg.Admin.Password,
+	})
+	if err := authSvc.Init(ctx); err != nil {
+		_ = dbh.DB.Close()
+		rootCancel()
+		return nil, err
+	}
+
+	dataStore := store.New(dbh.DB)
+	if dbh.SQLitePath != "" {
+		dataStore.SetDatabasePath(dbh.SQLitePath)
+	}
+	dataStore.SetDialect(dbh.Dialect)
+
+	in := wireInfra(cfg, log, dbh.DB, dataStore, authSvc)
+	wiring := wireModules(in)
+	wireJobs(in, wiring)
+
+	server := wireHTTP(cfg, log, dbh.DB, authSvc, wiring.routes)
+
+	if in.scheduler != nil {
+		in.scheduler.SetRootContext(rootCtx)
+		in.scheduler.Start()
+		log.Info("后台调度已启动", "jobs", in.scheduler.Len())
+	}
+	dbLabel := dbh.SQLitePath
+	if dbLabel == "" {
+		dbLabel = dbh.Dialect.Name()
+	}
+	log.Info("应用初始化完成", "addr", cfg.Server.Addr, "db", dbLabel, "dialect", dbh.Dialect.Name())
+	return &App{
+		Config: cfg, Log: log, DB: dbh.DB, Market: in.market,
+		Cache: in.cache, Tasks: in.tasks, Jobs: in.scheduler, Server: server,
+		rootCtx: rootCtx, rootCancel: rootCancel,
+	}, nil
+}
+
+// Shutdown 按依赖逆序优雅关闭，可重复调用并返回全部关闭错误。
+//
+// 顺序：HTTP 停止接收新请求 → 停止调度 → 取消应用 root Context →
+// 任务池停止接纳并排空/取消 → 关闭缓存/行情源 → 关闭数据库。
+func (a *App) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.shutdownOnce.Do(func() {
+		var errs []error
+
+		if a.Server != nil {
+			if err := a.Server.Shutdown(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("停止 HTTP 服务: %w", err))
+			}
+		}
+		if a.Jobs != nil {
+			if err := a.Jobs.Stop(ctx); err != nil {
+				// ctx 到期：取消应用 root Context 中断正在运行的 Job，再等待一次。
+				if a.rootCancel != nil {
+					a.rootCancel()
+				}
+				grace := 5 * time.Second
+				if a.Config != nil && a.Config.Tasks.ShutdownGraceSec > 0 {
+					grace = time.Duration(a.Config.Tasks.ShutdownGraceSec) * time.Second
+				}
+				stopCtx, cancel := context.WithTimeout(context.Background(), grace)
+				if err2 := a.Jobs.Stop(stopCtx); err2 != nil {
+					errs = append(errs, fmt.Errorf("停止调度: %w", err2))
+				}
+				cancel()
+			}
+		}
+		if a.rootCancel != nil {
+			a.rootCancel()
+		}
+		if a.Tasks != nil {
+			if err := a.Tasks.Shutdown(ctx); err != nil {
+				// 仍会继续关闭后续资源（进程需要退出），但把风险明确上报。
+				if a.Log != nil {
+					a.Log.Warn("任务池未在期限内完全退出，继续关闭后续资源", "error", err)
+				}
+				errs = append(errs, fmt.Errorf("关闭任务池: %w", err))
+			}
+		}
+		if a.Cache != nil {
+			if err := a.Cache.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("关闭缓存: %w", err))
+			}
+		}
+		if a.Market != nil {
+			if err := a.Market.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("关闭行情数据源: %w", err))
+			}
+		}
+		if a.DB != nil {
+			if err := a.DB.Close(); err != nil {
+				errs = append(errs, fmt.Errorf("关闭数据库: %w", err))
+			}
+		}
+		a.shutdownErr = errors.Join(errs...)
+	})
+	return a.shutdownErr
+}
+
+// Close 是 Shutdown 的兼容包装（30 秒总超时），可重复调用。
+func (a *App) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return a.Shutdown(ctx)
+}

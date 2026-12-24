@@ -16,11 +16,11 @@ const closing5Name = "closing-5pct"
 
 // Closing5Pct 是收盘涨幅 ≥5% 的四模型信号引擎。
 type Closing5Pct struct {
-	store *store.Store
+	store Store
 }
 
 // NewClosing5Pct 创建策略。
-func NewClosing5Pct(st *store.Store) *Closing5Pct { return &Closing5Pct{store: st} }
+func NewClosing5Pct(st Store) *Closing5Pct { return &Closing5Pct{store: st} }
 
 // Name 实现 sbase.Strategy。
 func (m *Closing5Pct) Name() string { return closing5Name }

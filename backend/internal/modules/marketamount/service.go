@@ -11,7 +11,6 @@ import (
 	"context"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // TencentFetcher 返回腾讯源的两市成交额。
@@ -28,7 +27,7 @@ type OfficialFetcher func(ctx context.Context, date, market string) (*float64, e
 
 // Service 负责成交额抓取、落库与补抓。
 type Service struct {
-	store       *store.Store
+	store       Store
 	tencent     TencentFetcher
 	eastmoney   EastmoneyFetcher
 	indexAmount IndexAmountFetcher
@@ -42,7 +41,7 @@ func (s *Service) WithOfficialFetcher(f OfficialFetcher) *Service {
 }
 
 // NewService 创建服务；fetcher 可为 nil（测试或未配置时）。
-func NewService(st *store.Store, tx TencentFetcher, em EastmoneyFetcher, idx IndexAmountFetcher) *Service {
+func NewService(st Store, tx TencentFetcher, em EastmoneyFetcher, idx IndexAmountFetcher) *Service {
 	return &Service{store: st, tencent: tx, eastmoney: em, indexAmount: idx}
 }
 

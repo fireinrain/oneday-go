@@ -5,34 +5,58 @@ import (
 	"errors"
 	"time"
 
-	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/hithink"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
+
+// THSAnomaly 是盘面异动解读条目（领域类型，隔离具体行情源）。
+type THSAnomaly struct {
+	AnalysisID       string
+	Domain           string
+	AnalysisContent  string
+	KeyWordList      []string
+	AnomalyType      string
+	TagCode          string
+	TagName          string
+	LinkURL          string
+	CreateTime       int64
+	LastAnomalyTime  int64
+	FirstPublishTime int64
+}
+
+// THSHotStock 是热股榜单条目（领域类型，隔离具体行情源）。
+type THSHotStock struct {
+	THSCode    string
+	Ticker     string
+	Name       string
+	Rank       int
+	Heat       string
+	RankChange int
+	RankTrend  string
+}
 
 // Service 是盘面动态业务逻辑。
 type Service struct {
-	store     *store.Store
+	store     Store
 	changes   *ChangesSource
 	telegraph *TelegraphSource
 	yesterday *YesterdaySource
 	now       func() time.Time
 
-	thsChanges    func(ctx context.Context) ([]hithink.Anomaly, error)
-	thsPopularity func(ctx context.Context, limit int) ([]hithink.HotStock, error)
+	thsChanges    func(ctx context.Context) ([]THSAnomaly, error)
+	thsPopularity func(ctx context.Context, limit int) ([]THSHotStock, error)
 }
 
 // WithTHSSources 注入同花顺官方数据源（未注入时端点返回 503）。
 func (s *Service) WithTHSSources(
-	changes func(ctx context.Context) ([]hithink.Anomaly, error),
-	popularity func(ctx context.Context, limit int) ([]hithink.HotStock, error),
+	changes func(ctx context.Context) ([]THSAnomaly, error),
+	popularity func(ctx context.Context, limit int) ([]THSHotStock, error),
 ) *Service {
 	s.thsChanges, s.thsPopularity = changes, popularity
 	return s
 }
 
 // THSChanges 返回盘面异动解读。
-func (s *Service) THSChanges(ctx context.Context) ([]hithink.Anomaly, error) {
+func (s *Service) THSChanges(ctx context.Context) ([]THSAnomaly, error) {
 	if s.thsChanges == nil {
 		return nil, errors.New("同花顺数据源未配置")
 	}
@@ -40,7 +64,7 @@ func (s *Service) THSChanges(ctx context.Context) ([]hithink.Anomaly, error) {
 }
 
 // THSPopularity 返回热股榜单。
-func (s *Service) THSPopularity(ctx context.Context, limit int) ([]hithink.HotStock, error) {
+func (s *Service) THSPopularity(ctx context.Context, limit int) ([]THSHotStock, error) {
 	if s.thsPopularity == nil {
 		return nil, errors.New("同花顺数据源未配置")
 	}
@@ -48,7 +72,7 @@ func (s *Service) THSPopularity(ctx context.Context, limit int) ([]hithink.HotSt
 }
 
 // NewService 创建服务。
-func NewService(st *store.Store, changes *ChangesSource) *Service {
+func NewService(st Store, changes *ChangesSource) *Service {
 	return &Service{store: st, changes: changes, now: time.Now}
 }
 

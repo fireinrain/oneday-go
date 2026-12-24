@@ -30,7 +30,7 @@ type KlineEnsurer func(ctx context.Context, code, start, end string) error
 
 // Service 是自选业务逻辑。
 type Service struct {
-	store  *store.Store
+	store  Store
 	quotes QuoteProvider
 	ranges RangeProvider
 	cache  *cache.Cache
@@ -39,7 +39,7 @@ type Service struct {
 }
 
 // NewService 创建服务；quotes / ranges / cache 均可为 nil。
-func NewService(st *store.Store, quotes QuoteProvider, ranges RangeProvider, c *cache.Cache) *Service {
+func NewService(st Store, quotes QuoteProvider, ranges RangeProvider, c *cache.Cache) *Service {
 	return &Service{store: st, quotes: quotes, ranges: ranges, cache: c, now: time.Now}
 }
 

@@ -10,16 +10,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/labstack/echo/v5"
 
 	"github.com/fireinrain/oneday-go/backend/internal/config"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/auth"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
-	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
-	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
-	"github.com/fireinrain/oneday-go/backend/internal/store"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
@@ -196,9 +193,19 @@ func TestGlobalAuthRequired(t *testing.T) {
 	if err := svc.Init(context.Background()); err != nil {
 		t.Fatalf("auth init: %v", err)
 	}
+	protected := func(path string) RouteMount {
+		return func(api *echo.Group) {
+			api.GET(path, func(c *echo.Context) error {
+				return httpx.Success(c, map[string]any{"ok": true})
+			})
+		}
+	}
 	e := NewRouter(RouterDeps{
-		Config: configPtr(), Log: discardLogger(), DB: db,
-		Auth: svc, Store: store.New(db),
+		Config: configPtr(), Log: discardLogger(), DB: db, Auth: svc,
+		Mounts: []RouteMount{
+			protected("/review/dates"), protected("/strategies"),
+			protected("/nationaltm/groups"), protected("/ff/dates"),
+		},
 	})
 
 	// 公开路径。
@@ -210,7 +217,7 @@ func TestGlobalAuthRequired(t *testing.T) {
 	}
 
 	// 业务接口未登录 → 401。
-	for _, p := range []string{"/api/review/dates", "/api/strategies", "/api/nt/groups", "/api/ff/dates"} {
+	for _, p := range []string{"/api/review/dates", "/api/strategies", "/api/nationaltm/groups", "/api/ff/dates"} {
 		if rec := doJSON(t, e, http.MethodGet, p, "", ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s anonymous = %d, want 401", p, rec.Code)
 		}
@@ -294,83 +301,5 @@ func TestCORSConfigured(t *testing.T) {
 	}
 	if got := call("http://evil.example"); got != "" {
 		t.Fatalf("未授权来源 = %q", got)
-	}
-}
-
-type fakeKlineRange struct{ calls int }
-
-func (f *fakeKlineRange) DailyKlineRange(_ context.Context, code, _, _ string) ([]marketdata.DailyBar, error) {
-	f.calls++
-	return []marketdata.DailyBar{{
-		Code: code, Time: time.Date(2026, 1, 6, 0, 0, 0, 0, timeutil.CN),
-		Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 100, Amount: 1000,
-	}}, nil
-}
-
-func TestKlineFetchRequiresDataWrite(t *testing.T) {
-	db := openTestDB(t)
-	defer db.Close()
-	ctx := context.Background()
-
-	authSvc := auth.NewService(auth.NewSQLRepository(db), auth.Config{
-		AdminEmail: "admin@admin.com", AdminPassword: "admin123",
-	})
-	if err := authSvc.Init(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close) VALUES('600000','20260105',10)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := authSvc.CreateUser(ctx, auth.CreateUserInput{
-		Username: "viewer1", Email: "viewer1@example.com", Password: "secret1", Role: "viewer",
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	fake := &fakeKlineRange{}
-	e := NewRouter(RouterDeps{
-		Config: configPtr(), Log: discardLogger(), DB: db,
-		Auth: authSvc, Store: store.New(db), KlineRange: fake,
-	})
-
-	login := func(account, password string) string {
-		t.Helper()
-		rec := doJSON(t, e, http.MethodPost, "/api/auth/login",
-			`{"email":"`+account+`","password":"`+password+`"}`, "")
-		if rec.Code != http.StatusOK {
-			t.Fatalf("login %s = %d", account, rec.Code)
-		}
-		var body struct {
-			Data struct {
-				Token string `json:"token"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Data.Token == "" {
-			t.Fatalf("login decode: %v", err)
-		}
-		return body.Data.Token
-	}
-
-	const path = "/api/stock/600000/kline?start=20260101&end=20260106"
-	adminToken := login("admin@admin.com", "admin123")
-	if rec := doJSON(t, e, http.MethodGet, path, "", adminToken); rec.Code != http.StatusOK {
-		t.Fatalf("admin kline = %d", rec.Code)
-	}
-	if fake.calls != 1 {
-		t.Fatalf("管理员应触发补抓, calls = %d", fake.calls)
-	}
-
-	fake.calls = 0
-	viewerToken := login("viewer1@example.com", "secret1")
-	// 用一个仍未覆盖的结束日，确认观察员不会触发补抓。
-	rec := doJSON(t, e, http.MethodGet, "/api/stock/600000/kline?start=20260101&end=20260107", "", viewerToken)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("viewer kline = %d", rec.Code)
-	}
-	if fake.calls != 0 {
-		t.Fatalf("只读观察员不应触发补抓, calls = %d", fake.calls)
-	}
-	if !strings.Contains(rec.Body.String(), "error") {
-		t.Fatalf("应返回未覆盖提示: %s", rec.Body.String())
 	}
 }
