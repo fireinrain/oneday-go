@@ -3,6 +3,7 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ADMIN_PAGES, PAGE_PERMISSIONS, ROLE_LABEL, can, displayName, email, isAdmin, login, logout, role, verify } from './auth'
 import AlertCenter from './components/AlertCenter.vue'
+import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import { startAlertEngine } from './alerts/localAlerts'
 
@@ -354,6 +355,7 @@ onUnmounted(() => {
     </div>
     <!-- 全站预警中心：规则存浏览器本地，页面打开时每 6s 判定 + 铃铛/未读/提示音/桌面通知 -->
     <AlertCenter />
+    <KlineSwitchHost />
   </div>
 </template>
 

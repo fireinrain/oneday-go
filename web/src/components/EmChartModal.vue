@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useTheme } from '../theme'
+import { eastmoneyMarket, type KlineKind } from '../utils/emMarket'
+import { openLocalKline } from '../klineSwitch'
 
 const props = withDefaults(defineProps<{
   code: string
@@ -8,6 +10,8 @@ const props = withDefaults(defineProps<{
   market?: string | number
   show?: boolean
   wide?: boolean
+  /** 切换回自绘日K时使用；指数调用方应显式传入 */
+  kind?: KlineKind
 }>(), {
   show: true,
   wide: false,
@@ -16,18 +20,15 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ close: [] }>()
 const { isDark } = useTheme()
 
-function marketOf(code: string, market?: string | number): string {
-  if (market === 0 || market === '0') return '0'
-  if (market === 1 || market === '1') return '1'
-  if (typeof market === 'string' && market) return market
-  // 指数与个股存在同码不同市场（如 000001 上证指数=沪 / 平安银行=深），
-  // 代码首位猜不出。指数调用方须显式传 market；个股/转债按首位猜测。
-  return /^(?:[69]|11)/.test(code) ? '1' : /^(?:[0348]|12)/.test(code) ? '0' : '1'
+function srcOf(code: string, market?: string | number): string {
+  const m = eastmoneyMarket(code, market, props.kind)
+  return `https://quote.eastmoney.com/basic/h5chart-iframe.html?code=${code}&market=${m}`
 }
 
-function srcOf(code: string, market?: string | number): string {
-  const m = marketOf(code, market)
-  return `https://quote.eastmoney.com/basic/h5chart-iframe.html?code=${code}&market=${m}`
+/** 切换到自绘日K：先关闭自己，再由全局 Host 打开本地弹窗。 */
+function switchToLocal() {
+  emit('close')
+  openLocalKline({ code: props.code, name: props.name, kind: props.kind })
 }
 
 // iframe LRU 缓存：关闭弹窗不销毁 iframe，只隐藏；同一标的再次打开直接复用，
@@ -58,7 +59,7 @@ function ensureCurrent(): void {
     activeKey.value = ''
     return
   }
-  const m = marketOf(code, props.market)
+  const m = eastmoneyMarket(code, props.market, props.kind)
   const key = `${m}:${code}`
   const src = srcOf(code, props.market)
   const name = props.name || code
@@ -109,6 +110,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
         </h3>
         <div class="em-chart-actions">
           <button class="ghost" title="东财页面偶发加载失败（数据全为 -），点此重新加载" @click="reload">刷新</button>
+          <button class="ghost" title="切换到自绘日K弹窗" @click="switchToLocal">本地K</button>
           <button class="ghost" @click="emit('close')">关闭</button>
         </div>
       </div>

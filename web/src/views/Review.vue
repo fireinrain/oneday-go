@@ -18,8 +18,8 @@ const overview = ref<Overview | null>(null)
 const emotion = ref<EmotionPoint[]>([])
 const loading = ref(false)
 const err = ref('')
-const modal = ref<{ code: string; name: string; kind?: 'stock' | 'index' } | null>(null)
-const emModal = ref<{ code: string; name: string; market?: string } | null>(null)
+const modal = ref<{ code: string; name: string; kind?: 'stock' | 'index'; market?: string } | null>(null)
+const emModal = ref<{ code: string; name: string; market?: string; kind?: 'stock' | 'index' } | null>(null)
 
 const indMinute = ref<IndicesMinute | null>(null)
 const indErr = ref('')
@@ -108,7 +108,7 @@ const indOption = computed(() => {
 function onIndClick(p: any) {
   if (p?.componentType !== 'series') return
   const it = indMinute.value?.items[p.seriesIndex]
-  if (it) modal.value = { code: it.code, name: it.name, kind: 'index' }
+  if (it) modal.value = { code: it.code, name: it.name, kind: 'index', market: it.market }
 }
 
 async function loadAll() {
@@ -467,7 +467,7 @@ const sortedLimitUp = computed(() => {
       </div>
       <div v-if="indMinute && indMinute.items.length" class="ind-chips">
         <div v-for="it in indMinute.items" :key="it.code" class="ind-chip">
-          <span class="ind-name" style="cursor: pointer" @click="emModal = { code: it.code, name: it.name, market: it.market }">{{ it.name }}</span>
+          <span class="ind-name" style="cursor: pointer" @click="emModal = { code: it.code, name: it.name, market: it.market, kind: 'index' }">{{ it.name }}</span>
           <span class="muted" style="font-size: 12px">{{ it.price == null ? '—' : it.price.toFixed(2) }}</span>
           <span :class="(it.pct ?? 0) >= 0 ? 'up' : 'down'" style="font-weight: 600">
             {{ it.pct == null ? '—' : (it.pct >= 0 ? '+' : '') + it.pct.toFixed(2) + '%' }}
@@ -475,7 +475,7 @@ const sortedLimitUp = computed(() => {
           <button
             class="ghost ind-kbtn"
             :data-code="it.code"
-            @click.stop="modal = { code: it.code, name: it.name, kind: 'index' }"
+            @click.stop="modal = { code: it.code, name: it.name, kind: 'index', market: it.market }"
           >日K</button>
         </div>
       </div>
@@ -668,7 +668,7 @@ const sortedLimitUp = computed(() => {
       </div>
     </div>
 
-    <KlineModal v-if="modal" :code="modal.code" :name="modal.name" :kind="modal.kind" @close="modal = null" />
+    <KlineModal v-if="modal" :code="modal.code" :name="modal.name" :kind="modal.kind" :market="modal.market" @close="modal = null" />
     <EmChartModal v-if="emModal" :code="emModal.code" :name="emModal.name" :market="emModal.market" @close="emModal = null" />
   </div>
 </template>

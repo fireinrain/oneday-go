@@ -4,9 +4,24 @@ import { api } from '../api'
 import EChart from './EChart.vue'
 import { usePalette } from '../theme'
 import { limitUpOf, type LimitUpInfo } from '../utils/limitUp'
+import { openEmKline } from '../klineSwitch'
 
-const props = defineProps<{ code: string; name?: string; start?: string; end?: string; kind?: 'stock' | 'index' }>()
+const props = defineProps<{
+  code: string
+  name?: string
+  start?: string
+  end?: string
+  kind?: 'stock' | 'index'
+  /** 东财 market；指数同码不同市场时由调用方显式传入 */
+  market?: string | number
+}>()
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+/** 切换到东方财富 iframe：先关闭自己，再由全局 Host 打开东财弹窗。 */
+function switchToEastmoney() {
+  emit('close')
+  openEmKline({ code: props.code, name: props.name, market: props.market, kind: props.kind })
+}
 
 const loading = ref(false)
 const kline = ref<any[]>([])
@@ -388,6 +403,7 @@ const option = computed(() => {
         </h3>
         <div class="header-actions">
           <button class="ghost sm" @click="onRangeBtn">{{ rangeBtnLabel }}</button>
+          <button class="ghost sm" title="切换到东方财富 K 线弹窗" @click="switchToEastmoney">东财K</button>
           <button class="ghost" @click="emit('close')">关闭</button>
         </div>
       </div>

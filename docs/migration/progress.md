@@ -1,5 +1,29 @@
 # 迁移进度
 
+## 2026-12-24（第一百四十六轮：日K弹窗自绘/东财互切）
+
+### 已完成
+
+- **全站日K弹窗互切**：自绘日K（`KlineModal`）与东财 iframe 日K（`EmChartModal`）
+  头部各加一个切换按钮（「东财K」/「本地K」）。
+  - 两个弹窗在 11 / 12 处页面使用，切换状态集中在 `klineSwitch.ts`，
+    由 `App.vue` 内挂载一次的 `KlineSwitchHost` 渲染目标弹窗，页面无需逐个改造。
+  - 切换顺序为「先 emit close，再 open」，无论当前弹窗由页面还是 Host 持有都不会闪断。
+- **market 推断统一**：新增 `utils/emMarket.ts`，个股/转债/指数共用；
+  指数未显式传 market 时按 399/980 为深市、其余沪市推断。
+  `Review.vue` 的指数入口显式传 market 与 kind，避免 000001 上证指数被当成平安银行。
+- Python 前端同步相同实现（`web/vite-app/src`），两边代码一致。
+
+### 验证
+
+- 两个前端 `npm run build`（含 `vue-tsc`）均通过。
+- 切换逻辑用 esbuild 打包后在 Node 跑断言：market 推断 8 组
+  （个股/转债/指数/显式覆盖）与 open/switch/close 状态机全部通过。
+- 后端未改动。
+
+> 只保留最近 15 轮；第 1~130 轮见 [archive/progress-rounds-1-130.md](archive/progress-rounds-1-130.md)。
+> 当前状态摘要见 [status.md](status.md)。
+
 ## 2026-12-24（第一百四十五轮：竞价当日结果缓存 23h30m）
 
 ### 已完成
