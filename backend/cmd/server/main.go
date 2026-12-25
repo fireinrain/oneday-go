@@ -46,7 +46,15 @@ func main() {
 		app.Log.Error("HTTP 服务异常退出", "error", runErr)
 		os.Exit(1)
 	}
-	if shutErr != nil {
-		os.Exit(1)
+	exitCode := 0
+	if runErr != nil || shutErr != nil {
+		exitCode = 1
+	}
+	if err := app.CloseLogger(); err != nil {
+		_, _ = os.Stderr.WriteString("关闭日志文件失败: " + err.Error() + "\\n")
+		exitCode = 1
+	}
+	if exitCode != 0 {
+		os.Exit(exitCode)
 	}
 }
