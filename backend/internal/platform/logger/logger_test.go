@@ -143,6 +143,9 @@ func TestRotationRetainsConfiguredTotalFileCount(t *testing.T) {
 		if info.Size() > 1<<20 {
 			t.Errorf("%s size = %d, exceeds 1 MiB", entry.Name(), info.Size())
 		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("%s permissions = %04o, want 0600", entry.Name(), info.Mode().Perm())
+		}
 	}
 }
 
@@ -218,6 +221,7 @@ func TestConfigFromEnvRejectsInvalidValues(t *testing.T) {
 		{name: "unknown format", key: "LOG_FORMAT", value: "yaml"},
 		{name: "non-integer size", key: "LOG_MAX_SIZE_MB", value: "1.5"},
 		{name: "zero size", key: "LOG_MAX_SIZE_MB", value: "0"},
+		{name: "zero file count", key: "LOG_MAX_FILES", value: "0"},
 		{name: "one total file", key: "LOG_MAX_FILES", value: "1"},
 		{name: "too many files", key: "LOG_MAX_FILES", value: "101"},
 	}

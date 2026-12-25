@@ -89,12 +89,18 @@ func ConfigFromEnv() (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("LOG_MAX_SIZE_MB 必须是整数: %w", err)
 		}
+		if size < 1 || size > maxLogSizeMB {
+			return Config{}, fmt.Errorf("LOG_MAX_SIZE_MB 必须在 1 到 %d 之间", maxLogSizeMB)
+		}
 		cfg.MaxSizeMB = size
 	}
 	if value := strings.TrimSpace(os.Getenv("LOG_MAX_FILES")); value != "" {
 		count, err := strconv.Atoi(value)
 		if err != nil {
 			return Config{}, fmt.Errorf("LOG_MAX_FILES 必须是整数: %w", err)
+		}
+		if count < 2 || count > maxLogFiles {
+			return Config{}, fmt.Errorf("LOG_MAX_FILES 必须在 2 到 %d 之间", maxLogFiles)
 		}
 		cfg.MaxFiles = count
 	}
@@ -274,6 +280,9 @@ func (h *multiHandler) Enabled(ctx context.Context, level slog.Level) bool {
 func (h *multiHandler) Handle(ctx context.Context, record slog.Record) error {
 	var errs []error
 	for _, entry := range h.entries {
+		if !entry.handler.Enabled(ctx, record.Level) {
+			continue
+		}
 		if err := entry.handler.Handle(ctx, record.Clone()); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", entry.name, err))
 		}
