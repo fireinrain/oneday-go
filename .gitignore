@@ -1,6 +1,7 @@
 # Go 构建与运行数据
 backend/bin/
 backend/data/
+backend/logs/
 *.db
 *.db-wal
 *.db-shm

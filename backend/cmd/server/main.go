@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -14,6 +15,10 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() (exitCode int) {
 	// 可选调试端口：PPROF_ADDR=:6060 时开放 /debug/pprof（默认关闭）。
 	if addr := os.Getenv("PPROF_ADDR"); addr != "" {
 		go func() {
@@ -27,26 +32,33 @@ func main() {
 
 	app, err := bootstrap.New(ctx)
 	if err != nil {
-		// 启动早期还没有日志器，直接写 stderr。
-		_, _ = os.Stderr.WriteString("启动失败: " + err.Error() + "\n")
-		os.Exit(1)
+		// 日志初始化失败或启动早期失败时，直接写 stderr。
+		_, _ = fmt.Fprintln(os.Stderr, "启动失败:", err)
+		return 1
 	}
+	// run 返回后才执行 os.Exit，因此这里的 defer 能确保日志文件被关闭。
+	defer func() {
+		if err := app.CloseLogger(); err != nil {
+			_, _ = fmt.Fprintln(os.Stderr, "关闭日志文件失败:", err)
+			exitCode = 1
+		}
+	}()
 
 	runErr := app.Server.Run(ctx)
 	app.Log.Info("HTTP 服务已退出")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	shutErr := app.Shutdown(shutdownCtx)
-	if shutErr != nil {
-		app.Log.Error("应用关闭出错", "error", shutErr)
-	}
+	cancel()
 
 	if runErr != nil {
 		app.Log.Error("HTTP 服务异常退出", "error", runErr)
-		os.Exit(1)
 	}
 	if shutErr != nil {
-		os.Exit(1)
+		app.Log.Error("应用关闭出错", "error", shutErr)
 	}
+	if runErr != nil || shutErr != nil {
+		return 1
+	}
+	return 0
 }

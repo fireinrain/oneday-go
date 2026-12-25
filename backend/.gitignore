@@ -1,5 +1,6 @@
 bin/
 data/
+logs/
 .env
 *.db
 *.db-wal

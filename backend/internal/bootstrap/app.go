@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -39,9 +40,12 @@ type App struct {
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
+	logCloser  io.Closer
 
 	shutdownOnce sync.Once
 	shutdownErr  error
+	logCloseOnce sync.Once
+	logCloseErr  error
 }
 
 // New 加载配置并组装全部依赖。
@@ -56,10 +60,16 @@ func New(ctx context.Context) (*App, error) {
 		rootCancel()
 		return nil, err
 	}
-	log := logger.NewFromEnv()
+	log, logCloser, err := logger.NewFromEnvWithCloser()
+	if err != nil {
+		rootCancel()
+		return nil, fmt.Errorf("初始化日志: %w", err)
+	}
 
 	dbh, err := openDatabase(ctx, cfg)
 	if err != nil {
+		log.Error("数据库初始化失败", "error", err)
+		_ = logCloser.Close()
 		rootCancel()
 		return nil, err
 	}
@@ -75,7 +85,9 @@ func New(ctx context.Context) (*App, error) {
 		LoginWindow:      time.Duration(cfg.Auth.LoginWindowSec) * time.Second,
 	})
 	if err := authSvc.Init(ctx); err != nil {
+		log.Error("初始化认证模块失败", "error", err)
 		_ = dbh.DB.Close()
+		_ = logCloser.Close()
 		rootCancel()
 		return nil, err
 	}
@@ -105,7 +117,7 @@ func New(ctx context.Context) (*App, error) {
 	return &App{
 		Config: cfg, Log: log, DB: dbh.DB, Market: in.market,
 		Cache: in.cache, Tasks: in.tasks, Jobs: in.scheduler, Server: server,
-		rootCtx: rootCtx, rootCancel: rootCancel,
+		rootCtx: rootCtx, rootCancel: rootCancel, logCloser: logCloser,
 	}, nil
 }
 
@@ -113,6 +125,7 @@ func New(ctx context.Context) (*App, error) {
 //
 // 顺序：HTTP 停止接收新请求 → 停止调度 → 取消应用 root Context →
 // 任务池停止接纳并排空/取消 → 关闭缓存/行情源 → 关闭数据库。
+// 日志文件在 Shutdown 后仍保持打开，供调用方记录最终退出信息。
 func (a *App) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -174,9 +187,22 @@ func (a *App) Shutdown(ctx context.Context) error {
 	return a.shutdownErr
 }
 
-// Close 是 Shutdown 的兼容包装（30 秒总超时），可重复调用。
+// CloseLogger 关闭滚动日志文件。应在 Shutdown 和最后一条应用日志之后调用。
+func (a *App) CloseLogger() error {
+	if a == nil {
+		return nil
+	}
+	a.logCloseOnce.Do(func() {
+		if a.logCloser != nil {
+			a.logCloseErr = a.logCloser.Close()
+		}
+	})
+	return a.logCloseErr
+}
+
+// Close 是 Shutdown 的兼容包装（30 秒总超时），并关闭日志文件；可重复调用。
 func (a *App) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return a.Shutdown(ctx)
+	return errors.Join(a.Shutdown(ctx), a.CloseLogger())
 }
