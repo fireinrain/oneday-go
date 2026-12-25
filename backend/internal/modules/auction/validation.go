@@ -478,7 +478,7 @@ func validationSummary(rows []validationRow, smallDays, smallSamples int) Valida
 	}
 	notes = append(notes,
 		"权重为文档中的第一版研究假设，未用本验证结果拟合，避免过拟合",
-		"竞价价已是 9:25 撮合结果：验证按 T 日开盘价买入（涨停开/一字板视为买不进），T+1 卖出并扣除交易成本")
+		"竞价价已是 9:25 撮合结果：验证按 T 日收盘价买入（涨停开/一字板视为买不进），T+1 卖出并扣除交易成本")
 
 	var icMean, icPos *float64
 	if len(ics) > 0 {
