@@ -178,8 +178,8 @@ func Default() Config {
 			LoaderTimeoutSec: 120,
 		},
 		Reports: ReportsConfig{
-			GitHubRepo:   "fireinrain/fight-for-stock",
-			GitHubBranch: "master",
+			GitHubRepo:   "fireinrain/oneday-go",
+			GitHubBranch: "main",
 		},
 		Scheduler: SchedulerConfig{Enabled: true, JobTimeoutSec: 3600},
 		Tasks: TasksConfig{

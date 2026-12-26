@@ -138,7 +138,7 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 | `tasks.workers` / `queue_size` / `task_timeout_sec` / `result_ttl_sec` / `max_retained_tasks` | `TASKS_WORKERS` / `TASKS_QUEUE_SIZE` / `TASKS_TIMEOUT_SEC` / `TASKS_RESULT_TTL_SEC` / `TASKS_MAX_RETAINED` | `4` / `64` / `7200` / `7200` / `1000` |
 | `scheduler.enabled` / `job_timeout_sec` | `SCHEDULER_ENABLED` | `true` / `3600` |
 | `reports.dir` | `STOCK_REPORT_DIR` | 自动探测 |
-| `reports.github_*` | `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_TOKEN` | `fireinrain/fight-for-stock` / `master` |
+| `reports.github_*` | `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_TOKEN` | `fireinrain/oneday-go` / `main` |
 | 通达信服务器 | `TDX_ADDR` | 自动选择 |
 | 日志级别/格式 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` |
 | 日志文件 | `LOG_FILE_ENABLED` / `LOG_DIR` / `LOG_MAX_SIZE_MB` / `LOG_MAX_BACKUPS` | `true` / `<data>/logs` / `2` / `2` |

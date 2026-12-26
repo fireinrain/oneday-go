@@ -16,8 +16,9 @@ body_limit_bytes = 4194304   # 4 MiB
 dir = "../data"
 
 [database]
-# 留空使用 <data>/stock.db；也可用 STOCK_DATABASE_URL 覆盖
-# 示例：sqlite:///data/stock.db
+# 留空使用 <data>/stock.db（即 backend/data/stock.db）；也可用 STOCK_DATABASE_URL 覆盖
+# 注意：sqlite:/// 是相对路径，绝对路径必须写四个斜杠 sqlite:////abs/path
+# 示例：sqlite:///data/stock.db（相对）、sqlite:////Users/me/stock.db（绝对）
 url = ""
 
 [admin]
@@ -49,9 +50,9 @@ loader_timeout_sec = 120
 [reports]
 # 每日报告目录；留空自动探测 ../stock-report、/app/stock-report
 dir = ""
-# 本地目录缺失时回退 GitHub API
-github_repo = "fireinrain/fight-for-stock"
-github_branch = "master"
+# 本地目录缺失时回退 GitHub API（指向本仓库的 stock-report/ 目录）
+github_repo = "fireinrain/oneday-go"
+github_branch = "main"
 # 私有仓库需要 token（也可用环境变量 GITHUB_TOKEN）
 github_token = ""
 

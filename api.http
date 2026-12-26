@@ -1,0 +1,1079 @@
+### ============================================================
+### 日盈一个点 API 测试用例（Go 版；实时权威清单见 /api/docs 与各 handlers/*/routes.go）
+### 基础 URL：http://127.0.0.1:8080（本地 Go 后端）
+###   Docker：http://localhost:9988（宿主 9988 → 容器内 8080）
+###   Vite 代理：http://localhost:5173（/api 转发到后端）
+### 管理员账号见 backend/configs/config.toml [admin]（默认 admin@admin.com / admin123）
+### 全站除登录与探活外都需要 Authorization: Bearer <token>
+### ============================================================
+
+@base = http://127.0.0.1:8080
+@adminToken = paste-token-here
+@date = 20260924
+@year = 2015
+
+# @name health
+GET {{base}}/api/health
+
+###
+
+# @name ready
+GET {{base}}/api/ready
+
+###
+
+# ============================================================
+# 认证
+# ============================================================
+
+# @name login
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@admin.com",
+  "password": "admin123"
+}
+
+###
+
+# @name authMe
+GET {{base}}/api/auth/me
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 复盘
+# ============================================================
+
+# @name tradingDates
+GET {{base}}/api/review/dates
+
+###
+
+# @name dailyOverview
+GET {{base}}/api/review/overview?date={{date}}
+
+###
+
+# @name emotionSeries
+GET {{base}}/api/review/emotion?start=20260801&end={{date}}
+
+###
+
+# @name ladder
+GET {{base}}/api/review/ladder?date={{date}}
+
+###
+
+# @name sectorBoard
+GET {{base}}/api/review/sector?date={{date}}
+
+###
+
+# @name sectorBoardRange
+GET {{base}}/api/review/sector?start=20260901&end={{date}}
+
+###
+
+# ============================================================
+# 选股策略
+# ============================================================
+
+# @name strategiesList
+GET {{base}}/api/strategies
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickStocks
+POST {{base}}/api/pick
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "strategy": "limit-up-pullback",
+  "date": "{{date}}",
+  "buy_timing": "next_open",
+  "params": {},
+  "include_avoid": false,
+  "top_n": 10
+}
+
+###
+
+# @name pickTaskProgress
+GET {{base}}/api/pick/task/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickPerfSummary
+# 策略选股次日收益汇总：信号日 T → T+1 买 → T+2 卖（毛收益）
+GET {{base}}/api/pick-perf/summary?start=&end=&include_avoid=false
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickPerfRows
+GET {{base}}/api/pick-perf/rows?start=&end=&strategy=&include_avoid=true&page=1&page_size=15
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickPerfRun
+# 滚动补算最近 12 个交易日（异步，返回 task_id）；force=true 忽略存量重跑策略
+### 当日选股快照（不重跑策略；source=none 表示当天 15:25 还没跑）
+GET {{base}}/api/pick-perf/signals?date=20260924&strategy=stock-skill&buy_timing=auction&include_avoid=true
+
+### 手动补算
+POST {{base}}/api/pick-perf/run?days=12&force=false
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickPerfTask
+GET {{base}}/api/pick-perf/task/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name pickPerfReconcile
+# 兜底重算孤儿 pending：只按已入库日线回填收益，不重跑策略。
+# max_age 是自然日（默认 5）；在等未来 T+2 的 awaiting_date 行被 SQL 层排除。
+GET {{base}}/api/pick-perf/reconcile?max_age=5
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name runBacktest
+POST {{base}}/api/backtest
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "strategy": "limit-up-pullback",
+  "start": "20260101",
+  "end": "{{date}}",
+  "params": {},
+  "buy_rule": "confirm",
+  "hold_days": 1
+}
+
+###
+
+# @name backtestTaskProgress
+GET {{base}}/api/backtest/task/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name backtestRuns
+GET {{base}}/api/backtest/runs?limit=10
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name stockKline
+# 公开只读：不带 Authorization = 游客，只读本地库；
+# 去掉下面这行注释带上管理员令牌，本地缺数时会自动抓取
+# Authorization: Bearer {{adminToken}}
+GET {{base}}/api/stock/600519/kline?start=20260101&end={{date}}
+
+###
+
+# ============================================================
+# 数据管理
+# ============================================================
+
+# @name dataStatus
+GET {{base}}/api/data/status
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name dataHealth
+# 数据新鲜度/覆盖度体检。滞后按交易日算（走 trade_calendar），非自然日。
+# cost_backfill_pending / untradable_flag_missing 正常恒为 0。
+GET {{base}}/api/data/health
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name fetchToday
+POST {{base}}/api/data/today
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name fetchRange
+POST {{base}}/api/data/fetch
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "start": "20260901",
+  "end": "{{date}}"
+}
+
+###
+
+# @name fetchJobStatus
+GET {{base}}/api/data/fetch/job/f1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name cancelFetchJob
+POST {{base}}/api/data/fetch/job/f1/cancel
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name limitUpPool
+GET {{base}}/api/data/pool?kind=limit_up&start={{date}}&end={{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name breakPool
+GET {{base}}/api/data/pool?kind=break&start={{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name limitDownPool
+GET {{base}}/api/data/pool?kind=limit_down&start={{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name klineBackfill
+POST {{base}}/api/data/kline/backfill
+Content-Type: application/json
+Authorization: Bearer {{adminToken}}
+
+{
+  "start": "20200101",
+  "end": "20260921"
+}
+
+###
+
+# @name klineBackfillProgress
+GET {{base}}/api/data/fetch/job/f1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# K线按年回补（先检测未补全年份，再按正序依次补全）
+# ============================================================
+
+# @name backfillStatus
+GET {{base}}/api/admin/backfill
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name backfillAutoAll
+# auto=true：检测 2015~今年 内未补全的年份，按正序依次补全；全部已补全则不开跑
+POST {{base}}/api/admin/backfill
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "action": "start",
+  "auto": true,
+  "force": false
+}
+
+###
+
+# @name backfillOneYear
+POST {{base}}/api/admin/backfill
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "action": "start",
+  "year_from": {{year}},
+  "year_to": {{year}},
+  "force": false
+}
+
+###
+
+# @name backfillStop
+POST {{base}}/api/admin/backfill
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "action": "stop"
+}
+
+###
+
+# @name backfillDeleteYear
+POST {{base}}/api/admin/backfill/delete
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "year": 2016,
+  "confirm": true
+}
+
+###
+
+# ============================================================
+# 资金流向
+# ============================================================
+
+# @name ffDates
+GET {{base}}/api/ff/dates
+
+###
+
+# @name ffIndustryBoard
+GET {{base}}/api/ff/board?date={{date}}&biz=industry&win=5
+
+###
+
+# @name ffConceptBoard
+GET {{base}}/api/ff/board?date={{date}}&biz=concept&win=3
+
+###
+
+# @name ffHistory
+GET {{base}}/api/ff/history?code=BK0736&biz=industry&days=60
+
+###
+
+# @name ffFetch
+POST {{base}}/api/ff/fetch
+
+###
+
+# @name ffImport
+POST {{base}}/api/ff/import
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "rows": []
+}
+
+###
+
+# @name ffRealtimeFlow
+# 上游不可用时自动回退上次成功的缓存（stale 标记），不会长时间挂起
+GET {{base}}/api/ff/realtime-flow
+
+###
+
+# ============================================================
+# 指数
+# ============================================================
+
+# @name indexKline
+GET {{base}}/api/indices/kline?code=000001&days=240
+
+###
+
+# @name indexMinute
+GET {{base}}/api/indices/minute
+
+###
+
+# ============================================================
+# 全网热榜（同花顺 / 东方财富 / 淘股吧）
+# ============================================================
+
+# @name hotRankLive
+GET {{base}}/api/hot-rank/live?limit=12
+
+###
+
+# @name hotRankCapture
+POST {{base}}/api/hot-rank/capture?limit=12
+
+###
+
+# @name hotRankTrend
+GET {{base}}/api/hot-rank/trend?code=600519&days=7
+
+###
+
+# @name hotRankEvolution
+GET {{base}}/api/hot-rank/evolution?source=ths&hours=24
+
+###
+
+# @name hotRankIntraday
+GET {{base}}/api/hot-rank/intraday?code=600519
+
+###
+
+# @name hotRankSnapshots
+GET {{base}}/api/hot-rank/snapshots
+
+###
+
+# @name hotRankHistory
+GET {{base}}/api/hot-rank/history
+
+###
+
+# ============================================================
+# 盘面动态
+# ============================================================
+
+# @name liveChanges
+GET {{base}}/api/live/changes?type=8201&filter_st=true&limit=200
+
+###
+
+# @name liveTelegraph
+GET {{base}}/api/live/telegraph?category=important&pages=3
+
+###
+
+# @name liveThsChanges
+GET {{base}}/api/live/ths/changes?limit=50
+
+###
+
+# @name liveThsPopularity
+GET {{base}}/api/live/ths/popularity?limit=100
+
+###
+
+# @name liveYesterdayZt
+GET {{base}}/api/live/yesterday-zt
+
+###
+
+# @name liveYesterdayZtDetail
+GET {{base}}/api/live/yesterday-zt/detail?date={{date}}
+
+###
+
+# @name liveYesterdayZtStats
+GET {{base}}/api/live/yesterday-zt/stats?days=60
+
+###
+
+# ============================================================
+# 自选观察
+# ============================================================
+
+# @name watchlistList
+GET {{base}}/api/watchlist?with_quote=true&with_pct=true
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name watchlistAdd
+POST {{base}}/api/watchlist
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "code": "600519",
+  "name": "贵州茅台",
+  "kind": "stock"
+}
+
+###
+
+# @name watchlistQuote
+GET {{base}}/api/watchlist/quote?codes=600519,000001
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name watchlistAlerts
+PUT {{base}}/api/watchlist/1/alerts
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "alert_pct_up": 5.0,
+  "alert_pct_down": 3.0,
+  "alert_price": 1800.0,
+  "alert_price_down": 1500.0,
+  "alert_ma": 20,
+  "alert_ma_dir": "both"
+}
+
+###
+
+# @name watchlistRemove
+DELETE {{base}}/api/watchlist/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 玄学预测（日干支 × 建除宜忌 × 涨停池五行占比）
+# ============================================================
+
+# @name xuanxuePredict
+GET {{base}}/api/xuanxue/predict?date={{date}}
+
+###
+
+# @name xuanxueDaily
+GET {{base}}/api/xuanxue/daily?date={{date}}
+
+###
+
+# @name xuanxueDailyByPath
+GET {{base}}/api/xuanxue/daily/{{date}}
+
+###
+
+# @name xuanxueSettle
+GET {{base}}/api/xuanxue/settle
+
+###
+
+# @name xuanxueBacktest
+GET {{base}}/api/xuanxue/backtest?days=60&end={{date}}
+
+###
+
+# @name xuanxueCalendar
+GET {{base}}/api/xuanxue/calendar?date={{date}}
+
+###
+
+# @name xuanxueCalendarMonth
+GET {{base}}/api/xuanxue/calendar/month?month=202602
+
+###
+
+# @name xuanxueIndustries
+GET {{base}}/api/xuanxue/industries
+
+###
+
+# @name xuanxueStock
+# wx 是五行过滤（金木水火土），非股票代码；中文需 URL 编码，%E9%87%91 = 金
+# 去掉 wx 参数则返回五行全分组
+GET {{base}}/api/xuanxue/stock/{{date}}?wx=%E9%87%91
+
+###
+
+# ============================================================
+# 涨停跟踪
+# ============================================================
+
+# @name trackPool
+GET {{base}}/api/track/pool?status=watching&sort_by=pull_pct&sort_dir=asc
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackDetail
+GET {{base}}/api/track/pool/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackRefresh
+POST {{base}}/api/track/refresh
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackAdd
+POST {{base}}/api/track/add
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "code": "600519",
+  "zt_date": "{{date}}"
+}
+
+###
+
+# @name trackRemove
+DELETE {{base}}/api/track/pool/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackConfirm
+POST {{base}}/api/track/pool/1/confirm
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackManualExit
+POST {{base}}/api/track/pool/1/exit
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackReady
+GET {{base}}/api/track/ready
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackSummary
+GET {{base}}/api/track/summary
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackPoolFromDate
+POST {{base}}/api/track/pool-from/{{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackBacktestStats
+GET {{base}}/api/track/backtest-stats
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackRefreshTask
+GET {{base}}/api/track/task/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name trackBatchRemove
+DELETE {{base}}/api/track/pool
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "tids": [1, 2]
+}
+
+###
+
+# ============================================================
+# 模拟游戏
+# ============================================================
+
+# @name gameNewRandom
+POST {{base}}/api/game/new
+Content-Type: application/json
+
+{
+  "mode": "daily",
+  "style": "verdict",
+  "blind": true,
+  "capital": 100000,
+  "days": 120,
+  "warm_start": 10
+}
+
+###
+
+# @name gameNewSpecified
+POST {{base}}/api/game/new
+Content-Type: application/json
+
+{
+  "mode": "daily",
+  "style": "trade",
+  "code": "600519",
+  "blind": false,
+  "capital": 100000,
+  "days": 120,
+  "warm_start": 10
+}
+
+###
+
+# @name gameActionPredict
+POST {{base}}/api/game/1/action
+Content-Type: application/json
+
+{
+  "action": "predict",
+  "predict": "up"
+}
+
+###
+
+# @name gameActionTradeBuy
+POST {{base}}/api/game/1/action
+Content-Type: application/json
+
+{
+  "action": "trade",
+  "trade": "buy"
+}
+
+###
+
+# @name gameActionTradeHold
+POST {{base}}/api/game/1/action
+Content-Type: application/json
+
+{
+  "action": "trade",
+  "trade": "hold"
+}
+
+###
+
+# @name gameActionFinish
+POST {{base}}/api/game/1/action
+Content-Type: application/json
+
+{
+  "action": "finish"
+}
+
+###
+
+# @name gameTaskProgress
+GET {{base}}/api/game/task/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name gameDetail
+GET {{base}}/api/game/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name gameHistory
+GET {{base}}/api/game/history?page=1&page_size=10
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name gameDelete
+DELETE {{base}}/api/game/1
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 组合模拟
+# ============================================================
+
+# @name portfolioNew
+POST {{base}}/api/portfolio/new
+Content-Type: application/json
+
+{
+  "name": "我的组合",
+  "capital": 100000
+}
+
+###
+
+# @name portfolioList
+GET {{base}}/api/portfolio/list?page=1&page_size=10
+
+###
+
+# @name portfolioSearch
+GET {{base}}/api/portfolio/search?q=600519&limit=8
+
+###
+
+# @name portfolioDetail
+GET {{base}}/api/portfolio/1
+
+###
+
+# @name portfolioRename
+PUT {{base}}/api/portfolio/1
+Content-Type: application/json
+
+{
+  "name": "核心池"
+}
+
+###
+
+# @name portfolioTradeBuy
+POST {{base}}/api/portfolio/1/trade
+Content-Type: application/json
+
+{
+  "code": "600519",
+  "side": "buy",
+  "amount": 50000
+}
+
+###
+
+# @name portfolioTradeSell
+POST {{base}}/api/portfolio/1/trade
+Content-Type: application/json
+
+{
+  "code": "600519",
+  "side": "sell",
+  "shares": 100
+}
+
+###
+
+# @name portfolioRefresh
+POST {{base}}/api/portfolio/1/refresh
+
+###
+
+# @name portfolioDelete
+DELETE {{base}}/api/portfolio/1
+
+###
+
+# ============================================================
+# 复盘日记
+# ============================================================
+
+# @name diarySave
+POST {{base}}/api/diary
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "date": "{{date}}",
+  "mood": "calm",
+  "rating": 3,
+  "market_note": "市场整体震荡，成交量萎缩",
+  "trade_note": "今日无操作，耐心等待信号",
+  "reflect": "需要改进追涨时的仓位管理",
+  "plan": "明日关注 600519 回调机会",
+  "tags": "观望,仓位管理",
+  "profit_pct": 0.5
+}
+
+###
+
+# @name diaryGet
+GET {{base}}/api/diary/entry/{{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryList
+GET {{base}}/api/diary/list?page=1&page_size=20
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryListFiltered
+GET {{base}}/api/diary/list?mood=calm&tag=仓位管理&page=1&page_size=10
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryDelete
+DELETE {{base}}/api/diary/entry/{{date}}
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryMoods
+GET {{base}}/api/diary/moods
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryProfitSeries
+GET {{base}}/api/diary/profit-series
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryAutoFill
+POST {{base}}/api/diary/auto-fill
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "date": "{{date}}"
+}
+
+###
+
+# @name diaryExport
+GET {{base}}/api/diary/export?fmt=json
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryExportMarkdown
+GET {{base}}/api/diary/export?fmt=md
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name diaryImport
+POST {{base}}/api/diary/import
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "rows": []
+}
+
+###
+
+# @name diaryClear
+DELETE {{base}}/api/diary
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 自选观察页签（曾涨停 / 可转债 / 集合竞价 / 美股 / 数字）
+# ============================================================
+
+# @name zengztPool
+GET {{base}}/api/zengzt/pool
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name cbVolumePool
+GET {{base}}/api/cb-volume/pool
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name cbVolumeBackfill
+POST {{base}}/api/cb-volume/backfill?force=true&days=45
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name auctionDates
+GET {{base}}/api/auction/dates
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name auctionSnapshot
+# 前端固定拉全量后本地排序/筛选，点表头不发请求
+GET {{base}}/api/auction/snapshot?date=&sort=gap_pct&limit=6000&order=desc
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name auctionCapture
+POST {{base}}/api/auction/capture
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name usMarketSnapshot
+GET {{base}}/api/us-market/snapshot
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name cryptoSnapshot
+GET {{base}}/api/crypto/snapshot
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 每日报告
+# ============================================================
+
+# @name reportsDays
+GET {{base}}/api/reports/days
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name reportsDay
+GET {{base}}/api/reports/days/2026-11-25
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name reportsContent
+# name 只接受纯文件名，不能带路径
+GET {{base}}/api/reports/content?date=2026-11-25&name=report.md
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name reportsSearch
+GET {{base}}/api/reports/search?q=涨停
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 情绪指数
+# ============================================================
+
+# @name sentimentIndex
+GET {{base}}/api/sentiment/index
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 用户管理（仅超级管理员 user:manage）
+# ============================================================
+
+# @name usersList
+GET {{base}}/api/users?page=1&page_size=20
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name roleOptions
+GET {{base}}/api/users/options/roles
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 国家队跟踪
+# ============================================================
+
+# @name ntOverview
+GET {{base}}/api/nt/overview
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name ntPositions
+GET {{base}}/api/nt/positions
+Authorization: Bearer {{adminToken}}
+
+###
+
+# @name ntLatestDate
+GET {{base}}/api/nt/latest-date
+Authorization: Bearer {{adminToken}}
+
+###
+
+# ============================================================
+# 日历
+# ============================================================
+
+# @name tradingDayCheck
+GET {{base}}/api/trading-day?date_={{date}}
+
+###
+
+# @name tradeCalendar
+GET {{base}}/api/trade-calendar?year=2024
