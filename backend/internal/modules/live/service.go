@@ -2,10 +2,14 @@ package live
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
 // THSAnomaly 是盘面异动解读条目（领域类型，隔离具体行情源）。
@@ -41,9 +45,16 @@ type Service struct {
 	telegraph *TelegraphSource
 	yesterday *YesterdaySource
 	now       func() time.Time
+	cache     *cache.Cache
 
 	thsChanges    func(ctx context.Context) ([]THSAnomaly, error)
 	thsPopularity func(ctx context.Context, limit int) ([]THSHotStock, error)
+}
+
+// WithCache 注入 Redis 缓存（未注入时退化为每次实时抓取）。
+func (s *Service) WithCache(c *cache.Cache) *Service {
+	s.cache = c
+	return s
 }
 
 // WithTHSSources 注入同花顺官方数据源（未注入时端点返回 503）。
@@ -89,16 +100,82 @@ func (s *Service) WithYesterday(y *YesterdaySource) *Service {
 }
 
 // Telegraph 返回财联社当日电报（带市场状态）。
+//
+// TTL 对齐 Python 版（@cached(ttl=30)）。市场状态随响应一起缓存，与另外两个 live 接口一致。
 func (s *Service) Telegraph(ctx context.Context, category, before string, pages int) (TelegraphResult, error) {
 	if s.telegraph == nil {
 		return TelegraphResult{}, apperr.New(502, 502, "财联社电报数据源未配置")
 	}
-	res, err := s.telegraph.Fetch(ctx, category, before, pages)
+	loader := func(loadCtx context.Context) (any, error) {
+		res, ferr := s.telegraph.Fetch(loadCtx, category, before, pages)
+		if ferr != nil {
+			return nil, ferr
+		}
+		res.N = MarketStatus(s.now())
+		return res, nil
+	}
+	res, err := getOrSetLive[TelegraphResult](s.cache,
+		cache.Key(liveCachePrefix, "telegraph", []string{category, before, strconv.Itoa(pages)}),
+		telegraphTTL, loader, ctx)
 	if err != nil {
 		return TelegraphResult{}, apperr.New(502, 502, "财联社电报获取失败: "+err.Error())
 	}
-	res.N = MarketStatus(s.now())
 	return res, nil
+}
+
+// 盘面接口缓存 key 前缀与按市场状态自适应的 TTL。
+//
+// TTL 对齐 Python 版（fight-for-stock/app/routers/live.py）：
+// changes=15s、yesterday-zt=60s。两个接口每次抓取东财本身就要约 0.6s，
+// 15s/60s 的缓存既能把绝大多数重复请求压到毫秒级，又不会让盘中数据明显滞后。
+const (
+	liveCachePrefix = "api:live"
+	changesTTL      = 15 * time.Second
+	yesterdayTTL    = 60 * time.Second
+	telegraphTTL    = 30 * time.Second
+)
+
+// getOrSetLive 读缓存或执行 loader，并把结果安全还原为具体类型。
+//
+// cache.GetOrSet 在「命中 Redis」时返回 JSON 反序列化后的 map[string]any，
+// 在「刚执行 loader」时返回 loader 给的原值。两种情况统一走一次 JSON 往返，
+// 保证调用方拿到的始终是同一种结构，不因命中与否而改变行为。
+func getOrSetLive[T any](c *cache.Cache, key string, ttl time.Duration,
+	loader func(context.Context) (any, error), ctx context.Context) (T, error) {
+	var zero T
+	if c == nil || !c.Available() {
+		anyV, err := loader(ctx)
+		if err != nil {
+			return zero, err
+		}
+		return toLiveValue[T](anyV)
+	}
+	anyV, err := c.GetOrSet(ctx, key, ttl, loader)
+	if err != nil {
+		return zero, err
+	}
+	return toLiveValue[T](anyV)
+}
+
+// toLiveValue 通过 JSON 往返把缓存值还原为具体类型。
+func toLiveValue[T any](v any) (T, error) {
+	var out T
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// yesterdayKeyTags 取缓存 key 的日期维度：显式 date 或当日（与抓取目标日一致）。
+func (s *Service) yesterdayKeyDate(date string) string {
+	if date != "" {
+		return date
+	}
+	return s.now().In(timeutil.CN).Format("20060102")
 }
 
 // YesterdayZT 返回昨日涨停今日表现（带市场状态）。
@@ -106,11 +183,21 @@ func (s *Service) YesterdayZT(ctx context.Context, date string) (YesterdayResult
 	if s.yesterday == nil {
 		return YesterdayResult{}, apperr.New(502, 502, "东财昨涨停数据源未配置")
 	}
-	res, err := s.yesterday.Fetch(ctx, date, 7)
+	// 与 Python 版一致：市场状态随响应一起缓存（N 在 loader 内计算）。
+	loader := func(loadCtx context.Context) (any, error) {
+		res, ferr := s.yesterday.Fetch(loadCtx, date, 7)
+		if ferr != nil {
+			return nil, ferr
+		}
+		res.N = MarketStatus(s.now())
+		return res, nil
+	}
+	res, err := getOrSetLive[YesterdayResult](s.cache,
+		cache.Key(liveCachePrefix, "yzt", []string{s.yesterdayKeyDate(date)}),
+		yesterdayTTL, loader, ctx)
 	if err != nil {
 		return YesterdayResult{}, apperr.New(502, 502, "东财昨日涨停表现获取失败: "+err.Error())
 	}
-	res.N = MarketStatus(s.now())
 	return res, nil
 }
 
@@ -159,11 +246,21 @@ func (s *Service) Changes(ctx context.Context, changeType string, filterST bool,
 	if s.changes == nil {
 		return ChangesResult{}, apperr.New(502, 502, "东财盘口异动数据源未配置")
 	}
-	res, err := s.changes.Fetch(ctx, changeType, filterST, limit)
+	// 与 Python 版一致：市场状态随响应一起缓存（N 在 loader 内计算）。
+	loader := func(loadCtx context.Context) (any, error) {
+		res, ferr := s.changes.Fetch(loadCtx, changeType, filterST, limit)
+		if ferr != nil {
+			return nil, ferr
+		}
+		res.N = MarketStatus(s.now())
+		return res, nil
+	}
+	res, err := getOrSetLive[ChangesResult](s.cache,
+		cache.Key(liveCachePrefix, "changes", []string{changeType, strconv.FormatBool(filterST), strconv.Itoa(limit)}),
+		changesTTL, loader, ctx)
 	if err != nil {
 		return ChangesResult{}, apperr.New(502, 502, "东财盘口异动获取失败: "+err.Error())
 	}
-	res.N = MarketStatus(s.now())
 	return res, nil
 }
 

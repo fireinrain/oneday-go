@@ -3,60 +3,107 @@ package nationaltm
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/nationaltm"
 
 	"github.com/labstack/echo/v5"
 
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 )
 
 // Handler 是国家投资 HTTP 处理器。
 type Handler struct {
-	svc  *nationaltm.Service
-	jobs *nationaltm.NTJobManager
+	svc   *nationaltm.Service
+	jobs  *nationaltm.NTJobManager
+	cache *cache.Cache
 }
 
-// NewHandler 创建处理器；jobs 可为 nil（后台任务端点返回 503）。
-func NewHandler(svc *nationaltm.Service, jobs *nationaltm.NTJobManager) *Handler {
-	return &Handler{svc: svc, jobs: jobs}
+// NewHandler 创建处理器；jobs 可为 nil（后台任务端点返回 503）；cache 可为 nil（退化为直查）。
+func NewHandler(svc *nationaltm.Service, jobs *nationaltm.NTJobManager, c *cache.Cache) *Handler {
+	return &Handler{svc: svc, jobs: jobs, cache: c}
+}
+
+// 缓存时长：聚合/列表数据源为落库同步（非实时行情），60s 足够；
+// 字典/元数据几乎不变，放宽到 300s。
+const (
+	ntAggregateTTL = 60 * time.Second
+	ntMetaTTL      = 300 * time.Second
+)
+
+// cached 读写缓存；cache 为 nil 时直接执行。
+func (h *Handler) cached(ctx context.Context, scope string, params map[string]any,
+	ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
+	if h.cache == nil {
+		return fn(ctx)
+	}
+	return h.cache.GetOrSet(ctx, cache.Key("api", scope, params), ttl, fn)
 }
 
 // Groups 处理 GET /api/nt/groups。
 func (h *Handler) Groups(c *echo.Context) error {
-	data, err := h.svc.Groups(c.Request().Context())
+	payload, err := h.cached(c.Request().Context(), "nt/groups", map[string]any{}, ntMetaTTL,
+		func(ctx context.Context) (any, error) {
+			data, ferr := h.svc.Groups(ctx)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return map[string]any{"groups": data}, nil
+		})
 	if err != nil {
 		return err
 	}
-	return httpx.Success(c, map[string]any{"groups": data})
+	return httpx.Success(c, payload)
 }
 
 // Statuses 处理 GET /api/nt/statuses。
 func (h *Handler) Statuses(c *echo.Context) error {
-	data, err := h.svc.Statuses(c.Request().Context())
+	payload, err := h.cached(c.Request().Context(), "nt/statuses", map[string]any{}, ntMetaTTL,
+		func(ctx context.Context) (any, error) {
+			data, ferr := h.svc.Statuses(ctx)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return map[string]any{"statuses": data}, nil
+		})
 	if err != nil {
 		return err
 	}
-	return httpx.Success(c, map[string]any{"statuses": data})
+	return httpx.Success(c, payload)
 }
 
 // ConfidenceLevels 处理 GET /api/nt/confidence-levels。
 func (h *Handler) ConfidenceLevels(c *echo.Context) error {
-	data, err := h.svc.ConfidenceLevels(c.Request().Context())
+	payload, err := h.cached(c.Request().Context(), "nt/confidence_levels", map[string]any{}, ntMetaTTL,
+		func(ctx context.Context) (any, error) {
+			data, ferr := h.svc.ConfidenceLevels(ctx)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return map[string]any{"levels": data}, nil
+		})
 	if err != nil {
 		return err
 	}
-	return httpx.Success(c, map[string]any{"levels": data})
+	return httpx.Success(c, payload)
 }
 
 // LatestDate 处理 GET /api/nt/latest-date。
 func (h *Handler) LatestDate(c *echo.Context) error {
-	data, err := h.svc.LatestDate(c.Request().Context())
+	payload, err := h.cached(c.Request().Context(), "nt/latest_date", map[string]any{}, ntMetaTTL,
+		func(ctx context.Context) (any, error) {
+			data, ferr := h.svc.LatestDate(ctx)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return map[string]any{"date": data}, nil
+		})
 	if err != nil {
 		return err
 	}
-	return httpx.Success(c, map[string]any{"date": data})
+	return httpx.Success(c, payload)
 }
 
 // Rank 处理 GET /api/nt/rank?limit=&sort_by=。
@@ -76,11 +123,19 @@ func (h *Handler) Rank(c *echo.Context) error {
 	if sortBy != "total_profit" && sortBy != "avg_profit_pct" {
 		return apperr.Validation("sort_by: 必须是 total_profit|avg_profit_pct")
 	}
-	data, err := h.svc.Rank(c.Request().Context(), limit, sortBy)
+	payload, err := h.cached(c.Request().Context(), "nt/rank",
+		map[string]any{"limit": limit, "sort_by": sortBy}, ntAggregateTTL,
+		func(ctx context.Context) (any, error) {
+			data, ferr := h.svc.Rank(ctx, limit, sortBy)
+			if ferr != nil {
+				return nil, ferr
+			}
+			return map[string]any{"ranks": data}, nil
+		})
 	if err != nil {
 		return err
 	}
-	return httpx.Success(c, map[string]any{"ranks": data})
+	return httpx.Success(c, payload)
 }
 
 // StockDetail 处理 GET /api/nt/detail/:ts_code。
@@ -106,9 +161,18 @@ func (h *Handler) History(c *echo.Context) error {
 
 // Overview 处理 GET /api/nt/overview。
 func (h *Handler) Overview(c *echo.Context) error {
-	data := h.svc.Overview(c.Request().Context(), c.QueryParam("group"), c.QueryParam("status"),
-		c.QueryParam("confidence"), c.QueryParam("holder"))
-	return httpx.Success(c, data)
+	group, status, confidence, holder := c.QueryParam("group"), c.QueryParam("status"),
+		c.QueryParam("confidence"), c.QueryParam("holder")
+	payload, err := h.cached(c.Request().Context(), "nt/overview",
+		map[string]any{"group": group, "status": status, "confidence": confidence, "holder": holder},
+		ntAggregateTTL,
+		func(ctx context.Context) (any, error) {
+			return h.svc.Overview(ctx, group, status, confidence, holder), nil
+		})
+	if err != nil {
+		return err
+	}
+	return httpx.Success(c, payload)
 }
 
 // Positions 处理 GET /api/nt/positions。
@@ -128,11 +192,24 @@ func (h *Handler) Positions(c *echo.Context) error {
 		}
 		pageSize = n
 	}
-	data := h.svc.Positions(c.Request().Context(),
-		c.QueryParam("group"), c.QueryParam("status"), c.QueryParam("search"),
-		page, pageSize, c.QueryParam("sort_by"), c.QueryParam("sort_dir"),
-		c.QueryParam("confidence"), c.QueryParam("holder"))
-	return httpx.Success(c, data)
+	group, status, search := c.QueryParam("group"), c.QueryParam("status"), c.QueryParam("search")
+	sortBy, sortDir, confidence := c.QueryParam("sort_by"), c.QueryParam("sort_dir"), c.QueryParam("confidence")
+	holder := c.QueryParam("holder")
+	payload, err := h.cached(c.Request().Context(), "nt/positions",
+		map[string]any{
+			"group": group, "status": status, "search": search,
+			"page": page, "page_size": pageSize,
+			"sort_by": sortBy, "sort_dir": sortDir,
+			"confidence": confidence, "holder": holder,
+		}, ntAggregateTTL,
+		func(ctx context.Context) (any, error) {
+			return h.svc.Positions(ctx, group, status, search,
+				page, pageSize, sortBy, sortDir, confidence, holder), nil
+		})
+	if err != nil {
+		return err
+	}
+	return httpx.Success(c, payload)
 }
 
 // HolderPortfolio 处理 GET /api/nt/holder-portfolio?holder=。
@@ -141,9 +218,17 @@ func (h *Handler) HolderPortfolio(c *echo.Context) error {
 	if holder == "" {
 		return apperr.Validation("holder: 必填")
 	}
-	data := h.svc.HolderPortfolio(c.Request().Context(), holder,
-		c.QueryParam("status"), c.QueryParam("confidence"))
-	return httpx.Success(c, data)
+	status, confidence := c.QueryParam("status"), c.QueryParam("confidence")
+	payload, err := h.cached(c.Request().Context(), "nt/holder_portfolio",
+		map[string]any{"holder": holder, "status": status, "confidence": confidence},
+		ntAggregateTTL,
+		func(ctx context.Context) (any, error) {
+			return h.svc.HolderPortfolio(ctx, holder, status, confidence), nil
+		})
+	if err != nil {
+		return err
+	}
+	return httpx.Success(c, payload)
 }
 
 // RepairStatus 处理 GET /api/nt/repair-status。

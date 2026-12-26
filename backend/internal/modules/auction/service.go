@@ -7,6 +7,7 @@ package auction
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -151,7 +152,6 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 		return nil, err
 	}
 
-	items := itemMaps(full["items"])
 	key := sortKey
 	if !sortKeys[key] {
 		key = "gap_pct"
@@ -163,7 +163,6 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 	if order == "asc" {
 		desc = false
 	}
-	sortItems(items, key, desc)
 
 	capN := limit
 	if capN < 1 {
@@ -172,6 +171,24 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 	if capN > 6000 {
 		capN = 6000
 	}
+
+	// 对齐 Python 版：路由层缓存「排序+截断后的完整响应」ttl=60s，
+	// key 覆盖 date/sort/order/limit 全部参数，命中时连排序与截断都不做。
+	// 内存不做上限约束：所需组合由前端实际排序方式决定，条目数量天然有限。
+	respKey := auctionSnapshotKey(d, key, desc, capN)
+	if s.cache != nil && s.cache.Available() {
+		var cached map[string]any
+		if s.cache.GetJSON(ctx, respKey, &cached) {
+			// 命中后 items 是 JSON 反序列化的 []any，统一还原为 []map[string]any，
+			// 保证对外返回类型与未命中路径一致。
+			cached["items"] = itemMaps(cached["items"])
+			return cached, nil
+		}
+	}
+
+	items := itemMaps(full["items"])
+	sortItems(items, key, desc)
+
 	short := make([]map[string]any, 0, capN)
 	for i, it := range items {
 		if i >= capN {
@@ -184,7 +201,23 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 		out[k] = v
 	}
 	out["items"] = short
+	if s.cache != nil && s.cache.Available() {
+		s.cache.SetJSON(ctx, respKey, out, auctionSnapshotTTL)
+	}
 	return out, nil
+}
+
+// auctionSnapshotTTL 是「排序后完整响应」的缓存时长，与 Python 版一致（60s）。
+// 采集成功后 capture 会失效 auction:day:* ，排序响应随之按 TTL 自然刷新。
+const auctionSnapshotTTL = 60 * time.Second
+
+// auctionSnapshotKey 是「某日某排序键某方向某 limit」的完整响应缓存 key。
+func auctionSnapshotKey(d, key string, desc bool, n int) string {
+	dir := "asc"
+	if desc {
+		dir = "desc"
+	}
+	return fmt.Sprintf("auction:snap:%s:%s:%s:%d", d, key, dir, n)
 }
 
 // daySnapshot 读取或构建某日的完整竞价结果并写入缓存（23h30m）。

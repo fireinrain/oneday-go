@@ -8,6 +8,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
@@ -20,6 +21,13 @@ type Service struct {
 	poolFetch      PoolFetcher
 	snapshotSource SnapshotSource
 	upReasonSource func(ctx context.Context) (map[string]string, error)
+	cache          *cache.Cache
+}
+
+// WithCache 注入 Redis 缓存。
+func (s *Service) WithCache(c *cache.Cache) *Service {
+	s.cache = c
+	return s
 }
 
 // WithUpReasonSource 注入涨停原因抓取器（财联社，仅当天有效）。
@@ -88,6 +96,31 @@ func NewService(st Store) *Service { return &Service{store: st, now: time.Now} }
 
 // Status 返回数据库状态。
 func (s *Service) Status(ctx context.Context) (map[string]any, error) {
+	// 数据池/K线统计与库大小属低频展示数据，缓存 60s 以摊掉偶发慢查询，
+	// 60s 滞后对「数据管理」查看场景无业务影响。
+	if s.cache != nil && s.cache.Available() {
+		var cached map[string]any
+		if s.cache.GetJSON(ctx, statusCacheKey, &cached) {
+			return cached, nil
+		}
+	}
+	out, err := s.status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cache != nil && s.cache.Available() {
+		s.cache.SetJSON(ctx, statusCacheKey, out, statusCacheTTL)
+	}
+	return out, nil
+}
+
+// statusCacheKey 与 statusCacheTTL 是数据状态接口的缓存参数。
+const (
+	statusCacheKey = "api:dataadmin:status"
+	statusCacheTTL = 60 * time.Second
+)
+
+func (s *Service) status(ctx context.Context) (map[string]any, error) {
 	poolDates, err := s.store.PoolDates(ctx)
 	if err != nil {
 		return nil, apperr.Internal(err)

@@ -235,7 +235,7 @@ func wireModules(in *infra) *moduleWiring {
 			WithKlineFetcher(ntKlines).WithSpotFetcher(ntQuotes)
 		w.ntSvc = ntSvc
 		w.mount(func(api *echo.Group) {
-			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, nationaltm.NewNTJobManager()), ntWriteMW...)
+			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, nationaltm.NewNTJobManager(), in.cache), ntWriteMW...)
 		})
 
 		changesSource := live.NewChangesSource(timeout, in.cfg.Network.FetchRetry, in.log)
@@ -254,6 +254,7 @@ func wireModules(in *infra) *moduleWiring {
 			})
 		hithinkClient := in.hithinkClient
 		liveSvc := live.NewService(in.store, changesSource).
+			WithCache(in.cache).
 			WithTelegraph(telegraphSource).
 			WithYesterday(yesterdaySource).
 			WithTHSSources(
@@ -549,7 +550,7 @@ func wireModules(in *infra) *moduleWiring {
 		klineMgr := dataadmin.NewKlineJobManager(in.store, klineFetch, time.Second).WithPoolFetcher(poolFetch)
 		w.mount(func(api *echo.Group) {
 			dataadminh.Register(api,
-				dataadminh.NewHandler(dataadmin.NewService(in.store).WithPoolFetcher(poolFetch).
+				dataadminh.NewHandler(dataadmin.NewService(in.store).WithCache(in.cache).WithPoolFetcher(poolFetch).
 					WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
 					dataadmin.NewBackupManager(in.db, in.store.DatabasePath()).SetDialect(in.store.Dialect()),
 					klineMgr),
