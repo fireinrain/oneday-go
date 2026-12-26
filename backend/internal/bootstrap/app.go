@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -37,11 +38,29 @@ type App struct {
 	Jobs   *jobs.CronScheduler
 	Server *httptransport.Server
 
+	// logCloser 关闭日志文件句柄；为 nil 表示只写 stdout。
+	logCloser io.Closer
+
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
 
 	shutdownOnce sync.Once
 	shutdownErr  error
+}
+
+// closeCloser 关闭可能为 nil 的 Closer，供启动失败时回收资源。
+func closeCloser(c io.Closer) {
+	if c != nil {
+		_ = c.Close()
+	}
+}
+
+// closeCloserErr 关闭可能为 nil 的 Closer，并把错误交给调用方汇总。
+func closeCloserErr(c io.Closer) error {
+	if c == nil {
+		return nil
+	}
+	return c.Close()
 }
 
 // New 加载配置并组装全部依赖。
@@ -56,10 +75,21 @@ func New(ctx context.Context) (*App, error) {
 		rootCancel()
 		return nil, err
 	}
-	log := logger.NewFromEnv()
+	log, logCloser := logger.New(logger.Config{
+		Level:       cfg.Log.Level,
+		Format:      cfg.Log.Format,
+		FileEnabled: cfg.Log.FileEnabled,
+		Dir:         cfg.Log.Dir,
+		Filename:    cfg.Log.Filename,
+		MaxSizeMB:   cfg.Log.MaxSizeMB,
+		MaxBackups:  cfg.Log.MaxBackups,
+	})
+	// 让各处 slog.Default() 兜底（cron/proxypool/hotrank/live/auth）也走同一日志器。
+	slog.SetDefault(log)
 
 	dbh, err := openDatabase(ctx, cfg)
 	if err != nil {
+		closeCloser(logCloser)
 		rootCancel()
 		return nil, err
 	}
@@ -76,6 +106,7 @@ func New(ctx context.Context) (*App, error) {
 	})
 	if err := authSvc.Init(ctx); err != nil {
 		_ = dbh.DB.Close()
+		closeCloser(logCloser)
 		rootCancel()
 		return nil, err
 	}
@@ -105,7 +136,8 @@ func New(ctx context.Context) (*App, error) {
 	return &App{
 		Config: cfg, Log: log, DB: dbh.DB, Market: in.market,
 		Cache: in.cache, Tasks: in.tasks, Jobs: in.scheduler, Server: server,
-		rootCtx: rootCtx, rootCancel: rootCancel,
+		logCloser: logCloser,
+		rootCtx:   rootCtx, rootCancel: rootCancel,
 	}, nil
 }
 
@@ -168,6 +200,10 @@ func (a *App) Shutdown(ctx context.Context) error {
 			if err := a.DB.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("关闭数据库: %w", err))
 			}
+		}
+		// 日志必须最后关闭：上面各步的告警还要写文件。
+		if err := closeCloserErr(a.logCloser); err != nil {
+			errs = append(errs, fmt.Errorf("关闭日志文件: %w", err))
 		}
 		a.shutdownErr = errors.Join(errs...)
 	})

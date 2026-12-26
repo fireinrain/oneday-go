@@ -84,3 +84,15 @@ max_retained_tasks = 1000     # 最多保留的任务记录数（只清理最旧
 # 同花顺官方金融数据服务 API Key（https://fuyao.aicubes.cn/admin/）
 # 留空时 /api/live/ths/* 返回 503。
 api_key = ""
+
+[log]
+# 结构化日志：stdout 与文件并存。
+# stdout 交给容器日志采集（docker logs）；文件由程序自行按大小轮转留存。
+level = "info"                # debug / info / warn / error
+format = "json"               # text / json（容器部署建议 json）
+file_enabled = true           # 关闭后只写 stdout
+# 日志目录；留空跟随数据目录，即 <data.dir>/logs（本地 backend/data/logs、容器 /app/data/logs）
+dir = ""
+filename = "oneday.log"
+max_size_mb = 2               # 单个日志文件上限（MB）
+max_backups = 2               # 归档文件数（不含活跃文件）：2 → 总计最多 3 个文件

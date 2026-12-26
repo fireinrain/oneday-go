@@ -140,7 +140,8 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 | `reports.dir` | `STOCK_REPORT_DIR` | 自动探测 |
 | `reports.github_*` | `GITHUB_REPO` / `GITHUB_BRANCH` / `GITHUB_TOKEN` | `fireinrain/fight-for-stock` / `master` |
 | 通达信服务器 | `TDX_ADDR` | 自动选择 |
-| 日志 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` |
+| 日志级别/格式 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `json` |
+| 日志文件 | `LOG_FILE_ENABLED` / `LOG_DIR` / `LOG_MAX_SIZE_MB` / `LOG_MAX_BACKUPS` | `true` / `<data>/logs` / `2` / `2` |
 | 配置文件路径 | `FFS_CONFIG` | `configs/config.toml` |
 
 ## 认证与权限
@@ -178,7 +179,7 @@ cd ../web
 npm run build                # vue-tsc --noEmit + vite build
 ```
 
-当前：`go test ./...` 46 个测试包全部通过。
+当前：`go test ./...` 56 个测试包全部通过。
 
 ## CI/CD
 

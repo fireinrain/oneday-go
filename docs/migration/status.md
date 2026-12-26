@@ -26,7 +26,7 @@ Python → Go 的业务迁移**主体已完成**，处于验收收尾阶段。
 cd backend
 gofmt -l .
 go vet ./...
-go test ./...                 # 46 个测试包
+go test ./...                 # 56 个测试包
 PG_TEST_DSN=... MYSQL_TEST_DSN=... go test -p 1 ./...   # 含真实数据库
 
 cd ../web

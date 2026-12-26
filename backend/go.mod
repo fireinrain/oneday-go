@@ -13,6 +13,7 @@ require (
 	github.com/labstack/echo/v5 v5.5.0
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/robfig/cron/v3 v3.0.1
+	github.com/themulle/lumberjack/v2 v2.6.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.45.0

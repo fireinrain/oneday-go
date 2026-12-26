@@ -35,7 +35,7 @@
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
 | 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 已确认处理；股东/历史成本字段标准化（K-044） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
-| 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 6 个 Cron Job（含竞价自动采集）；日更轻量组 9 步 + 重活组 10 步；代理池刷新按 D-026 不调度 |
+| 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill）；日更轻量组 9 步 + 重活组 10 步；代理池刷新每 30 分钟检查、距上次刷新 > 6 小时重拉（D-026） |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |
 | 数据库访问 | `data/db.py`, `store.py` | `platform/database` | — | 测试通过 | SQLite / PostgreSQL / MySQL 三方言 + 迁移与备份 |
 | 统一响应 / 错误 | `responses.py` | `shared/httpx` | — | 测试通过 | 信封格式保持一致 |

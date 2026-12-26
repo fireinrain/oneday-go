@@ -30,6 +30,26 @@ type Config struct {
 	Hithink   HithinkConfig   `toml:"hithink"`
 	Tasks     TasksConfig     `toml:"tasks"`
 	Auth      AuthConfig      `toml:"auth"`
+	Log       LogConfig       `toml:"log"`
+}
+
+// LogConfig 是结构化日志的输出配置。
+// stdout 与文件并存：stdout 交给容器采集，文件由程序自行轮转留存。
+type LogConfig struct {
+	// Level：debug / info / warn / error（默认 info）。
+	Level string `toml:"level"`
+	// Format：text / json（默认 text；容器部署建议 json）。
+	Format string `toml:"format"`
+	// FileEnabled 是否同时写日志文件（默认 true）。
+	FileEnabled bool `toml:"file_enabled"`
+	// Dir 是日志目录；为空时跟随数据目录（<data.dir>/logs）。
+	Dir string `toml:"dir"`
+	// Filename 是当前日志文件名（默认 oneday.log）。
+	Filename string `toml:"filename"`
+	// MaxSizeMB 是单文件大小上限（MB，默认 2）。
+	MaxSizeMB int `toml:"max_size_mb"`
+	// MaxBackups 是保留的归档文件数（不含活跃文件，默认 2 → 总文件数 3）。
+	MaxBackups int `toml:"max_backups"`
 }
 
 // ServerConfig 控制 HTTP 服务的监听与生命周期。
@@ -176,6 +196,14 @@ func Default() Config {
 			LoginIPMaxFails:  20,
 			LoginWindowSec:   900,
 		},
+		Log: LogConfig{
+			Level:       "info",
+			Format:      "json",
+			FileEnabled: true,
+			Filename:    "oneday.log",
+			MaxSizeMB:   2,
+			MaxBackups:  2,
+		},
 	}
 }
 
@@ -219,6 +247,26 @@ func LoadFile(path string) (*Config, error) {
 	const fetchRetryMax = 3
 	if cfg.Network.FetchRetry > fetchRetryMax {
 		cfg.Network.FetchRetry = fetchRetryMax
+	}
+
+	// 日志：目录默认跟随数据目录；文件大小与归档数做下限兜底。
+	if cfg.Log.Dir == "" && cfg.Data.Dir != "" {
+		cfg.Log.Dir = filepath.Join(cfg.Data.Dir, "logs")
+	}
+	if cfg.Log.Filename == "" {
+		cfg.Log.Filename = "oneday.log"
+	}
+	if cfg.Log.MaxSizeMB <= 0 {
+		cfg.Log.MaxSizeMB = 2
+	}
+	if cfg.Log.MaxBackups <= 0 {
+		cfg.Log.MaxBackups = 2
+	}
+	if cfg.Log.Format == "" {
+		cfg.Log.Format = "json"
+	}
+	if cfg.Log.Level == "" {
+		cfg.Log.Level = "info"
 	}
 	return &cfg, nil
 }
@@ -337,6 +385,33 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("STOCK_REPORT_DIR"); v != "" {
 		cfg.Reports.Dir = v
+	}
+	if v := os.Getenv("LOG_LEVEL"); v != "" {
+		cfg.Log.Level = v
+	}
+	if v := os.Getenv("LOG_FORMAT"); v != "" {
+		cfg.Log.Format = v
+	}
+	if v := os.Getenv("LOG_FILE_ENABLED"); v != "" {
+		switch strings.ToLower(v) {
+		case "0", "false", "no", "off":
+			cfg.Log.FileEnabled = false
+		default:
+			cfg.Log.FileEnabled = true
+		}
+	}
+	if v := os.Getenv("LOG_DIR"); v != "" {
+		cfg.Log.Dir = v
+	}
+	if v := os.Getenv("LOG_MAX_SIZE_MB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Log.MaxSizeMB = n
+		}
+	}
+	if v := os.Getenv("LOG_MAX_BACKUPS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Log.MaxBackups = n
+		}
 	}
 	if v := os.Getenv("GITHUB_REPO"); v != "" {
 		cfg.Reports.GitHubRepo = v

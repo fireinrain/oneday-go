@@ -113,7 +113,16 @@ Service → Handler → 路由 → 测试 → 行为对照。
 环境变量 > `configs/config.toml` > 默认值。关键变量：
 `FFS_CONFIG`、`SERVER_ADDR`、`STOCK_DATA_DIR`、`STOCK_DATABASE_URL`、
 `ADMIN_EMAIL`、`ADMIN_PASSWORD`、`CORS_ALLOW_ORIGINS`、`TDX_ADDR`、
-`HITHINK_API_KEY`、`LOG_LEVEL`、`LOG_FORMAT`。
+`HITHINK_API_KEY`、`LOG_LEVEL`、`LOG_FORMAT`、`LOG_FILE_ENABLED`、`LOG_DIR`、
+`LOG_MAX_SIZE_MB`、`LOG_MAX_BACKUPS`。
+
+## 日志
+
+- stdout 与文件并存：stdout 交给容器采集（`docker logs`），文件由程序自行留存。
+- 文件按大小轮转：默认单文件 2MB、保留 2 个归档，即「1 个活跃 + 2 个归档 = 最多 3 个文件」。
+- 目录默认 `<data>/logs`（本地 `backend/data/logs`、容器 `/app/data/logs`）。
+- 文件不可创建/不可写时自动降级为仅 stdout，不阻断启动。
+- 装配完成后调用 `slog.SetDefault`，使各模块 `slog.Default()` 兜底日志同样入文件。
 
 ## 数据库
 
