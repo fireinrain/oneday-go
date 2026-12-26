@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   api,
   type FFRow,
@@ -19,6 +19,8 @@ import { isAdmin } from '../auth'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
+import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
+import { curveSlope, slopeFalling, slopeStrength } from '../alerts/slope'
 
 const c = usePalette()
 
@@ -353,9 +355,51 @@ async function loadRealtime() {
   try {
     rt.value = await api.ffRealtime()
     rtErr.value = ''
+    checkFundTrend()
   } catch (e: any) {
     rtErr.value = e?.message
   }
+}
+
+// ---------------------------------------------------------------- 资金走势报警
+// 主力 / 大单净流入曲线「最新一段」明显下坡 → 文字 + 语音提醒「主力出逃，注意风险」。
+// 斜率算法见 alerts/slope.ts：尾部 6 点加权线性回归 + 残差噪声校验，
+// 避免 1 分钟级别的抖动把报警刷成噪声。休市/停更数据（曲线不动）直接跳过。
+const FUND_TREND_LINES = [
+  { field: 'main' as const, key: 'fund:main', name: '主力净流入' },
+  { field: 'large' as const, key: 'fund:large', name: '大单净流入' },
+]
+
+const fundTrendNote = computed(() => trendNoteOf('fund'))
+
+onBeforeUnmount(() => clearTrendNotes(FUND_TREND_LINES.map((l) => l.key)))
+
+function checkFundTrend() {
+  if (rtStatus.value !== 'open') return
+  const rows = rt.value?.rows || []
+  if (rows.length < 4) return
+  const times = rows.map((r) => r.time.slice(11, 16))
+  const pings: TrendPing[] = []
+  for (const line of FUND_TREND_LINES) {
+    const vals = rows.map((r) => r[line.field])
+    const s = curveSlope(vals, times, { window: 5 })
+    const falling = slopeFalling(s)
+    if (falling) {
+      const strength = slopeStrength(s.norm)
+      const delta = s.delta / 1e8
+      pings.push({
+        key: line.key,
+        name: line.name,
+        falling: true,
+        strength,
+        value: s.last == null ? null : +(s.last / 1e8).toFixed(2),
+        detail: `近 ${s.n} 分钟${delta >= 0 ? '增加' : '回落'} ${delta.toFixed(2)} 亿`,
+      })
+    } else {
+      pings.push({ key: line.key, name: line.name, falling: false, strength: 0, value: null, detail: '' })
+    }
+  }
+  marketTrendAlert('fund', pings)
 }
 
 // 动态间隔（盘中快、收盘慢）必须用递归 setTimeout，setInterval 改不了周期；
@@ -757,6 +801,9 @@ yAxis: [
           <span v-if="rt" class="tag" :class="'status-' + rtStatus">{{ rtStatusLabel }}</span>
           <span v-if="rtErr" class="up" style="font-size: 12px">{{ rtErr }}</span>
         </div>
+      </div>
+      <div v-if="fundTrendNote.trim()" class="trend-banner down">
+        {{ fundTrendNote }}
       </div>
       <EChart v-if="rt && rt.rows.length" :option="rtOption" height="320px" />
       <p v-else class="muted" style="padding: 10px 0 4px; font-size: 13px">

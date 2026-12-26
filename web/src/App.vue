@@ -220,7 +220,7 @@ onMounted(() => {
   })
   checkMobile()
   window.addEventListener('resize', checkMobile)
-  // 预警判定是纯前端的：页面打开时每 6s 跑一轮，切回标签页立刻补一轮。
+  // 预警判定是纯前端的：页面打开时每 5s 跑一轮，切回标签页立刻补一轮。
   // 只启动一次（模块内部幂等），与登录状态无关——游客没有规则，扫描会直接跳过。
   startAlertEngine()
 })
@@ -378,7 +378,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-    <!-- 全站预警中心：规则存浏览器本地，页面打开时每 6s 判定 + 铃铛/未读/提示音/桌面通知 -->
+    <!-- 全站预警中心：规则存浏览器本地，页面打开时每 5s 判定 + 铃铛/未读/提示音/桌面通知 -->
     <AlertCenter />
     <KlineSwitchHost />
   </div>

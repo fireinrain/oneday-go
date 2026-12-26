@@ -166,7 +166,7 @@ const wlImportTotalCount = computed(() =>
   (wlImportPreview.value?.rows || []).length,
 )
 
-// ---- 预警规则（纯前端：规则存本机浏览器，页面打开时每 6s 判定）----
+// ---- 预警规则（纯前端：规则存本机浏览器，页面打开时每 5s 判定）----
 // 每只票可以挂多条条件；判定口径、重复策略、存储都在 src/alerts/localAlerts.ts。
 // 触发记录与未读红点在右下角「预警中心」（App.vue 的 AlertCenter）。
 const wlAlertModal = ref<WatchlistItem | null>(null)
@@ -1199,7 +1199,7 @@ onMounted(() => {
           <h3 style="margin: 0">
             {{ wlAlertModal.name || wlAlertModal.code }}
             <span class="muted">{{ wlAlertModal.code }}</span>
-            <span class="muted" style="font-size: 12px; margin-left: 8px">本机浏览器盯盘 · 页面打开时每 6s 判定</span>
+            <span class="muted" style="font-size: 12px; margin-left: 8px">本机浏览器盯盘 · 页面打开时每 5s 判定</span>
           </h3>
           <button class="ghost" @click="wlAlertModal = null">关闭</button>
         </div>
@@ -1327,7 +1327,7 @@ onMounted(() => {
           </template>
 
           <p class="muted" style="font-size: 11px; margin-top: 8px">
-            判定在浏览器里跑：页面打开时每 6 秒一次，切到后台标签页会被浏览器降到约 1 分钟。
+            判定在浏览器里跑：页面打开时每 5 秒一次，切到后台标签页会被浏览器降到约 1 分钟。
             关闭页面或关掉浏览器就不再提醒；规则、触发记录、提示音、语音播报与桌面通知都由右下角「🔔 预警中心」管理。
             均线与 N 日新高新低用日线接口在本地计算，休市调规则可点「立即检测」。
           </p>

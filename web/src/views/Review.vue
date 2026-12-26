@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { api, type EmotionPoint, type IndicesMinute, type Overview } from '../api'
 import EChart from '../components/EChart.vue'
@@ -10,6 +10,8 @@ import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
+import { curveSlope, slopeFalling } from '../alerts/slope'
 
 const route = useRoute()
 
@@ -40,10 +42,49 @@ async function loadIndices() {
   try {
     indMinute.value = await api.indicesMinute()
     indErr.value = ''
+    checkIndexTrend()
   } catch (e: any) {
     indErr.value = e?.message
   }
 }
+
+// ---------------------------------------------------------------- 指数分时报警
+// 三大指数的分时涨跌幅「最新一段」明显下坡 → 文字 + 语音提醒「指数分时走弱」。
+// 与资金走势报警共用斜率算法（adds/slope.ts 尾部 6 点回归 + 噪声校验），
+// 但文案前缀与开关独立，用户能明确分辨是哪一路在报警。
+function checkIndexTrend() {
+  if (indMinute.value?.market_status !== 'open') return
+  const items = indMinute.value?.items || []
+  const pings: TrendPing[] = []
+  for (const it of items) {
+    const rows = it.rows || []
+    if (rows.length < 4) continue
+    const times = rows.map((r) => r.t)
+    const vals = rows.map((r) => r.pct)
+    const s = curveSlope(vals, times, { window: 5 })
+    if (slopeFalling(s)) {
+      pings.push({
+        key: `index:${it.code}`,
+        name: it.name,
+        falling: true,
+        strength: 0,
+        value: s.last,
+        detail: `近 ${s.n} 分钟回落 ${s.delta >= 0 ? '+' : ''}${s.delta.toFixed(2)}%`,
+      })
+    } else {
+      pings.push({ key: `index:${it.code}`, name: it.name, falling: false, strength: 0, value: s.last, detail: '' })
+    }
+  }
+  marketTrendAlert('index', pings)
+}
+
+const indexTrendNote = computed(() => trendNoteOf('index'))
+
+onBeforeUnmount(() => {
+  // 离开复盘页就把指数分时的提示条撤掉，免得下次进来还挂着上一次的下坡提醒
+  const keys = (indMinute.value?.items || []).map((it) => `index:${it.code}`)
+  clearTrendNotes(keys)
+})
 
 // 页面隐藏时停轮询，恢复可见时立刻补一次（见 composables/usePoll.ts）。
 // 指数 10s 一次最费电，后台标签页里跑纯属浪费。
