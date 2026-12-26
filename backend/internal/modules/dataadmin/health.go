@@ -2,6 +2,7 @@ package dataadmin
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 
@@ -48,7 +49,10 @@ func (s *Service) Health(ctx context.Context) (map[string]any, error) {
 
 	ref := today
 	if open, err := s.store.IsTradingDay(ctx, ref); err != nil || open == nil || !*open {
-		if prev, _ := s.store.PrevTradingDay(ctx, ref); prev != "" {
+		prev, perr := s.store.PrevTradingDay(ctx, ref)
+		if perr != nil {
+			slog.Default().Warn("健康检查: 读取上一交易日失败", "date", ref, "error", perr)
+		} else if prev != "" {
 			ref = prev
 		}
 	}

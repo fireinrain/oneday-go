@@ -365,7 +365,7 @@ func (s *Service) Days(ctx context.Context) (map[string]any, error) {
 		"total_reports": len(rows),
 		"latest":        latest,
 		"source":        source,
-		"missing":       s.missingDays(present),
+		"missing":       s.missingDays(ctx, present),
 	}, nil
 }
 
@@ -572,9 +572,9 @@ func (s *Service) Search(ctx context.Context, q string, limit int) (map[string]a
 }
 
 // missingDays 返回最近应有却缺失的复盘日期（新 → 旧）。
-func (s *Service) missingDays(present map[string]bool) []map[string]any {
+func (s *Service) missingDays(ctx context.Context, present map[string]bool) []map[string]any {
 	out := make([]map[string]any, 0)
-	for _, d := range s.expectedDates(missingLookback, s.now()) {
+	for _, d := range s.expectedDates(ctx, missingLookback, s.now()) {
 		if present[d] {
 			continue
 		}
@@ -594,14 +594,14 @@ func (s *Service) missingDays(present map[string]bool) []map[string]any {
 
 // expectedDates 返回最近 lookback 个「本应有报告」的交易日（新 → 旧）。
 // 交易日当天需过 15:30 才算应有报告。
-func (s *Service) expectedDates(lookback int, now time.Time) []string {
+func (s *Service) expectedDates(ctx context.Context, lookback int, now time.Time) []string {
 	now = now.In(timeutil.CN)
 	today := now.Format(timeutil.DateLayout)
-	includeToday := now.Hour()*100+now.Minute() >= reportDeadlineHM && s.isOpenDay(now)
+	includeToday := now.Hour()*100+now.Minute() >= reportDeadlineHM && s.isOpenDay(ctx, now)
 
 	raw := make([]string, 0, lookback+1)
 	if s.st != nil {
-		if days, err := s.st.RecentTradingDays(context.Background(), today, lookback+1); err == nil {
+		if days, err := s.st.RecentTradingDays(ctx, today, lookback+1); err == nil {
 			raw = days
 		}
 	}
@@ -634,9 +634,9 @@ func (s *Service) expectedDates(lookback int, now time.Time) []string {
 }
 
 // isOpenDay 以 trade_calendar 为准，未收录时退回周一~周五。
-func (s *Service) isOpenDay(t time.Time) bool {
+func (s *Service) isOpenDay(ctx context.Context, t time.Time) bool {
 	if s.st != nil {
-		if open, err := s.st.IsTradingDay(context.Background(), t.Format(timeutil.DateLayout)); err == nil && open != nil {
+		if open, err := s.st.IsTradingDay(ctx, t.Format(timeutil.DateLayout)); err == nil && open != nil {
 			return *open
 		}
 	}

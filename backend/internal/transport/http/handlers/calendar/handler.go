@@ -10,6 +10,8 @@ package calendar
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -52,7 +54,9 @@ func (h *Handler) ensureYear(ctx context.Context, year int) {
 	if err != nil || len(dates) == 0 {
 		return
 	}
-	_, _ = h.cal.SaveTradeCalendar(ctx, dates)
+	if _, err := h.cal.SaveTradeCalendar(ctx, dates); err != nil {
+		slog.Warn("交易日历写入失败，本次沿用工作日近似", "year", year, "error", err)
+	}
 }
 
 // TradingDay 处理 GET /api/trading-day?date=YYYYMMDD。
@@ -126,9 +130,13 @@ func (h *Handler) TradeCalendar(c *echo.Context) error {
 	return httpx.Success(c, payload)
 }
 
-func (h *Handler) cached(ctx context.Context, key string, ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
+func (h *Handler) cached(ctx context.Context, key string, ttl time.Duration, fn func(context.Context) (any, error)) (json.RawMessage, error) {
 	if h.cache == nil {
-		return fn(ctx)
+		v, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
 	}
-	return h.cache.GetOrSet(ctx, key, ttl, fn)
+	return h.cache.GetOrSetJSON(ctx, key, ttl, fn)
 }

@@ -79,7 +79,7 @@ func (s *Store) DeletePortfolio(ctx context.Context, id int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	for _, q := range []string{
 		`DELETE FROM portfolio_position WHERE portfolio_id = ?`,
@@ -133,6 +133,39 @@ func (s *Store) SetPortfolioPositionPrice(ctx context.Context, pid int64, code s
 		`UPDATE portfolio_position SET last_price = ?, last_date = ?
 		 WHERE portfolio_id = ? AND code = ?`, price, date, pid, code)
 	return err
+}
+
+// PortfolioPositionPrice 是一条待批量更新的持仓最新价。
+type PortfolioPositionPrice struct {
+	PortfolioID int64
+	Code        string
+	Price       *float64
+	Date        *string
+}
+
+// SetPortfolioPositionPrices 在一个事务里批量更新多个持仓的最新价/日期。
+func (s *Store) SetPortfolioPositionPrices(ctx context.Context, items []PortfolioPositionPrice) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackTx(tx)
+	stmt, err := tx.PrepareContext(ctx,
+		`UPDATE portfolio_position SET last_price = ?, last_date = ?
+		 WHERE portfolio_id = ? AND code = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, it := range items {
+		if _, err := stmt.ExecContext(ctx, it.Price, it.Date, it.PortfolioID, it.Code); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // RemovePortfolioPosition 删除持仓。

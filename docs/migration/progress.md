@@ -692,3 +692,56 @@ trading days: 243 (last 20261223)
 
 - 逻辑导出为单线程逐表读取；大数据量下比 SQLite 文件快照慢，但无需外部工具。
 - 生产库整库的逻辑导出时间尚未压测。
+
+
+## 2026-12-27（第一百三十二轮：后端性能与生命周期优化 1~11 条）
+
+### 已完成
+
+- 按后端审查清单落地第 1~11 条（详见 `docs/audit/technical-debt.md` 第 4 节）：
+  - 日线批量查询 `store/klinebatch.go`（`KlineCloseAndNext` / `KlineMaxDate` / `KlineRecent` /
+    `LatestKlineMany`），选股/策略/小游戏/回测/跟踪不再逐只拉全量历史；
+  - 国家队 VWAP 记忆化、批量成本更新、批量基础信息 upsert；
+  - `SaveDailyKline` 走统一 `upsertGrouped`，批量写 SQL 列集合稳定；
+  - 组合刷新批量取价 + 事务回写；涨停跟踪入池三查询合为批量；
+  - 竞价验证批量取数 + `NextOpenDaysMap` 一次推导；`report` 缺报计算透传请求 ctx；
+  - `KlineJobManager` / `BackupManager` / `NTJobManager` 接入 `SetRootContext` + `Shutdown`，
+    bootstrap 停机统一等待；`NTJobManager` 任务表仅留最近 50 条已结束任务；
+  - auth `ResolveToken` 主体短缓存（30s）及登出/改密/改用户即失效；
+  - `cache.GetOrSetJSON` 原始字节缓存，10 个 handler 接入；备份回退路径改流式复制。
+- 新增单测：`store/klinebatch_test.go`、`cache_test.go`（`GetOrSetJSON`）、
+  `auth/cache_test.go`（查询次数与失效）、`nationaltm/ntjob_test.go`（Shutdown 与有界）。
+
+### 验证
+
+- `gofmt -l internal` 无输出；`go build ./...`、`go vet ./...`、`go test ./...` 全部通过。
+
+### 备注
+
+- 第 12~15 条（巨型文件/map 泛滥、抓取重试重复、错误吞掉、日更串行）只记录不处理。
+- 本轮改动未提交，等待确认后提交；`klinejob` 串行抓取并发化未做（依赖上游限流评估）。
+
+
+## 2026-12-27（第一百三十三轮：技术债第 14 条，收敛错误吞掉）
+
+### 已完成
+
+- 按 `docs/audit/technical-debt.md` 4.3 节，收敛写库、外部请求、文件操作相关的错误忽略点，
+  非测试代码 `_ =` / `, _ :=` 从 186 处降到 61 处（剩余为类型断言、展示字段解析兜底、资源 Close、
+  已注释的 `sql.ErrTxDone` 等可接受类别）：
+  - 调度元数据/抓取标记：`jobs/market.go`、`auction/capture.go`、`cbvolume/detect.go`、`dataadmin/service.go`
+    等改为带日志助手，失败记录 Warn；
+  - 数据库写入：池写入、榜单落库、涨停原因、日历写入等失败返回错误或记录 Warn；
+  - 外部数据源：降级链失败记录原因；小游戏/回测/复盘/策略的懒补日线失败记录 Warn 后继续；
+  - 文件操作：备份打包读写/Close/schema 导出/manifest 序列化失败改为任务失败，清理失败记录日志；
+  - 新增 `store.rollbackTx` 统一事务回滚，`sql.ErrTxDone` 外的失败记录 Warn；
+  - `httpx` 错误响应写出失败、缓存失效失败、JSON 元数据解析失败、读库降级均留痕。
+- 文档：`docs/audit/technical-debt.md` 新增 4.3 节并更新 4.2 第 14 条状态。
+
+### 验证
+
+- `gofmt -l internal` 无输出；`go build ./...`、`go vet ./...`、`go test ./...` 全部通过。
+
+### 备注
+
+- 本轮仅处理第 14 条，第 12、13、15 条不动；改动未提交。

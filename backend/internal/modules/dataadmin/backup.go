@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
@@ -64,6 +65,11 @@ type BackupManager struct {
 	now     func() time.Time
 	keep    time.Duration
 	dialect database.Dialect
+
+	// rootCtx 由 SetRootContext 注入；Shutdown 时取消并等待后台任务。
+	rootCtx context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 // NewBackupManager 创建管理器，并在启动时清空备份目录（幂等）。
@@ -74,10 +80,58 @@ func NewBackupManager(db *sql.DB, dbPath string) *BackupManager {
 		now:     time.Now,
 		keep:    60 * time.Minute,
 		dialect: database.SQLiteDialect(),
+		rootCtx: context.Background(),
 	}
-	_ = os.RemoveAll(m.dir)
-	_ = os.MkdirAll(m.dir, 0o755)
+	if err := os.RemoveAll(m.dir); err != nil {
+		slog.Default().Warn("备份目录清理失败", "dir", m.dir, "error", err)
+	}
+	if err := os.MkdirAll(m.dir, 0o755); err != nil {
+		slog.Default().Warn("备份目录创建失败，备份任务启动时会再次重试", "dir", m.dir, "error", err)
+	}
 	return m
+}
+
+// SetRootContext 注入应用 root Context；取消它会中断进行中的备份。
+func (m *BackupManager) SetRootContext(ctx context.Context) *BackupManager {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	m.rootCtx, m.cancel = context.WithCancel(ctx)
+	m.mu.Unlock()
+	return m
+}
+
+func (m *BackupManager) workerContext() context.Context {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rootCtx == nil {
+		return context.Background()
+	}
+	return m.rootCtx
+}
+
+// Shutdown 取消进行中的备份并等待后台 goroutine 退出（或 ctx 到期）。
+func (m *BackupManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	if m.cancel != nil {
+		m.cancel()
+	}
+	if m.state != nil && !m.state.Finished {
+		m.state.Cancelled = true
+	}
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // SetDialect 设置数据库方言（非 SQLite 时走逻辑导出）。
@@ -108,8 +162,9 @@ func (m *BackupManager) Start(_ context.Context) map[string]any {
 	m.mu.Unlock()
 
 	if old != nil && old.tmpdir != "" {
-		_ = os.RemoveAll(old.tmpdir)
+		removeTempDir(old.tmpdir)
 	}
+	m.wg.Add(1)
 	go m.worker(st)
 	return map[string]any{"task_id": st.TaskID, "status": "running"}
 }
@@ -163,7 +218,7 @@ func (m *BackupManager) Release(taskID string) {
 	defer m.mu.Unlock()
 	if m.state != nil && m.state.TaskID == taskID {
 		if m.state.tmpdir != "" {
-			_ = os.RemoveAll(m.state.tmpdir)
+			removeTempDir(m.state.tmpdir)
 		}
 		m.state = nil
 	}
@@ -177,7 +232,7 @@ func (m *BackupManager) liveLocked(taskID string) (*backupState, error) {
 	}
 	if st.Finished && m.now().Sub(st.Created) > m.keep {
 		if st.tmpdir != "" {
-			_ = os.RemoveAll(st.tmpdir)
+			removeTempDir(st.tmpdir)
 		}
 		m.state = nil
 		return nil, ErrBackupNotFound
@@ -186,7 +241,8 @@ func (m *BackupManager) liveLocked(taskID string) (*backupState, error) {
 }
 
 func (m *BackupManager) worker(st *backupState) {
-	ctx := context.Background()
+	defer m.wg.Done()
+	ctx := m.workerContext()
 	tmpdir := filepath.Join(m.dir, st.TaskID)
 	if err := os.MkdirAll(tmpdir, 0o755); err != nil {
 		m.fail(st, err.Error(), 0)
@@ -196,15 +252,22 @@ func (m *BackupManager) worker(st *backupState) {
 	st.tmpdir = tmpdir
 	m.mu.Unlock()
 
+	if ctx.Err() != nil {
+		m.fail(st, "已取消", 0)
+		return
+	}
 	if m.dialect.Name() == "sqlite" {
 		snapshot := filepath.Join(tmpdir, "stock.db")
-		_ = os.Remove(snapshot)
+		if err := os.Remove(snapshot); err != nil && !os.IsNotExist(err) {
+			m.fail(st, "清理旧快照失败: "+err.Error(), 0)
+			return
+		}
 		if err := m.snapshot(snapshot); err != nil {
-			// 快照失败时把 .db/-wal/-shm 原样打包，至少能拿到原始文件。
+			// 快照失败时把 .db/-wal/-shm 原样打包，至少能拿到原始文件（流式复制，不整文件读入内存）。
 			for _, suffix := range []string{"", "-wal", "-shm"} {
 				src := m.dbPath + suffix
-				if data, rerr := os.ReadFile(src); rerr == nil {
-					_ = os.WriteFile(filepath.Join(tmpdir, filepath.Base(src)), data, 0o644)
+				if rerr := copyFileStream(src, filepath.Join(tmpdir, filepath.Base(src))); rerr != nil && !os.IsNotExist(rerr) {
+					continue
 				}
 			}
 		}
@@ -225,7 +288,11 @@ func (m *BackupManager) worker(st *backupState) {
 
 	stamp := m.now().Format("20060102_1504")
 	zipPath := filepath.Join(tmpdir, "stock_backup_"+stamp+".zip")
-	entries, _ := os.ReadDir(tmpdir)
+	entries, err := os.ReadDir(tmpdir)
+	if err != nil {
+		m.fail(st, "读取备份临时目录失败: "+err.Error(), 0)
+		return
+	}
 	files := make([]string, 0, len(entries))
 	rawSize := int64(0)
 	for _, e := range entries {
@@ -256,16 +323,19 @@ func (m *BackupManager) worker(st *backupState) {
 
 	moved := int64(0)
 	cancelled := false
+	var packErr error
 	buf := make([]byte, 1<<20)
 	for _, path := range files {
 		f, err := os.Open(path)
 		if err != nil {
-			continue
+			packErr = fmt.Errorf("打开待打包文件 %s: %w", filepath.Base(path), err)
+			break
 		}
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: filepath.Base(path), Method: zip.Deflate})
 		if err != nil {
-			f.Close()
-			continue
+			f.Close() // 只读句柄，关闭失败不影响后续错误上报
+			packErr = fmt.Errorf("写入 zip 头 %s: %w", filepath.Base(path), err)
+			break
 		}
 		for {
 			if m.isCancelled(st) {
@@ -275,7 +345,7 @@ func (m *BackupManager) worker(st *backupState) {
 			n, rerr := f.Read(buf)
 			if n > 0 {
 				if _, werr := w.Write(buf[:n]); werr != nil {
-					cancelled = true
+					packErr = fmt.Errorf("写入 zip 内容 %s: %w", filepath.Base(path), werr)
 					break
 				}
 				moved += int64(n)
@@ -285,24 +355,36 @@ func (m *BackupManager) worker(st *backupState) {
 				break
 			}
 			if rerr != nil {
+				packErr = fmt.Errorf("读取待打包文件 %s: %w", filepath.Base(path), rerr)
 				break
 			}
 		}
-		f.Close()
-		if cancelled {
+		f.Close() // 只读句柄，关闭失败无业务影响
+		if cancelled || packErr != nil {
 			break
 		}
 	}
-	_ = zw.Close()
-	_ = out.Close()
+	if err := zw.Close(); err != nil && packErr == nil && !cancelled {
+		packErr = fmt.Errorf("关闭 zip 失败: %w", err)
+	}
+	if err := out.Close(); err != nil && packErr == nil && !cancelled {
+		packErr = fmt.Errorf("关闭备份文件失败: %w", err)
+	}
 
 	if cancelled {
-		_ = os.RemoveAll(tmpdir)
+		removeTempDir(tmpdir)
 		m.fail(st, "已取消", 0)
 		return
 	}
+	if packErr != nil {
+		removeTempDir(tmpdir)
+		m.fail(st, packErr.Error(), 0)
+		return
+	}
 	for _, path := range files {
-		_ = os.Remove(path)
+		if err := os.Remove(path); err != nil {
+			slog.Default().Debug("清理已打包的临时文件失败", "path", path, "error", err)
+		}
 	}
 	info, err := os.Stat(zipPath)
 	if err != nil {
@@ -345,8 +427,10 @@ func (m *BackupManager) logicalDump(ctx context.Context, dir string) error {
 		return err
 	}
 	defer out.Close()
-	_, _ = fmt.Fprintf(out, "-- oneday-go logical backup\n-- dialect: %s\n-- created: %s\n\n",
-		m.dialect.Name(), m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout))
+	if _, err := fmt.Fprintf(out, "-- oneday-go logical backup\n-- dialect: %s\n-- created: %s\n\n",
+		m.dialect.Name(), m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)); err != nil {
+		return fmt.Errorf("写入 data.sql 头失败: %w", err)
+	}
 
 	total := 0
 	for i, table := range tables {
@@ -362,22 +446,30 @@ func (m *BackupManager) logicalDump(ctx context.Context, dir string) error {
 
 	fsys := backupSchemaFS(m.dialect)
 	if fsys != nil {
-		_ = fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".sql") {
+		if err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".sql") {
 				return nil
 			}
 			body, rerr := fs.ReadFile(fsys, path)
 			if rerr != nil {
-				return nil
+				return fmt.Errorf("读取内嵌 schema %s: %w", path, rerr)
 			}
 			return os.WriteFile(filepath.Join(dir, "schema_"+filepath.Base(path)), body, 0o644)
-		})
+		}); err != nil {
+			return fmt.Errorf("导出 schema 文件失败: %w", err)
+		}
 	}
 
-	manifest, _ := json.MarshalIndent(map[string]any{
+	manifest, err := json.MarshalIndent(map[string]any{
 		"dialect": m.dialect.Name(), "tables": len(tables), "rows": total,
 		"created_at": m.now().In(timeutil.CN).Format(timeutil.DateTimeLayout),
 	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("生成 manifest.json 失败: %w", err)
+	}
 	return os.WriteFile(filepath.Join(dir, "manifest.json"), manifest, 0o644)
 }
 
@@ -482,7 +574,28 @@ func (m *BackupManager) snapshot(dst string) error {
 func (m *BackupManager) isCancelled(st *backupState) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return st.Cancelled
+	if st.Cancelled {
+		return true
+	}
+	return m.rootCtx != nil && m.rootCtx.Err() != nil
+}
+
+// copyFileStream 把 src 流式复制到 dst（不整文件读入内存）。
+func copyFileStream(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close() // 复制已失败，关闭错误不再覆盖原始错误
+		return err
+	}
+	return out.Close()
 }
 
 func (m *BackupManager) setProgress(st *backupState, progress int) {
@@ -502,7 +615,7 @@ func (m *BackupManager) fail(st *backupState, msg string, progress int) {
 	st.Error = &msg
 	st.Progress = progress
 	if st.tmpdir != "" {
-		_ = os.RemoveAll(st.tmpdir)
+		removeTempDir(st.tmpdir)
 	}
 }
 
@@ -524,4 +637,11 @@ func viewOf(st *backupState) BackupStatus {
 		v.Stamp = &s
 	}
 	return v
+}
+
+// removeTempDir 清理备份临时目录；失败只记录告警，不影响任务状态返回。
+func removeTempDir(dir string) {
+	if err := os.RemoveAll(dir); err != nil {
+		slog.Default().Warn("备份临时目录清理失败", "dir", dir, "error", err)
+	}
 }

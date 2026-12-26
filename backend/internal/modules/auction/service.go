@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -386,7 +387,11 @@ func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]
 	}
 
 	if industryMap == nil {
-		industryMap, _ = s.store.IndustryMapFor(ctx, codesOf(cur))
+		var err error
+		industryMap, err = s.store.IndustryMapFor(ctx, codesOf(cur))
+		if err != nil {
+			slog.Default().Warn("竞价概览: 行业映射读取失败，降级为无行业", "error", err)
+		}
 	}
 	boardGaps := make(map[string][]float64)
 	industryGaps := make(map[string][]float64)

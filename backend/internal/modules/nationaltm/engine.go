@@ -3,6 +3,7 @@ package nationaltm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // 成本估算系数与多窗口时长（与原实现一致）。
@@ -31,7 +33,10 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	histCosts := make(map[string]float64)
 	histConf := make(map[string]string)
 	firstDates := make(map[string]*string)
-	histRows, _ := s.store.NTHistoryCostRows(ctx)
+	histRows, err := s.store.NTHistoryCostRows(ctx)
+	if err != nil {
+		slog.Default().Warn("国家队: 读取历史成本失败，降级为无回溯成本", "error", err)
+	}
 	for _, r := range histRows {
 		key := dbval.String(r, "ts_code") + "|" + dbval.String(r, "holder_name")
 		if v := dbval.AsFloat(r["hist_cost"]); v != nil && *v > 0 {
@@ -67,13 +72,20 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	for _, r := range rows {
 		codeSet[dbval.String(r, "ts_code")] = true
 	}
-	nameMap, _ := s.store.StockNames(ctx)
+	nameMap, err := s.store.StockNames(ctx)
+	if err != nil {
+		slog.Default().Warn("国家队: 读取股票名称失败，基础信息名称留空", "error", err)
+	}
+	basicRows := make([]map[string]any, 0, len(codeSet))
 	for code := range codeSet {
-		if err := s.store.UpsertNTStockBasic(ctx, code, nameMap[code]); err != nil {
-			return nil, err
-		}
+		basicRows = append(basicRows, map[string]any{"ts_code": code, "name": nameMap[code]})
+	}
+	if err := s.store.UpsertNTStockBasics(ctx, basicRows); err != nil {
+		return nil, err
 	}
 
+	// 同一 (ts_code, end_date) 会被多个股东共享，VWAP 按该键记忆化，避免重复查库。
+	vwapMemo := make(map[string]map[int]float64)
 	results := make([]map[string]any, 0, len(rows))
 	updateTime := s.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)
 
@@ -107,7 +119,7 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 			endDate := dbval.String(row, "end_date")
 			isLatest := idx == len(groupRows)-1
 
-			windowVwap := s.multiWindowVWAP(ctx, tsCode, endDate)
+			windowVwap := s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, endDate)
 			w30, w60, w90 := windowVwap[30], windowVwap[60], windowVwap[90]
 			hasAllWindows := w30 > 0 && w60 > 0 && w90 > 0
 
@@ -225,13 +237,14 @@ func (s *Service) RepairAnalysis(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return map[string]any{"updated": 0, "error": truncate(err.Error(), 200)}, nil
 	}
-	updated := 0
+	vwapMemo := make(map[string]map[int]float64)
+	updates := make([]store.NTPositionCostUpdate, 0, len(rows))
 	for _, r := range rows {
 		tsCode := dbval.String(r, "ts_code")
 		endDate := dbval.String(r, "period_end")
 		currPrice := dbval.OrZero(dbval.AsFloat(r["curr_price"]))
 
-		windowVwap := s.multiWindowVWAP(ctx, tsCode, endDate)
+		windowVwap := s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, endDate)
 		w60 := windowVwap[60]
 		if w60 <= 0 {
 			continue
@@ -251,12 +264,26 @@ func (s *Service) RepairAnalysis(ctx context.Context) (map[string]any, error) {
 				pc = &v
 			}
 		}
-		if err := s.store.UpdateNTPositionCosts(ctx, int64(dbval.Int(r, "id")), optCost, conCost, po, pc); err != nil {
-			return map[string]any{"updated": updated, "error": truncate(err.Error(), 200)}, nil
-		}
-		updated++
+		updates = append(updates, store.NTPositionCostUpdate{
+			ID: int64(dbval.Int(r, "id")), OptCost: optCost, ConCost: conCost,
+			ProfitOpt: po, ProfitCon: pc,
+		})
 	}
-	return map[string]any{"updated": updated}, nil
+	if err := s.store.UpdateNTPositionCostsBatch(ctx, updates); err != nil {
+		return map[string]any{"updated": 0, "error": truncate(err.Error(), 200)}, nil
+	}
+	return map[string]any{"updated": len(updates)}, nil
+}
+
+// multiWindowVWAPMemo 按 (ts_code, end_date) 记忆化 VWAP 结果。
+func (s *Service) multiWindowVWAPMemo(ctx context.Context, memo map[string]map[int]float64, tsCode, endDate string) map[int]float64 {
+	key := tsCode + "|" + endDate
+	if v, ok := memo[key]; ok {
+		return v
+	}
+	v := s.multiWindowVWAP(ctx, tsCode, endDate)
+	memo[key] = v
+	return v
 }
 
 // multiWindowVWAP 计算 30/60/90 日 VWAP（元/股）。

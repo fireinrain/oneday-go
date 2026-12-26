@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
@@ -104,13 +105,13 @@ func (s *Service) Kline(ctx context.Context, code, start, end string, canFetch b
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	newest, err := s.store.KlineRange(ctx, code, "19000101", "21000101")
+	latestDate, err := s.store.KlineMaxDate(ctx, code)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
 
 	covered := func() bool {
-		return len(rows) > 0 && len(newest) > 0 && dbvalDate(newest[len(newest)-1]) >= end
+		return len(rows) > 0 && latestDate != "" && latestDate >= end
 	}
 	// 只有具备 data:write 的调用方才触发抓取（不再比较固定 token）。
 	if !covered() && canFetch && s.ensureKlines != nil {
@@ -118,7 +119,7 @@ func (s *Service) Kline(ctx context.Context, code, start, end string, canFetch b
 			if rows, err = s.store.KlineRange(ctx, code, start, end); err != nil {
 				return nil, apperr.Internal(err)
 			}
-			if newest, err = s.store.KlineRange(ctx, code, "19000101", "21000101"); err != nil {
+			if latestDate, err = s.store.KlineMaxDate(ctx, code); err != nil {
 				return nil, apperr.Internal(err)
 			}
 		}
@@ -144,6 +145,8 @@ func (s *Service) ensureKlineRange(ctx context.Context, codes []string, start, e
 		return
 	}
 	for _, code := range codes {
-		_ = s.ensureKlines(ctx, code, start, end)
+		if err := s.ensureKlines(ctx, code, start, end); err != nil {
+			slog.Default().Warn("策略: 补齐日线失败", "code", code, "error", err)
+		}
 	}
 }

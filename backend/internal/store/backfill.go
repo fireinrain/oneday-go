@@ -16,7 +16,7 @@ func (s *Store) RefreshKlineYearStat(ctx context.Context) (int, int, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM kline_year_stat`); err != nil {
 		return 0, 0, err

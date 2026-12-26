@@ -288,7 +288,7 @@ func (s *Store) PurgeTrackDead(ctx context.Context, days int, dryRun bool) (map[
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM track_daily WHERE track_id IN (`+placeholders+`)`, args...); err != nil {
 		return nil, err
@@ -342,6 +342,39 @@ func (s *Store) KlineRange(ctx context.Context, code, start, end string) ([]map[
 	}
 	defer rows.Close()
 	return scanRows(rows)
+}
+
+// TrackExistingCodes 返回某日已入池的股票代码集合。
+func (s *Store) TrackExistingCodes(ctx context.Context, ztDate string) (map[string]bool, error) {
+	rows, err := s.queryStrings(ctx, `SELECT code FROM track_pool WHERE zt_date = ?`, ztDate)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(rows))
+	for _, c := range rows {
+		out[c] = true
+	}
+	return out, nil
+}
+
+// AddTrackPools 批量插入跟踪记录；同 (code, zt_date) 已存在的行保持原值，返回新写入行数。
+func (s *Store) AddTrackPools(ctx context.Context, rows []map[string]any) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	now := s.now().Format("2006-01-02T15:04:05")
+	for _, r := range rows {
+		if _, ok := r["created_at"]; !ok {
+			r["created_at"] = now
+		}
+		if _, ok := r["updated_at"]; !ok {
+			r["updated_at"] = now
+		}
+	}
+	if err := s.insertIgnoreGrouped(ctx, "track_pool", []string{"code", "zt_date"}, trackPoolColumns, rows); err != nil {
+		return 0, err
+	}
+	return len(rows), nil
 }
 
 // AddTrackPool 插入一行跟踪记录；同 (code, zt_date) 已存在时返回 0。
@@ -400,7 +433,7 @@ func (s *Store) SaveTrackDaily(ctx context.Context, rows []map[string]any) error
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	for _, row := range rows {
 		cols := make([]string, 0, len(row))

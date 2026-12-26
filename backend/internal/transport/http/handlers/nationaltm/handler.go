@@ -2,6 +2,7 @@ package nationaltm
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -35,11 +36,15 @@ const (
 
 // cached 读写缓存；cache 为 nil 时直接执行。
 func (h *Handler) cached(ctx context.Context, scope string, params map[string]any,
-	ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
+	ttl time.Duration, fn func(context.Context) (any, error)) (json.RawMessage, error) {
 	if h.cache == nil {
-		return fn(ctx)
+		v, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
 	}
-	return h.cache.GetOrSet(ctx, cache.Key("api", scope, params), ttl, fn)
+	return h.cache.GetOrSetJSON(ctx, cache.Key("api", scope, params), ttl, fn)
 }
 
 // Groups 处理 GET /api/nt/groups。

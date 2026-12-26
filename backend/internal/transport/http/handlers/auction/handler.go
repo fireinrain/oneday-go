@@ -116,7 +116,7 @@ func (h *Handler) Validation(c *echo.Context) error {
 			h.cache.SetJSON(ctx, key, payload, validationTTL)
 			return httpx.Success(c, payload)
 		}
-		payload, err := h.cache.GetOrSet(ctx, key, validationTTL, load)
+		payload, err := h.cache.GetOrSetJSON(ctx, key, validationTTL, load)
 		if err != nil {
 			return apperr.Internal(err)
 		}

@@ -343,6 +343,20 @@ func (s *Store) PendingPickPerfDatesBefore(ctx context.Context, cutoff string) (
 // upsertGrouped 按列集合分组做批量 upsert（未提供的列在冲突时保持原值）。
 func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []string,
 	allowed map[string]bool, rows []map[string]any) error {
+	return s.groupedWrite(ctx, table, conflict, allowed, rows, false)
+}
+
+// insertIgnoreGrouped 按列集合分组做批量插入，冲突的行保持原值不变。
+func (s *Store) insertIgnoreGrouped(ctx context.Context, table string, conflict []string,
+	allowed map[string]bool, rows []map[string]any) error {
+	return s.groupedWrite(ctx, table, conflict, allowed, rows, true)
+}
+
+func (s *Store) groupedWrite(ctx context.Context, table string, conflict []string,
+	allowed map[string]bool, rows []map[string]any, ignoreConflict bool) error {
+	if len(rows) == 0 {
+		return nil
+	}
 
 	groups := make(map[string][]map[string]any)
 	keys := make([]string, 0)
@@ -365,7 +379,7 @@ func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []stri
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	conflictSet := make(map[string]bool, len(conflict))
 	for _, c := range conflict {
@@ -377,9 +391,11 @@ func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []stri
 			continue
 		}
 		updates := make([]string, 0, len(cols))
-		for _, c := range cols {
-			if !conflictSet[c] {
-				updates = append(updates, c)
+		if !ignoreConflict {
+			for _, c := range cols {
+				if !conflictSet[c] {
+					updates = append(updates, c)
+				}
 			}
 		}
 		ph := "(" + strings.TrimSuffix(strings.Repeat("?,", len(cols)), ",") + ")"
@@ -400,7 +416,7 @@ func (s *Store) upsertGrouped(ctx context.Context, table string, conflict []stri
 			}
 			query := `INSERT INTO ` + table + `(` + strings.Join(cols, ", ") + `) VALUES ` +
 				strings.Join(values, ",")
-			if len(updates) > 0 {
+			if len(updates) > 0 || ignoreConflict {
 				query += " " + s.Dialect().UpsertSuffix(conflict, updates)
 			}
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {

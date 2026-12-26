@@ -132,7 +132,7 @@ func (s *Store) SaveGameBars(ctx context.Context, sid int64, bars []map[string]a
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 	for _, b := range bars {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO game_bar(session_id, day, date, open, high, low, close, volume, amount)
@@ -165,7 +165,7 @@ func (s *Store) DeleteGameSession(ctx context.Context, sid int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 	for _, q := range []string{
 		`DELETE FROM game_step WHERE session_id = ?`,
 		`DELETE FROM game_trade WHERE session_id = ?`,

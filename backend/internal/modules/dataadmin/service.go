@@ -6,6 +6,7 @@ package dataadmin
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
@@ -48,7 +49,9 @@ func (s *Service) EnrichLimitUpReasons(ctx context.Context, date string) {
 	if err != nil || len(reasons) == 0 {
 		return
 	}
-	_, _ = s.store.UpdateLimitUpReasons(ctx, date, reasons)
+	if _, err := s.store.UpdateLimitUpReasons(ctx, date, reasons); err != nil {
+		slog.Default().Warn("补充涨停原因失败", "date", date, "error", err)
+	}
 }
 
 // SnapshotSource 抓取全市场快照原始行。
@@ -87,7 +90,9 @@ func (s *Service) EnsureSnapshot(ctx context.Context, date string) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	_ = s.store.SetFetchMeta(ctx, date, "snapshot")
+	if err := s.store.SetFetchMeta(ctx, date, "snapshot"); err != nil {
+		slog.Default().Warn("写入快照抓取标记失败", "date", date, "error", err)
+	}
 	return map[string]any{"date": date, "status": "ok", "count": n}, nil
 }
 
@@ -198,7 +203,9 @@ func (s *Service) Today(ctx context.Context) (map[string]any, error) {
 		return map[string]any{"date": d, "status": "market_open", "fetched": false}, nil
 	}
 	if exists, err := s.store.PoolExists(ctx, store.PoolLimitUp, d); err == nil && exists {
-		_, _ = s.EnsureSnapshot(ctx, d) // 尽力而为，失败不阻断
+		if _, err := s.EnsureSnapshot(ctx, d); err != nil { // 尽力而为，失败不阻断
+			slog.Default().Warn("补齐全市场快照失败", "date", d, "error", err)
+		}
 		return map[string]any{"date": d, "status": "cached", "fetched": false}, nil
 	}
 	if open, err := s.store.IsTradingDay(ctx, d); err == nil && open != nil && !*open {
@@ -215,8 +222,10 @@ func (s *Service) Today(ctx context.Context) (map[string]any, error) {
 		}
 		return map[string]any{"date": d, "status": "failed", "fetched": false, "error": msg}, nil
 	}
-	s.EnrichLimitUpReasons(ctx, d)  // 财联社涨停原因（仅当天，尽力而为）
-	_, _ = s.EnsureSnapshot(ctx, d) // 尽力而为，失败不阻断
+	s.EnrichLimitUpReasons(ctx, d)                      // 财联社涨停原因（仅当天，尽力而为）
+	if _, err := s.EnsureSnapshot(ctx, d); err != nil { // 尽力而为，失败不阻断
+		slog.Default().Warn("补齐全市场快照失败", "date", d, "error", err)
+	}
 
 	out := map[string]any{"date": d, "status": "ok", "fetched": true}
 	for k, v := range res {

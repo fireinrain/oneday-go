@@ -6,6 +6,7 @@ package backfill
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -155,7 +156,10 @@ func (s *Service) coverage(ctx context.Context, years []int) ([]map[string]any, 
 		if tradingDays > 0 {
 			td = tradingDays
 		}
-		v, ok, _ := s.store.GetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+		v, ok, err := s.store.GetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+		if err != nil {
+			slog.Default().Warn("回补: 读取年度完成标记失败", "year", y, "error", err)
+		}
 		out = append(out, map[string]any{
 			"year": y, "trading_days": td, "present": present, "covered": covered,
 			"total_codes": totalCodes, "done": ok && v != "",
@@ -311,7 +315,10 @@ func (s *Service) invalidate(ctx context.Context, prefix string) int {
 	if s.cache == nil {
 		return 0
 	}
-	n, _ := s.cache.InvalidatePrefix(ctx, prefix)
+	n, err := s.cache.InvalidatePrefix(ctx, prefix)
+	if err != nil {
+		slog.Default().Warn("回补: 缓存失效失败", "prefix", prefix, "error", err)
+	}
 	return n
 }
 

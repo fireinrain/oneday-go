@@ -6,6 +6,8 @@ package game
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"math/rand"
 	"sort"
 	"strings"
@@ -76,6 +78,9 @@ func (s *Service) WithIntradayFetcher(f IntradayFetcher) *Service {
 // pickKlineSpanDays 是随机选股时拉取日线的自然日跨度。
 const pickKlineSpanDays = 620
 
+// maxGameKlineDays 是训练会话最多需要的日线根数（与 days 的取值上限一致）。
+const maxGameKlineDays = 500
+
 // eligiblePrefixes 与 Python _eligible 的白名单一致（主板 + 创业板）。
 var eligiblePrefixes = []string{"600", "601", "603", "605", "000", "001", "002", "003", "300", "301"}
 
@@ -129,16 +134,18 @@ func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) 
 		code = in.Code
 		var rows []map[string]any
 		if code != "" {
-			_ = s.ensureDaily(ctx, code)
+			if err := s.ensureDaily(ctx, code); err != nil {
+				slog.Default().Warn("小游戏: 指定股票日线补齐失败，继续使用本地数据", "code", code, "error", err)
+			}
 			var kerr error
-			rows, kerr = s.store.KlineRange(ctx, code, "19000101", "21000101")
+			rows, kerr = s.store.KlineRecent(ctx, code, maxGameKlineDays)
 			if kerr != nil {
 				return nil, apperr.Internal(kerr)
 			}
 			if len(rows) < 5 {
 				return nil, apperr.BadRequest("该股票无本地日线，请先在『数据』页抓取该股票区间")
 			}
-			name, _ = s.store.StockName(ctx, code)
+			name = s.stockName(ctx, code)
 		} else {
 			var err error
 			code, name, rows, err = s.pickDaily(ctx)
@@ -213,11 +220,11 @@ func (s *Service) pickDaily(ctx context.Context) (string, string, []map[string]a
 		if err := s.ensureDaily(ctx, code); err != nil {
 			continue
 		}
-		rows, err := s.store.KlineRange(ctx, code, "19000101", "21000101")
+		rows, err := s.store.KlineRecent(ctx, code, maxGameKlineDays)
 		if err != nil || len(rows) < 20 {
 			continue
 		}
-		name, _ := s.store.StockName(ctx, code)
+		name := s.stockName(ctx, code)
 		return code, name, rows, nil
 	}
 	return "", "", nil, apperr.New(502, 502, "暂无可用的随机股票，请稍后重试")
@@ -226,7 +233,7 @@ func (s *Service) pickDaily(ctx context.Context) (string, string, []map[string]a
 // pickIntraday 随机尝试最多 8 只股票的分时。
 func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.IntradayTrend, string, string, error) {
 	if code != "" {
-		name, _ := s.store.StockName(ctx, code)
+		name := s.stockName(ctx, code)
 		tr, err := s.intraday(ctx, code)
 		if err != nil {
 			return marketdata.IntradayTrend{}, "", "", apperr.New(502, 502, "分时拉取失败: "+err.Error())
@@ -252,7 +259,7 @@ func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.Int
 			}
 			continue
 		}
-		name, _ := s.store.StockName(ctx, c)
+		name := s.stockName(ctx, c)
 		return tr, c, name, nil
 	}
 	return marketdata.IntradayTrend{}, "", "", apperr.New(502, 502, "暂无可用的随机分时: "+lastErr)
@@ -343,7 +350,10 @@ func (s *Service) Action(ctx context.Context, sid int64, in ActionInput) (map[st
 		if err := s.finish(ctx, sid, sess, bars); err != nil {
 			return nil, err
 		}
-		s2, _ := s.store.GetGameSession(ctx, sid)
+		s2, err := s.store.GetGameSession(ctx, sid)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
 		return s.snapshot(ctx, s2, bars, len(bars))
 	}
 
@@ -419,7 +429,10 @@ func (s *Service) Action(ctx context.Context, sid int64, in ActionInput) (map[st
 			return nil, err
 		}
 	}
-	s2, _ := s.store.GetGameSession(ctx, sid)
+	s2, err := s.store.GetGameSession(ctx, sid)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	return s.snapshot(ctx, s2, bars, minInt(newDay, len(bars)))
 }
 
@@ -470,7 +483,9 @@ func (s *Service) History(ctx context.Context, page, pageSize int) ([]map[string
 		}
 		metrics := map[string]any{}
 		if raw := dbval.String(sess, "metrics_json"); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &metrics)
+			if err := json.Unmarshal([]byte(raw), &metrics); err != nil {
+				slog.Default().Debug("小游戏: metrics_json 解析失败，按空指标展示", "session", sess["id"], "error", err)
+			}
 		}
 		out = append(out, map[string]any{
 			"id": sess["id"], "mode": orDefault(dbval.String(sess, "mode"), "daily"),
@@ -513,8 +528,14 @@ func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, ba
 		if err := s.executeSell(ctx, sess, sid, dbval.OrZero(barClose(last)), len(bars)-1, dbval.String(last, "date")); err != nil {
 			return err
 		}
-		steps, _ = s.store.GameSteps(ctx, sid)
-		trades, _ = s.store.GameTrades(ctx, sid)
+		steps, err = s.store.GameSteps(ctx, sid)
+		if err != nil {
+			return err
+		}
+		trades, err = s.store.GameTrades(ctx, sid)
+		if err != nil {
+			return err
+		}
 	}
 
 	var (
@@ -541,7 +562,10 @@ func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, ba
 		finalRet = stats["hit_rate"].(float64)
 	}
 
-	raw, _ := json.Marshal(stats)
+	raw, err := json.Marshal(stats)
+	if err != nil {
+		return fmt.Errorf("序列化对局统计失败: %w", err)
+	}
 	return s.store.UpdateGameSession(ctx, sid, map[string]any{
 		"status": "finished", "final_assets": finalAssets, "final_ret_pct": finalRet,
 		"metrics_json": string(raw), "finished_at": s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"),
@@ -588,7 +612,10 @@ func (s *Service) executeSell(ctx context.Context, sess map[string]any, sid int6
 	sess["cost_basis"] = 0.0
 	sess["realized"] = realized
 
-	steps, _ := s.store.GameSteps(ctx, sid)
+	steps, err := s.store.GameSteps(ctx, sid)
+	if err != nil {
+		return err
+	}
 	buyDate := any(nil)
 	prevPos := 0
 	for _, st := range steps {
@@ -877,4 +904,13 @@ func orDefault(v, def string) string {
 		return def
 	}
 	return v
+}
+
+// stockName 读取股票名称；读取失败时返回空串并记录告警（展示层会回退为代码）。
+func (s *Service) stockName(ctx context.Context, code string) string {
+	name, err := s.store.StockName(ctx, code)
+	if err != nil {
+		slog.Default().Warn("小游戏: 读取股票名称失败", "code", code, "error", err)
+	}
+	return name
 }

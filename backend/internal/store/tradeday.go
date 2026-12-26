@@ -99,6 +99,69 @@ func (s *Store) CalendarYearExists(ctx context.Context, year int) (bool, error) 
 	return n > 0, nil
 }
 
+// NextOpenDaysMap 批量返回每个 date 之后第一个交易日，
+// 结果等价于逐日调用 NextOpenDays(date, 1)，但只做一次日历区间查询。
+func (s *Store) NextOpenDaysMap(ctx context.Context, dates []string) (map[string]string, error) {
+	out := make(map[string]string, len(dates))
+	if len(dates) == 0 {
+		return out, nil
+	}
+	var minT, maxT time.Time
+	parsed := make(map[string]time.Time, len(dates))
+	for _, d := range dates {
+		t, err := timeutil.ParseDate(d)
+		if err != nil {
+			continue
+		}
+		parsed[d] = t
+		if minT.IsZero() || t.Before(minT) {
+			minT = t
+		}
+		if maxT.IsZero() || t.After(maxT) {
+			maxT = t
+		}
+	}
+	if len(parsed) == 0 {
+		return out, nil
+	}
+	// NextOpenDays 最多向后看 40 个自然日，这里取覆盖所有查询日的最大区间。
+	rangeStart := minT.AddDate(0, 0, 1).Format(timeutil.DateLayout)
+	rangeEnd := maxT.AddDate(0, 0, 41).Format(timeutil.DateLayout)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT cal_date, is_open FROM trade_calendar WHERE cal_date BETWEEN ? AND ?`,
+		rangeStart, rangeEnd)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cal := make(map[string]int)
+	for rows.Next() {
+		var d string
+		var open int
+		if err := rows.Scan(&d, &open); err != nil {
+			return nil, err
+		}
+		cal[d] = open
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for date, t := range parsed {
+		for i := 1; i <= 40; i++ {
+			day := t.AddDate(0, 0, i).Format(timeutil.DateLayout)
+			open, ok := cal[day]
+			if !ok {
+				break
+			}
+			if open == 1 {
+				out[date] = day
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) queryStrings(ctx context.Context, query string, args ...any) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -163,7 +226,7 @@ func (s *Store) SaveTradeCalendar(ctx context.Context, dates []string) (int, err
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	for i := 0; i < len(dates); i += 400 {
 		end := i + 400

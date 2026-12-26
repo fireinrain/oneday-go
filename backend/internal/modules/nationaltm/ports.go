@@ -35,10 +35,10 @@ type Store interface {
 	ReplaceNTPositions(ctx context.Context, rows []map[string]any) error
 	StockCodes(ctx context.Context) ([]string, error)
 	StockNames(ctx context.Context) (map[string]string, error)
-	UpdateNTPositionCosts(ctx context.Context, id int64, opt float64, con float64, po *float64, pc *float64) error
+	UpdateNTPositionCostsBatch(ctx context.Context, items []store.NTPositionCostUpdate) error
 	UpsertNTFundamentals(ctx context.Context, rows []map[string]any) (int, error)
 	UpsertNTHistoryCost(ctx context.Context, code string, holder string, histCost float64, totalInvest float64, totalShares float64, firstBuy string, calcDate string) error
 	UpsertNTMarketData(ctx context.Context, rows []map[string]any) (int, error)
 	UpsertNTShareholders(ctx context.Context, rows []map[string]any) (int, error)
-	UpsertNTStockBasic(ctx context.Context, code string, name string) error
+	UpsertNTStockBasics(ctx context.Context, rows []map[string]any) error
 }

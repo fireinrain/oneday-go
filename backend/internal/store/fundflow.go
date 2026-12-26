@@ -249,7 +249,7 @@ func (s *Store) SaveFlowRows(ctx context.Context, src FlowSource, rows []map[str
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	written := 0
 	for _, key := range keys {
@@ -376,7 +376,7 @@ func (s *Store) SaveFFAmountTop(ctx context.Context, date string, rows []map[str
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	codes := make([]string, 0, len(rows))
 	for _, r := range rows {
@@ -421,7 +421,7 @@ func (s *Store) SaveFFCybWeight(ctx context.Context, weightDate string, rows []m
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	codes := make([]string, 0, len(rows))
 	for _, r := range rows {

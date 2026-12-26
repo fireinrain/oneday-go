@@ -3,6 +3,7 @@ package track
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"strings"
 	"sync"
@@ -111,7 +112,9 @@ func (s *Service) BacktestStats(ctx context.Context) (map[string]any, error) {
 
 		meta := map[string]any{}
 		if raw := dbval.String(r, "meta_json"); raw != "" {
-			_ = json.Unmarshal([]byte(raw), &meta)
+			if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+				slog.Default().Debug("涨停跟踪: meta_json 解析失败，按空元数据统计", "error", err)
+			}
 		}
 		entry := firstPositive(meta["entered_price"], r["entry_price"])
 		exit := firstPositive(meta["exit_price"], r["latest_close"])
@@ -237,7 +240,9 @@ func (s *Service) Purge(ctx context.Context, dryRun bool, days int) (map[string]
 func mergeMeta(existing string, extra map[string]any) string {
 	base := map[string]any{}
 	if existing != "" {
-		_ = json.Unmarshal([]byte(existing), &base)
+		if err := json.Unmarshal([]byte(existing), &base); err != nil {
+			slog.Default().Warn("涨停跟踪: 已有 meta_json 解析失败，按空元数据合并", "error", err)
+		}
 	}
 	for k, v := range extra {
 		base[k] = v

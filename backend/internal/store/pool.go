@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -97,9 +98,14 @@ func scanRows(rows *sql.Rows) ([]map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	// MySQL 文本协议把数值列也返回成 []byte；按列类型还原，保证三种方言的
 	// JSON 契约一致（数字仍是数字）。
-	colTypes, _ := rows.ColumnTypes()
+	colTypes, ctErr := rows.ColumnTypes()
+	if ctErr != nil {
+		// 拿不到列类型时退化为按列名/驱动默认扫描结果输出，不阻断查询。
+		slog.Default().Debug("读取列类型失败，跳过数值列还原", "error", ctErr)
+	}
 	typeNames := make([]string, len(cols))
 	for i := range cols {
 		if i < len(colTypes) {
@@ -325,7 +331,7 @@ func (s *Store) UpdateLimitUpReasons(ctx context.Context, date string, reasons m
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 	updated := 0
 	for code, reason := range reasons {
 		res, err := tx.ExecContext(ctx,

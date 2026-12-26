@@ -14,6 +14,7 @@ type Store interface {
 	GameTrades(ctx context.Context, sid int64) ([]map[string]any, error)
 	GetGameSession(ctx context.Context, id int64) (map[string]any, error)
 	KlineRange(ctx context.Context, code string, start string, end string) ([]map[string]any, error)
+	KlineRecent(ctx context.Context, code string, limit int) ([]map[string]any, error)
 	ListGameSessions(ctx context.Context, limit int, offset int) ([]map[string]any, error)
 	SaveGameBars(ctx context.Context, sid int64, bars []map[string]any) error
 	StockName(ctx context.Context, code string) (string, error)

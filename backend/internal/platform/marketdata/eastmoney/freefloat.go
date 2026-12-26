@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -59,7 +60,8 @@ func (s *Source) FreeFloatShares(ctx context.Context) (map[string]float64, error
 			break
 		}
 		if !ok {
-			_ = lastErr
+			// 与原实现一致：抓取失败返回已取到的部分，但记录失败原因。
+			slog.Default().Warn("自由流通股本: 东财分页抓取失败，返回已取部分", "page", page, "error", lastErr)
 			break
 		}
 		pages = payload.Result.Pages

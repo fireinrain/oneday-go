@@ -43,6 +43,8 @@ type App struct {
 
 	rootCtx    context.Context
 	rootCancel context.CancelFunc
+	// backgrounds 是模块自建的后台任务管理器（日线/备份/国家队），Shutdown 时取消并等待。
+	backgrounds []backgroundStopper
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -118,6 +120,7 @@ func New(ctx context.Context) (*App, error) {
 	dataStore.SetDialect(dbh.Dialect)
 
 	in := wireInfra(cfg, log, dbh.DB, dataStore, authSvc)
+	in.root = rootCtx
 	wiring := wireModules(in)
 	wireJobs(in, wiring)
 
@@ -136,8 +139,10 @@ func New(ctx context.Context) (*App, error) {
 	return &App{
 		Config: cfg, Log: log, DB: dbh.DB, Market: in.market,
 		Cache: in.cache, Tasks: in.tasks, Jobs: in.scheduler, Server: server,
-		logCloser: logCloser,
-		rootCtx:   rootCtx, rootCancel: rootCancel,
+		logCloser:   logCloser,
+		rootCtx:     rootCtx,
+		rootCancel:  rootCancel,
+		backgrounds: in.backgrounds,
 	}, nil
 }
 
@@ -184,6 +189,15 @@ func (a *App) Shutdown(ctx context.Context) error {
 					a.Log.Warn("任务池未在期限内完全退出，继续关闭后续资源", "error", err)
 				}
 				errs = append(errs, fmt.Errorf("关闭任务池: %w", err))
+			}
+		}
+		// 等待模块自建的后台任务（日线补全/备份/国家队）退出后再关闭缓存与数据库。
+		for _, bg := range a.backgrounds {
+			if bg == nil {
+				continue
+			}
+			if err := bg.Shutdown(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("停止后台任务: %w", err))
 			}
 		}
 		if a.Cache != nil {

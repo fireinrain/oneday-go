@@ -11,6 +11,7 @@ package review
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -252,7 +253,9 @@ func (s *Service) EmotionSeries(ctx context.Context, start, end string) ([]Emoti
 	// 失败忽略，不阻断情绪序列。
 	if s.ensureAmount != nil {
 		for _, d := range inRange {
-			_ = s.ensureAmount(ctx, d)
+			if err := s.ensureAmount(ctx, d); err != nil {
+				slog.Default().Warn("复盘: 补齐成交额失败，跳过该日", "date", d, "error", err)
+			}
 		}
 	}
 

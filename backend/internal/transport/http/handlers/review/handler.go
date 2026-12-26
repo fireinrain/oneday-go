@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
@@ -154,9 +155,13 @@ func (h *Handler) Sector(c *echo.Context) error {
 	return httpx.Success(c, payload)
 }
 
-func (h *Handler) cached(ctx context.Context, scope string, params any, ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
+func (h *Handler) cached(ctx context.Context, scope string, params any, ttl time.Duration, fn func(context.Context) (any, error)) (json.RawMessage, error) {
 	if h.cache == nil {
-		return fn(ctx)
+		v, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
 	}
-	return h.cache.GetOrSet(ctx, cache.Key("api", scope, params), ttl, fn)
+	return h.cache.GetOrSetJSON(ctx, cache.Key("api", scope, params), ttl, fn)
 }

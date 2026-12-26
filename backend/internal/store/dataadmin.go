@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -139,6 +138,9 @@ func (s *Store) NextTradingDay(ctx context.Context, date string) (string, error)
 }
 
 // SaveDailyKline 按 (code,date) 幂等写入日线，返回行数。
+//
+// 复用 upsertGrouped：列名排序、同类列集合多行 VALUES 批量写入，
+// 避免逐行遍历 map 生成列顺序随机、每行都不同的 SQL 文本。
 func (s *Store) SaveDailyKline(ctx context.Context, rows []map[string]any) (int, error) {
 	if len(rows) == 0 {
 		return 0, nil
@@ -147,37 +149,10 @@ func (s *Store) SaveDailyKline(ctx context.Context, rows []map[string]any) (int,
 		"code": true, "date": true, "open": true, "close": true, "high": true,
 		"low": true, "volume": true, "turnover": true, "amount": true,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	if err := s.upsertGrouped(ctx, "daily_kline", []string{"code", "date"}, allowed, rows); err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	written := 0
-	for _, r := range rows {
-		cols := make([]string, 0, len(r))
-		ph := make([]string, 0, len(r))
-		args := make([]any, 0, len(r))
-		updates := make([]string, 0, len(r))
-		for k, v := range r {
-			if !allowed[k] {
-				continue
-			}
-			cols = append(cols, k)
-			ph = append(ph, "?")
-			args = append(args, v)
-			if k != "code" && k != "date" {
-				updates = append(updates, k+" = excluded."+k)
-			}
-		}
-		query := `INSERT INTO daily_kline(` + strings.Join(cols, ", ") + `) VALUES(` + strings.Join(ph, ", ") + `)
-			ON CONFLICT(code, date) DO UPDATE SET ` + strings.Join(updates, ", ")
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-			return written, err
-		}
-		written++
-	}
-	return written, tx.Commit()
+	return len(rows), nil
 }
 
 // KlineStatsFast 从物化汇总表推导「交易日数 / 股票数」，MAX(date) 走索引。

@@ -213,7 +213,7 @@ func (h *Handler) CybWeightTop(c *echo.Context) error {
 	case "lunch":
 		ttl = 60 * time.Second
 	}
-	payload, err := h.cache.GetOrSet(ctx,
+	payload, err := h.cache.GetOrSetJSON(ctx,
 		cache.Key("api", "ff_cyb_weight_top", map[string]any{"limit": limit, "asof": asof}), ttl, load)
 	if err != nil {
 		return err

@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -83,7 +84,7 @@ func NTSyncJob(st *store.Store, syncFn JobFunc, now Clock) *Job {
 			cur := clockOf(now).In(timeutil.CN)
 			today := cur.Format(timeutil.DateLayout)
 			key := "nt_daily_sync:" + today
-			if v, ok, _ := st.GetMeta(ctx, key); ok && v != "" {
+			if v, ok := getMetaLog(ctx, st, key); ok && v != "" {
 				return nil
 			}
 			if err := syncFn(ctx); err != nil {
@@ -112,10 +113,10 @@ func DailyJob(st *store.Store, run JobFunc, now Clock) *Job {
 			if open, err := st.IsTradingDay(ctx, today); err == nil && open != nil && !*open {
 				return nil
 			}
-			if v, ok, _ := st.GetMeta(ctx, store.FetchMetaKey("daily", today)); ok && v != "" {
+			if v, ok := getMetaLog(ctx, st, store.FetchMetaKey("daily", today)); ok && v != "" {
 				return nil
 			}
-			if until, ok, _ := st.GetMeta(ctx, "daily:retry:"+today); ok && until != "" {
+			if until, ok := getMetaLog(ctx, st, "daily:retry:"+today); ok && until != "" {
 				if t, err := time.Parse(time.RFC3339, until); err == nil && cur.Before(t) {
 					return nil
 				}
@@ -123,20 +124,20 @@ func DailyJob(st *store.Store, run JobFunc, now Clock) *Job {
 
 			err := run(ctx)
 			if err == nil {
-				_ = st.SetMeta(ctx, "daily:retry:"+today, "")
-				_ = st.SetMeta(ctx, "daily:attempts:"+today, "0")
+				setMetaLog(ctx, st, "daily:retry:"+today, "")
+				setMetaLog(ctx, st, "daily:attempts:"+today, "0")
 				return st.SetFetchMeta(ctx, today, "daily")
 			}
 
 			attempts := metaInt(ctx, st, "daily:attempts:"+today) + 1
-			_ = st.SetMeta(ctx, "daily:attempts:"+today, strconv.Itoa(attempts))
+			setMetaLog(ctx, st, "daily:attempts:"+today, strconv.Itoa(attempts))
 			if attempts >= 3 {
 				// 当天不再重试（次日重新开始）。
 				tomorrow := cur.AddDate(0, 0, 1)
-				_ = st.SetMeta(ctx, "daily:retry:"+today,
+				setMetaLog(ctx, st, "daily:retry:"+today,
 					time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, timeutil.CN).Format(time.RFC3339))
 			} else {
-				_ = st.SetMeta(ctx, "daily:retry:"+today,
+				setMetaLog(ctx, st, "daily:retry:"+today,
 					cur.Add(15*time.Minute).Format(time.RFC3339))
 			}
 			return err
@@ -150,35 +151,35 @@ func BackfillWorker(st *store.Store, runYear func(ctx context.Context, year int)
 		Name:  "backfill",
 		Every: 5 * time.Second,
 		Run: func(ctx context.Context) error {
-			on, ok, _ := st.GetMeta(ctx, "history_backfill")
+			on, ok := getMetaLog(ctx, st, "history_backfill")
 			if !ok || on != "1" {
 				return nil
 			}
 			from := metaIntDefault(ctx, st, "history_backfill_from", 2008)
 			to := metaIntDefault(ctx, st, "history_backfill_to", clockOf(now).In(timeutil.CN).Year())
-			force, _, _ := st.GetMeta(ctx, "history_backfill_force")
+			force, _ := getMetaLog(ctx, st, "history_backfill_force")
 
 			for y := from; y <= to; y++ {
-				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
-					_ = st.SetMeta(ctx, "history_backfill_current", "")
+				if v, _ := getMetaLog(ctx, st, "history_backfill"); v != "1" {
+					setMetaLog(ctx, st, "history_backfill_current", "")
 					return nil
 				}
-				if v, ok, _ := st.GetFetchMeta(ctx, strconv.Itoa(y), "backfill"); ok && v != "" && force != "1" {
+				if v, ok := getFetchMetaLog(ctx, st, strconv.Itoa(y), "backfill"); ok && v != "" && force != "1" {
 					continue
 				}
-				_ = st.SetMeta(ctx, "history_backfill_current", strconv.Itoa(y))
+				setMetaLog(ctx, st, "history_backfill_current", strconv.Itoa(y))
 				err := runYearCancellable(ctx, st, runYear, y)
-				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
+				if v, _ := getMetaLog(ctx, st, "history_backfill"); v != "1" {
 					// 停止开关已关闭：取消生效，不再继续后续年份。
-					_ = st.SetMeta(ctx, "history_backfill_current", "")
+					setMetaLog(ctx, st, "history_backfill_current", "")
 					return nil
 				}
 				if err != nil {
 					return err
 				}
-				_ = st.SetFetchMeta(ctx, strconv.Itoa(y), "backfill")
+				setFetchMetaLog(ctx, st, strconv.Itoa(y), "backfill")
 			}
-			_ = st.SetMeta(ctx, "history_backfill_current", "")
+			setMetaLog(ctx, st, "history_backfill_current", "")
 			return st.SetMeta(ctx, "history_backfill", "0")
 		},
 	}
@@ -201,7 +202,7 @@ func runYearCancellable(ctx context.Context, st *store.Store, runYear func(conte
 			case <-runCtx.Done():
 				return
 			case <-ticker.C:
-				if v, _, _ := st.GetMeta(ctx, "history_backfill"); v != "1" {
+				if v, _ := getMetaLog(ctx, st, "history_backfill"); v != "1" {
 					cancel()
 					return
 				}
@@ -256,7 +257,7 @@ func CBRescanJob(st *store.Store, rescan JobFunc, now Clock) *Job {
 			}
 			latest := dates[len(dates)-1]
 			key := "cb_volume_rescan:" + latest
-			if v, ok, _ := st.GetMeta(ctx, key); ok && v != "" {
+			if v, ok := getMetaLog(ctx, st, key); ok && v != "" {
 				return nil
 			}
 			if err := rescan(ctx); err != nil {
@@ -265,4 +266,39 @@ func CBRescanJob(st *store.Store, rescan JobFunc, now Clock) *Job {
 			return st.SetMeta(ctx, key, clockOf(now).In(timeutil.CN).Format(time.RFC3339))
 		},
 	}
+}
+
+// getMetaLog 读取元数据并在失败时记录告警：元数据读写失败不应阻断调度主流程，
+// 但必须留痕，避免静默丢失重试/开关状态。
+func getMetaLog(ctx context.Context, st *store.Store, key string) (string, bool) {
+	v, ok, err := st.GetMeta(ctx, key)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("jobs: 读取元数据失败", "key", key, "error", err)
+	}
+	return v, ok
+}
+
+// setMetaLog 写入元数据，失败时记录告警并返回错误（调用方按需决定是否中断）。
+func setMetaLog(ctx context.Context, st *store.Store, key, val string) error {
+	err := st.SetMeta(ctx, key, val)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("jobs: 写入元数据失败", "key", key, "error", err)
+	}
+	return err
+}
+
+func getFetchMetaLog(ctx context.Context, st *store.Store, date, kind string) (string, bool) {
+	v, ok, err := st.GetFetchMeta(ctx, date, kind)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("jobs: 读取抓取标记失败", "date", date, "kind", kind, "error", err)
+	}
+	return v, ok
+}
+
+func setFetchMetaLog(ctx context.Context, st *store.Store, date, kind string) error {
+	err := st.SetFetchMeta(ctx, date, kind)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("jobs: 写入抓取标记失败", "date", date, "kind", kind, "error", err)
+	}
+	return err
 }

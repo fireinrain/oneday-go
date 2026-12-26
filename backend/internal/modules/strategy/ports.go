@@ -10,7 +10,9 @@ import (
 type Store interface {
 	CountPickPerf(ctx context.Context, f store.PickPerfFilter) (int, error)
 	GetPool(ctx context.Context, kind store.PoolKind, start string, end string) ([]map[string]any, error)
+	KlineCloseAndNext(ctx context.Context, codes []string, date string) (map[string]store.KlineCloseNext, error)
 	KlineCodesByAmount(ctx context.Context, date string, minAmount float64) ([]string, error)
+	KlineMaxDate(ctx context.Context, code string) (string, error)
 	KlineRange(ctx context.Context, code string, start string, end string) ([]map[string]any, error)
 	KlineSeriesMany(ctx context.Context, codes []string, start string, end string) (map[string][]map[string]any, error)
 	ListPickPerf(ctx context.Context, f store.PickPerfFilter, limit int, offset int) ([]map[string]any, error)

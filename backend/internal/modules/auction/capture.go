@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"sync"
 	"time"
@@ -231,10 +232,10 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 		}, nil
 	}
 	if !force {
-		if v, ok, _ := s.store.GetFetchMeta(ctx, d, "call_auction"); ok && v != "" {
+		if v, ok := readFetchMetaLog(ctx, s.store, d, "call_auction"); ok && v != "" {
 			return map[string]any{"date": d, "status": "cached", "count": 0, "message": "今日已采集"}, nil
 		}
-		if until, ok, _ := s.store.GetMeta(ctx, "auction:retry:"+d); ok && until != "" {
+		if until, ok := readMetaLog(ctx, s.store, "auction:retry:"+d); ok && until != "" {
 			if t, err := time.Parse(time.RFC3339, until); err == nil && now.Before(t) {
 				return map[string]any{"date": d, "status": "retry_later", "count": 0, "message": "上次采集不完整，冷却中"}, nil
 			}
@@ -242,7 +243,7 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 	}
 
 	attempts := metaInt(ctx, s.store, "auction:attempts:"+d) + 1
-	_ = s.store.SetMeta(ctx, "auction:attempts:"+d, strconv.Itoa(attempts))
+	writeMetaLog(ctx, s.store, "auction:attempts:"+d, strconv.Itoa(attempts))
 	started := time.Now()
 
 	if s.spot == nil {
@@ -302,17 +303,24 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 			return nil, apperr.Internal(err)
 		}
 		if s.cache != nil {
-			_, _ = s.cache.InvalidatePrefix(ctx, "api:auction")
-			_, _ = s.cache.InvalidatePrefix(ctx, auctionDayKey(d))
+			for _, prefix := range []string{"api:auction", auctionDayKey(d)} {
+				if _, err := s.cache.InvalidatePrefix(ctx, prefix); err != nil {
+					slog.Default().Warn("竞价缓存失效失败", "prefix", prefix, "error", err)
+				}
+			}
 		}
 	}
-	if quality, jerr := json.Marshal(stats); jerr == nil {
-		_ = s.store.SetMeta(ctx, "auction:quality:"+d, string(quality))
+	if quality, jerr := json.Marshal(stats); jerr != nil {
+		slog.Default().Warn("竞价质量统计序列化失败", "date", d, "error", jerr)
+	} else {
+		writeMetaLog(ctx, s.store, "auction:quality:"+d, string(quality))
 	}
 	if s.cache != nil && len(kept) > 0 {
 		// 采集结束后一次性构建完整快照（含 AQS 与列表）并缓存 23h30m，
 		// 页面查看时只做排序/截断，不再反复查库与计算。
-		_, _ = s.daySnapshot(ctx, d)
+		if _, err := s.daySnapshot(ctx, d); err != nil {
+			slog.Default().Warn("竞价快照构建失败", "date", d, "error", err)
+		}
 	}
 
 	out := map[string]any{"date": d, "count": n}
@@ -321,9 +329,9 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 	}
 
 	if len(kept) > 0 && IsComplete(cov, minCoverage) {
-		_ = s.store.SetFetchMeta(ctx, d, "call_auction")
-		_ = s.store.SetMeta(ctx, "auction:retry:"+d, "")
-		_ = s.store.SetMeta(ctx, "auction:attempts:"+d, "0")
+		writeFetchMetaLog(ctx, s.store, d, "call_auction")
+		writeMetaLog(ctx, s.store, "auction:retry:"+d, "")
+		writeMetaLog(ctx, s.store, "auction:attempts:"+d, "0")
 		out["status"] = "ok"
 		return out, nil
 	}
@@ -333,13 +341,13 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 		status = "degraded"
 	}
 	if attempts >= maxAttempts {
-		_ = s.store.SetFetchMeta(ctx, d, "call_auction")
-		_ = s.store.SetMeta(ctx, "auction:retry:"+d, "")
+		writeFetchMetaLog(ctx, s.store, d, "call_auction")
+		writeMetaLog(ctx, s.store, "auction:retry:"+d, "")
 		out["message"] = "已达重试上限，今日快照不完整（见覆盖率）"
 	} else {
 		delay := retrySec * minInt(attempts, 3)
 		retryAt := now.Add(time.Duration(delay) * time.Second).Format(time.RFC3339)
-		_ = s.store.SetMeta(ctx, "auction:retry:"+d, retryAt)
+		writeMetaLog(ctx, s.store, "auction:retry:"+d, retryAt)
 		if len(kept) > 0 {
 			out["message"] = "覆盖率不足 97%"
 		} else {
@@ -377,4 +385,42 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// metaStore 是竞价采集用来记录重试/抓取标记的最小存储接口。
+type metaStore interface {
+	GetMeta(context.Context, string) (string, bool, error)
+	SetMeta(context.Context, string, string) error
+	GetFetchMeta(context.Context, string, string) (string, bool, error)
+	SetFetchMeta(context.Context, string, string) error
+}
+
+// 元数据/抓取标记读写失败不阻断采集主流程（下次仍会重试或重采），
+// 但必须记录告警，避免重试冷却、尝试次数等状态静默丢失。
+func readMetaLog(ctx context.Context, st metaStore, key string) (string, bool) {
+	v, ok, err := st.GetMeta(ctx, key)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("竞价采集: 读取元数据失败", "key", key, "error", err)
+	}
+	return v, ok
+}
+
+func writeMetaLog(ctx context.Context, st metaStore, key, val string) {
+	if err := st.SetMeta(ctx, key, val); err != nil && ctx.Err() == nil {
+		slog.Default().Warn("竞价采集: 写入元数据失败", "key", key, "error", err)
+	}
+}
+
+func readFetchMetaLog(ctx context.Context, st metaStore, date, kind string) (string, bool) {
+	v, ok, err := st.GetFetchMeta(ctx, date, kind)
+	if err != nil && ctx.Err() == nil {
+		slog.Default().Warn("竞价采集: 读取抓取标记失败", "date", date, "kind", kind, "error", err)
+	}
+	return v, ok
+}
+
+func writeFetchMetaLog(ctx context.Context, st metaStore, date, kind string) {
+	if err := st.SetFetchMeta(ctx, date, kind); err != nil && ctx.Err() == nil {
+		slog.Default().Warn("竞价采集: 写入抓取标记失败", "date", date, "kind", kind, "error", err)
+	}
 }

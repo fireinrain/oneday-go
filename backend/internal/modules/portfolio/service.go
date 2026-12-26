@@ -64,6 +64,94 @@ func (s *Service) latestKline(ctx context.Context, code string) (map[string]any,
 	return s.store.LatestKline(ctx, code)
 }
 
+// latestKlines 批量读多只股票的最新日线；本地缺失的股票在注入补抓器时逐只补 400 天再批量重查一次
+// （单只补抓失败按无数据处理，与 latestKline 语义一致）。
+func (s *Service) latestKlines(ctx context.Context, codes []string) (map[string]map[string]any, error) {
+	out := make(map[string]map[string]any, len(codes))
+	if len(codes) == 0 {
+		return out, nil
+	}
+	got, err := s.store.LatestKlineMany(ctx, codes)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range got {
+		out[k] = v
+	}
+	if s.ensure == nil {
+		return out, nil
+	}
+	missing := make([]string, 0)
+	for _, c := range codes {
+		if out[c] == nil {
+			missing = append(missing, c)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	now := s.now().In(timeutil.CN)
+	start := now.AddDate(0, 0, -400).Format(timeutil.DateLayout)
+	end := now.Format(timeutil.DateLayout)
+	fetched := make([]string, 0, len(missing))
+	for _, c := range missing {
+		if err := s.ensure(ctx, c, start, end); err == nil {
+			fetched = append(fetched, c)
+		}
+	}
+	if len(fetched) == 0 {
+		return out, nil
+	}
+	again, err := s.store.LatestKlineMany(ctx, fetched)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range again {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// refreshPositionPrices 批量刷新持仓最新价：先批量取价，再在一个事务里批量更新。
+// skipUnchanged 为 true 时价格未变的持仓不写库（RefreshAll 的既有语义）。
+func (s *Service) refreshPositionPrices(ctx context.Context, pid int64, positions []map[string]any, skipUnchanged bool) error {
+	codes := make([]string, 0, len(positions))
+	seen := make(map[string]bool, len(positions))
+	for _, pos := range positions {
+		code := dbval.String(pos, "code")
+		if code != "" && !seen[code] {
+			seen[code] = true
+			codes = append(codes, code)
+		}
+	}
+	latest, err := s.latestKlines(ctx, codes)
+	if err != nil {
+		return err
+	}
+	updates := make([]store.PortfolioPositionPrice, 0, len(positions))
+	for _, pos := range positions {
+		code := dbval.String(pos, "code")
+		last := latest[code]
+		if last == nil {
+			continue
+		}
+		price := dbval.Float(last, "close")
+		kdate := dbval.String(last, "date")
+		if skipUnchanged {
+			prev := dbval.Float(pos, "last_price")
+			if price != nil && prev != nil && *price == *prev {
+				continue
+			}
+		}
+		updates = append(updates, store.PortfolioPositionPrice{
+			PortfolioID: pid, Code: code, Price: price, Date: &kdate,
+		})
+		pos["last_price"] = price
+		pos["last_date"] = kdate
+	}
+	return s.store.SetPortfolioPositionPrices(ctx, updates)
+}
+
 // klineOn 读指定日线；本地没有时只补该日再读一次（失败按无数据处理）。
 func (s *Service) klineOn(ctx context.Context, code, date string) (map[string]any, error) {
 	row, err := s.store.KlineOn(ctx, code, date)
@@ -235,20 +323,8 @@ func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	for _, pos := range positions {
-		code := dbval.String(pos, "code")
-		last, err := s.latestKline(ctx, code)
-		if err != nil {
-			return nil, apperr.Internal(err)
-		}
-		if last == nil {
-			continue
-		}
-		price := dbval.Float(last, "close")
-		date := dbval.String(last, "date")
-		if err := s.store.SetPortfolioPositionPrice(ctx, pid, code, price, &date); err != nil {
-			return nil, apperr.Internal(err)
-		}
+	if err := s.refreshPositionPrices(ctx, pid, positions, false); err != nil {
+		return nil, apperr.Internal(err)
 	}
 	return s.Detail(ctx, pid)
 }
@@ -276,26 +352,8 @@ func (s *Service) RefreshAll(ctx context.Context, date string) (int, error) {
 		if len(positions) == 0 {
 			continue
 		}
-		for _, pos := range positions {
-			code := dbval.String(pos, "code")
-			last, err := s.latestKline(ctx, code)
-			if err != nil {
-				return refreshed, apperr.Internal(err)
-			}
-			if last == nil {
-				continue
-			}
-			price := dbval.Float(last, "close")
-			kdate := dbval.String(last, "date")
-			prev := dbval.Float(pos, "last_price")
-			if price != nil && prev != nil && *price == *prev {
-				continue
-			}
-			if err := s.store.SetPortfolioPositionPrice(ctx, pid, code, price, &kdate); err != nil {
-				return refreshed, apperr.Internal(err)
-			}
-			pos["last_price"] = price
-			pos["last_date"] = kdate
+		if err := s.refreshPositionPrices(ctx, pid, positions, true); err != nil {
+			return refreshed, apperr.Internal(err)
 		}
 		cash := dbval.OrZero(dbval.Float(p, "cash"))
 		posValue := positionsValue(positions)
@@ -557,19 +615,33 @@ func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, erro
 // markPrices 给缺失现价的持仓补最新收盘；返回组合最新持仓日。
 func (s *Service) markPrices(ctx context.Context, pid int64, positions []map[string]any) (string, error) {
 	newest := ""
+	// 先把缺少最新价的持仓代码批量取价，再一次事务批量回写。
+	missingCodes := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, pos := range positions {
+		if dbval.Float(pos, "last_price") != nil {
+			continue
+		}
+		code := dbval.String(pos, "code")
+		if code != "" && !seen[code] {
+			seen[code] = true
+			missingCodes = append(missingCodes, code)
+		}
+	}
+	latest, err := s.latestKlines(ctx, missingCodes)
+	if err != nil {
+		return "", apperr.Internal(err)
+	}
+	updates := make([]store.PortfolioPositionPrice, 0, len(positions))
 	for _, pos := range positions {
 		if dbval.Float(pos, "last_price") == nil {
 			code := dbval.String(pos, "code")
-			last, err := s.latestKline(ctx, code)
-			if err != nil {
-				return "", apperr.Internal(err)
-			}
-			if last != nil {
+			if last := latest[code]; last != nil {
 				price := dbval.Float(last, "close")
 				date := dbval.String(last, "date")
-				if err := s.store.SetPortfolioPositionPrice(ctx, pid, code, price, &date); err != nil {
-					return "", apperr.Internal(err)
-				}
+				updates = append(updates, store.PortfolioPositionPrice{
+					PortfolioID: pid, Code: code, Price: price, Date: &date,
+				})
 				pos["last_price"] = price
 				pos["last_date"] = date
 			}
@@ -577,6 +649,9 @@ func (s *Service) markPrices(ctx context.Context, pid int64, positions []map[str
 		if d := dbval.String(pos, "last_date"); d != "" && d > newest {
 			newest = d
 		}
+	}
+	if err := s.store.SetPortfolioPositionPrices(ctx, updates); err != nil {
+		return "", apperr.Internal(err)
 	}
 	return newest, nil
 }

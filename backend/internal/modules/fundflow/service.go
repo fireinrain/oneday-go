@@ -8,6 +8,7 @@ package fundflow
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
@@ -498,14 +499,20 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 	rows := []map[string]any{}
 	source := "eastmoney"
 	if s.amountTopEM != nil {
-		if got, err := s.amountTopEM(ctx, limit); err == nil {
+		got, err := s.amountTopEM(ctx, limit)
+		if err != nil {
+			slog.Default().Warn("成交额榜: 东财数据源失败，降级新浪", "error", err)
+		} else {
 			rows = got
 		}
 	}
 	if len(rows) == 0 {
 		source = "sina"
 		if s.amountTopSina != nil {
-			if got, err := s.amountTopSina(ctx, limit); err == nil {
+			got, err := s.amountTopSina(ctx, limit)
+			if err != nil {
+				slog.Default().Warn("成交额榜: 新浪数据源失败，降级本地快照", "error", err)
+			} else {
 				rows = got
 			}
 		}
@@ -514,11 +521,17 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 	dateHint := ""
 	if len(rows) == 0 {
 		source = "snapshot"
-		dates, _ := s.store.SnapshotDates(ctx)
+		dates, err := s.store.SnapshotDates(ctx)
+		if err != nil {
+			slog.Default().Warn("成交额榜: 读取快照日期失败", "error", err)
+		}
 		if len(dates) > 0 {
 			last := dates[len(dates)-1]
 			dateHint = last
-			snap, _ := s.store.MarketSnapshot(ctx, last)
+			snap, err := s.store.MarketSnapshot(ctx, last)
+			if err != nil {
+				slog.Default().Warn("成交额榜: 读取本地快照失败", "date", last, "error", err)
+			}
 			filtered := make([]map[string]any, 0, len(snap))
 			for _, r := range snap {
 				if dbval.AsFloat(r["amount"]) != nil {
@@ -538,7 +551,11 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 
 	status := marketclock.Status(s.now())
 	if len(rows) == 0 {
-		d, _ := s.amountTopDataDate(ctx)
+		d, closed := s.amountTopDataDate(ctx)
+		if d != "" && closed {
+			// 仅用于兜底日期展示；闭市日期来自交易日历，读取失败时已在内部回退。
+			slog.Default().Debug("成交额榜: 使用交易日历兜底日期", "date", d)
+		}
 		return map[string]any{
 			"rows": []map[string]any{}, "source": "none", "date": d,
 			"prev_date": nil, "top_ratio": nil, "total_amount_yi": nil, "market_status": status,
@@ -625,7 +642,9 @@ func (s *Service) persistAmountTop(ctx context.Context, rows []map[string]any, d
 		r["is_new"] = false
 	}
 	if persist && closed && len(rows) > 0 {
-		_, _ = s.store.SaveFFAmountTop(ctx, dataDate, rows)
+		if _, err := s.store.SaveFFAmountTop(ctx, dataDate, rows); err != nil {
+			slog.Default().Warn("成交额榜: 落库失败，仅本次响应可用", "date", dataDate, "error", err)
+		}
 	}
 	return prevDate, dataDate
 }
@@ -764,7 +783,9 @@ func (s *Service) CybWeightTop(ctx context.Context, limit int, asof string) (map
 		weightDate = weightDate[:8]
 	}
 	if len(rows) > 0 && len(weightDate) == 8 {
-		_, _ = s.store.SaveFFCybWeight(ctx, weightDate, rows)
+		if _, err := s.store.SaveFFCybWeight(ctx, weightDate, rows); err != nil {
+			slog.Default().Warn("创业板权重榜: 落库失败，仅本次响应可用", "date", weightDate, "error", err)
+		}
 	}
 	return map[string]any{"rows": rows, "asof": asofDate, "source": source}, nil
 }

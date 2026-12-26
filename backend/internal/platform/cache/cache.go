@@ -236,6 +236,100 @@ func (c *Cache) GetOrSet(ctx context.Context, key string, ttl time.Duration, fn 
 	}
 }
 
+// GetOrSetJSON 与 GetOrSet 语义相同，但缓存的是原始 JSON 字节：
+// 回源结果只编码一次；命中时直接返回 json.RawMessage 交给响应层写出，
+// 不再解码为嵌套 map 后再重新编码（大响应体的主要开销）。
+//
+// 缓存里存的就是响应数据的 JSON 文本，与旧版本 SetJSON 写入的格式兼容。
+func (c *Cache) GetOrSetJSON(ctx context.Context, key string, ttl time.Duration,
+	fn func(context.Context) (any, error)) (json.RawMessage, error) {
+	if !c.Enabled() || ttl <= 0 {
+		return marshalRaw(fn, ctx)
+	}
+	if c.isClosed() {
+		return nil, ErrClosed
+	}
+	if !c.Available() {
+		return marshalRaw(fn, ctx)
+	}
+	if raw, ok := c.getRaw(ctx, key); ok {
+		return raw, nil
+	}
+
+	ch := c.sf.DoChan(key, func() (any, error) {
+		loaderCtx, cancel := c.loaderContext()
+		defer cancel()
+		if raw, ok := c.getRaw(loaderCtx, key); ok {
+			return raw, nil
+		}
+		v, err := fn(loaderCtx)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		c.setRaw(loaderCtx, key, raw, ttl)
+		return json.RawMessage(raw), nil
+	})
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		switch x := res.Val.(type) {
+		case json.RawMessage:
+			return x, nil
+		case []byte:
+			return json.RawMessage(x), nil
+		default:
+			raw, err := json.Marshal(x)
+			if err != nil {
+				return nil, err
+			}
+			return raw, nil
+		}
+	}
+}
+
+func marshalRaw(fn func(context.Context) (any, error), ctx context.Context) (json.RawMessage, error) {
+	v, err := fn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// getRaw 直接读取并校验缓存中的原始 JSON 字节。
+func (c *Cache) getRaw(ctx context.Context, key string) (json.RawMessage, bool) {
+	raw, err := c.client.Get(ctx, key).Bytes()
+	if err != nil {
+		if !errors.Is(err, redis.Nil) {
+			c.trip(err)
+		}
+		return nil, false
+	}
+	if !json.Valid(raw) {
+		return nil, false
+	}
+	return json.RawMessage(raw), true
+}
+
+// setRaw 把已编码好的 JSON 字节直接写入 Redis。
+func (c *Cache) setRaw(ctx context.Context, key string, raw []byte, ttl time.Duration) {
+	if err := c.client.Set(ctx, key, raw, ttl).Err(); err != nil {
+		c.trip(err)
+	}
+}
+
 // InvalidatePrefix 删除匹配前缀的 key，返回删除数量。
 //
 // 边界过滤与原实现一致：api:review 不会误删 api:reviewx。

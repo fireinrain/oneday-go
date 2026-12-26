@@ -7,6 +7,7 @@ package cbvolume
 
 import (
 	"context"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,7 +52,10 @@ func (s *Service) Pool(ctx context.Context) (map[string]any, error) {
 	if !exists && s.universe != nil && s.klines != nil {
 		// 懒补一次（init 标记防轮询打穿上游）；失败仍返回空池，日更会再试。
 		if _, err := s.backfill(ctx, 45, false, true, false); err == nil {
-			exists, _ = s.store.CBVolumeExists(ctx)
+			exists, err = s.store.CBVolumeExists(ctx)
+			if err != nil {
+				slog.Default().Warn("可转债放量: 懒补后复查是否存在失败", "error", err)
+			}
 		}
 	}
 	if !exists {

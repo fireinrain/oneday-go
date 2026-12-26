@@ -71,7 +71,7 @@ func (h *ErrorHandler) Handle(c *echo.Context, err error) {
 		if ae.Status >= 500 && h.Log != nil {
 			h.Log.Error("请求失败", "method", req.Method, "path", req.URL.Path, "error", ae.Err, "request_id", requestID(c))
 		}
-		_ = FailCode(c, ae.Status, ae.Code, ae.Message)
+		h.writeFail(c, ae.Status, ae.Code, ae.Message)
 		return
 	}
 
@@ -83,7 +83,7 @@ func (h *ErrorHandler) Handle(c *echo.Context, err error) {
 		if errors.As(err, &he) && he.Message != "" {
 			msg = he.Message
 		}
-		_ = FailCode(c, status, status, msg)
+		h.writeFail(c, status, status, msg)
 		return
 	}
 
@@ -95,7 +95,18 @@ func (h *ErrorHandler) Handle(c *echo.Context, err error) {
 			"error", err,
 		)
 	}
-	_ = FailCode(c, http.StatusInternalServerError, http.StatusInternalServerError, "服务器内部错误")
+	h.writeFail(c, http.StatusInternalServerError, http.StatusInternalServerError, "服务器内部错误")
+}
+
+// writeFail 写出错误响应；连接已断开等写入失败无法再补救，只记录日志便于排查。
+func (h *ErrorHandler) writeFail(c *echo.Context, status, code int, msg string) {
+	if err := FailCode(c, status, code, msg); err != nil {
+		if h.Log != nil {
+			h.Log.Warn("写入错误响应失败", "status", status, "error", err)
+		} else {
+			slog.Default().Warn("写入错误响应失败", "status", status, "error", err)
+		}
+	}
 }
 
 // requestID 读取 RequestID 中间件写入响应头的请求 ID。

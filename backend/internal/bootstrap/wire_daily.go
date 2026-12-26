@@ -199,7 +199,11 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 
 		// 14. 废票清理（必须排在 refresh_all 之后；meta 当日幂等）。
 		step("track_purge", func() error {
-			if v, ok, _ := d.in.store.GetFetchMeta(ctx, today, "track_purge"); ok && v != "" {
+			v, ok, err := d.in.store.GetFetchMeta(ctx, today, "track_purge")
+			if err != nil {
+				return err
+			}
+			if ok && v != "" {
 				return nil
 			}
 			res, err := d.trackSvc.Purge(ctx, false, track.MaxTrackDays)

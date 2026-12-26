@@ -30,7 +30,7 @@ func (s *Store) SaveDiary(ctx context.Context, row map[string]any) (int64, error
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	var existingID int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM diary WHERE date = ?`, date).Scan(&existingID)
@@ -173,7 +173,7 @@ func (s *Store) ClearDiaries(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM diary`).Scan(&n); err != nil {

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
@@ -47,6 +48,18 @@ type Config struct {
 	LoginWindow     time.Duration
 }
 
+// principalCacheTTL 是 token→主体 的短缓存时长；用户/会话的任何变更都会清空缓存。
+const principalCacheTTL = 30 * time.Second
+
+// principalCacheMax 限制缓存条目数，防止异常流量把内存撑大。
+const principalCacheMax = 512
+
+type cachedPrincipal struct {
+	principal        *Principal
+	sessionExpiresAt string
+	expiresAt        time.Time
+}
+
 // Service 承载认证与用户管理业务规则。
 type Service struct {
 	repo        Repository
@@ -54,6 +67,10 @@ type Service struct {
 	now         func() time.Time
 	legacyToken string
 	loginGuard  *LoginGuard
+
+	// 热路径缓存：每个 API 请求原本要做会话表 + 用户表两次查询，命中时零查询。
+	mu         sync.Mutex
+	principals map[string]cachedPrincipal
 }
 
 // NewService 创建认证服务。now 可在测试中替换。
@@ -179,10 +196,57 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	if token == "" {
 		return nil
 	}
-	if err := s.repo.DeleteSession(ctx, hashToken(token)); err != nil {
+	hash := hashToken(token)
+	if err := s.repo.DeleteSession(ctx, hash); err != nil {
 		return apperr.Internal(err)
 	}
+	s.invalidateToken(hash)
 	return nil
+}
+
+// invalidateToken 移除单个 token 的缓存主体（登出时调用）。
+func (s *Service) invalidateToken(tokenHash string) {
+	s.mu.Lock()
+	delete(s.principals, tokenHash)
+	s.mu.Unlock()
+}
+
+// invalidatePrincipals 清空全部缓存（用户角色/状态/密码/会话发生变化时调用）。
+func (s *Service) invalidatePrincipals() {
+	s.mu.Lock()
+	s.principals = nil
+	s.mu.Unlock()
+}
+
+func (s *Service) cachedPrincipal(tokenHash string) (*Principal, bool) {
+	s.mu.Lock()
+	entry, ok := s.principals[tokenHash]
+	s.mu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	if !s.now().Before(entry.expiresAt) || s.nowString() >= entry.sessionExpiresAt {
+		s.invalidateToken(tokenHash)
+		return nil, false
+	}
+	return entry.principal, true
+}
+
+func (s *Service) putPrincipal(tokenHash string, p *Principal, sessionExpiresAt string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.principals == nil {
+		s.principals = make(map[string]cachedPrincipal)
+	}
+	if len(s.principals) >= principalCacheMax {
+		// 满了就整体清空；主体缓存只是加速，清空不影响正确性。
+		s.principals = make(map[string]cachedPrincipal)
+	}
+	s.principals[tokenHash] = cachedPrincipal{
+		principal:        p,
+		sessionExpiresAt: sessionExpiresAt,
+		expiresAt:        s.now().Add(principalCacheTTL),
+	}
 }
 
 // ResolveToken 解析 token 为主体。无 token / 无效 / 过期返回 (nil, nil)，
@@ -203,7 +267,12 @@ func (s *Service) ResolveToken(ctx context.Context, token string) (*Principal, e
 		}, nil
 	}
 
-	sess, err := s.repo.GetSession(ctx, hashToken(token))
+	tokenHash := hashToken(token)
+	if p, ok := s.cachedPrincipal(tokenHash); ok {
+		return p, nil
+	}
+
+	sess, err := s.repo.GetSession(ctx, tokenHash)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -217,7 +286,11 @@ func (s *Service) ResolveToken(ctx context.Context, token string) (*Principal, e
 		}
 		return nil, apperr.Internal(err)
 	}
-	return principalOf(u, false), nil
+	p := principalOf(u, false)
+	if p != nil {
+		s.putPrincipal(tokenHash, p, sess.ExpiresAt)
+	}
+	return p, nil
 }
 
 // ListUsers 返回分页用户视图。
@@ -374,6 +447,7 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, in UpdateUserInput) 
 		}
 		return nil, apperr.Internal(err)
 	}
+	s.invalidatePrincipals()
 	updated, err := s.repo.GetUser(ctx, id)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -412,6 +486,7 @@ func (s *Service) DeleteUser(ctx context.Context, id int64, actor *Principal) er
 	if err := s.repo.DeleteUser(ctx, id); err != nil {
 		return apperr.Internal(err)
 	}
+	s.invalidatePrincipals()
 	return nil
 }
 
@@ -436,6 +511,7 @@ func (s *Service) ResetPassword(ctx context.Context, id int64, password string) 
 	if err := s.repo.DeleteUserSessions(ctx, id); err != nil {
 		return apperr.Internal(err)
 	}
+	s.invalidatePrincipals()
 	return nil
 }
 

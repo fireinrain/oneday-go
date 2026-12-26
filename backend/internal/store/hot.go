@@ -85,7 +85,7 @@ func (s *Store) SaveHotRankSnapshot(ctx context.Context, rows []HotRankRow) (int
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	stmt, err := tx.PrepareContext(ctx,
 		`INSERT INTO hot_rank_snapshot(snap_ts, source, code, rank, name, rate, price, pct, rank_chg, hot_rank_chg)

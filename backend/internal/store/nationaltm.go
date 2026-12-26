@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -505,6 +506,15 @@ func (s *Store) UpsertNTStockBasic(ctx context.Context, code, name string) error
 	return err
 }
 
+// UpsertNTStockBasics 批量写入股票基础信息（ts_code 冲突时更新名称）。
+func (s *Store) UpsertNTStockBasics(ctx context.Context, rows []map[string]any) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{"ts_code": true, "name": true}
+	return s.upsertGrouped(ctx, "nt_stock_basic", []string{"ts_code"}, allowed, rows)
+}
+
 // NTVWAP 返回指定区间的成交额与成交量合计。
 func (s *Store) NTVWAP(ctx context.Context, tsCode, start, end string) (amount, volume sql.NullFloat64, err error) {
 	err = s.db.QueryRowContext(ctx,
@@ -575,31 +585,59 @@ var ntPositionColumns = map[string]bool{
 }
 
 // ReplaceNTPositions 在一个事务里清空并重写分析结果。
+//
+// 按「排序后的列集合」分组、每组多行 VALUES 批量插入：同一组复用同一条 SQL，
+// 不再因 map 迭代顺序随机而每行生成不同 SQL 文本。
 func (s *Store) ReplaceNTPositions(ctx context.Context, rows []map[string]any) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nt_positions_analysis`); err != nil {
 		return err
 	}
+
+	groups := make(map[string][]map[string]any)
+	keys := make([]string, 0)
 	for _, r := range rows {
 		cols := make([]string, 0, len(r))
-		ph := make([]string, 0, len(r))
-		args := make([]any, 0, len(r))
-		for k, v := range r {
-			if !ntPositionColumns[k] {
-				continue
+		for k := range r {
+			if ntPositionColumns[k] {
+				cols = append(cols, k)
 			}
-			cols = append(cols, k)
-			ph = append(ph, "?")
-			args = append(args, v)
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO nt_positions_analysis(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(ph, ", ")+`)`,
-			args...); err != nil {
-			return err
+		sort.Strings(cols)
+		key := strings.Join(cols, ",")
+		if _, ok := groups[key]; !ok {
+			keys = append(keys, key)
+		}
+		groups[key] = append(groups[key], r)
+	}
+
+	const chunk = 200
+	for _, key := range keys {
+		if key == "" {
+			continue
+		}
+		cols := strings.Split(key, ",")
+		ph := "(" + placeholders(len(cols)) + ")"
+		batch := groups[key]
+		for start := 0; start < len(batch); start += chunk {
+			end := minInt(start+chunk, len(batch))
+			values := make([]string, 0, end-start)
+			args := make([]any, 0, (end-start)*len(cols))
+			for _, r := range batch[start:end] {
+				values = append(values, ph)
+				for _, c := range cols {
+					args = append(args, r[c])
+				}
+			}
+			query := `INSERT INTO nt_positions_analysis(` + strings.Join(cols, ", ") + `) VALUES ` +
+				strings.Join(values, ",")
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()
@@ -618,6 +656,40 @@ func (s *Store) UpdateNTPositionCosts(ctx context.Context, id int64, opt, con fl
 		`UPDATE nt_positions_analysis SET est_cost_opt=?, est_cost_con=?,
 		 profit_rate_opt=?, profit_rate_con=? WHERE id=?`, opt, con, po, pc, id)
 	return err
+}
+
+// NTPositionCostUpdate 是一条待更新的成本区间记录。
+type NTPositionCostUpdate struct {
+	ID        int64
+	OptCost   float64
+	ConCost   float64
+	ProfitOpt *float64
+	ProfitCon *float64
+}
+
+// UpdateNTPositionCostsBatch 在一个事务里批量更新成本区间字段。
+func (s *Store) UpdateNTPositionCostsBatch(ctx context.Context, items []NTPositionCostUpdate) error {
+	if len(items) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackTx(tx)
+	stmt, err := tx.PrepareContext(ctx,
+		`UPDATE nt_positions_analysis SET est_cost_opt=?, est_cost_con=?,
+		 profit_rate_opt=?, profit_rate_con=? WHERE id=?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, it := range items {
+		if _, err := stmt.ExecContext(ctx, it.OptCost, it.ConCost, it.ProfitOpt, it.ProfitCon, it.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // UpsertNTShareholders 批量写入股东数据。

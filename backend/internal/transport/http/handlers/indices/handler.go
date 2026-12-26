@@ -2,6 +2,7 @@ package indices
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -62,9 +63,13 @@ func (h *Handler) Kline(c *echo.Context) error {
 	return httpx.Success(c, payload)
 }
 
-func (h *Handler) cached(ctx context.Context, key string, ttl time.Duration, fn func(context.Context) (any, error)) (any, error) {
+func (h *Handler) cached(ctx context.Context, key string, ttl time.Duration, fn func(context.Context) (any, error)) (json.RawMessage, error) {
 	if h.cache == nil {
-		return fn(ctx)
+		v, err := fn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
 	}
-	return h.cache.GetOrSet(ctx, key, ttl, fn)
+	return h.cache.GetOrSetJSON(ctx, key, ttl, fn)
 }

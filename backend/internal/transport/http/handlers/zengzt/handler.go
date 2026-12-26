@@ -30,7 +30,7 @@ func (h *Handler) Pool(c *echo.Context) error {
 		err     error
 	)
 	if h.cache != nil {
-		payload, err = h.cache.GetOrSet(ctx, cache.Key("api", "zengzt/pool", map[string]any{}),
+		payload, err = h.cache.GetOrSetJSON(ctx, cache.Key("api", "zengzt/pool", map[string]any{}),
 			300*time.Second, func(ctx context.Context) (any, error) { return h.svc.Pool(ctx) })
 	} else {
 		payload, err = h.svc.Pool(ctx)

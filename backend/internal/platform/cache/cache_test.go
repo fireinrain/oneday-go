@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -376,5 +377,45 @@ func TestSingleFlightLoaderTimeoutSharedError(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) != 1 {
 		t.Fatalf("calls = %d, want 1", calls)
+	}
+}
+
+func TestGetOrSetJSONStoresRawAndHitsWithoutReencode(t *testing.T) {
+	c, mr := newTestCache(t)
+	ctx := context.Background()
+	var calls int32
+	fn := func(context.Context) (any, error) {
+		atomic.AddInt32(&calls, 1)
+		return map[string]any{"rows": []int{1, 2, 3}, "name": "测试"}, nil
+	}
+	raw1, err := c.GetOrSetJSON(ctx, "api:test/raw:1", time.Minute, fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, err := c.GetOrSetJSON(ctx, "api:test/raw:1", time.Minute, fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("命中缓存不应再次回源，calls = %d", calls)
+	}
+	if string(raw1) != string(raw2) || !json.Valid(raw1) {
+		t.Fatalf("raw1=%s raw2=%s", raw1, raw2)
+	}
+	stored, err := mr.Get("api:test/raw:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored != string(raw1) {
+		t.Fatalf("Redis 中应直接存原始 JSON 字节: %s", stored)
+	}
+
+	// 未启用缓存时也应直接返回可嵌入响应信封的 JSON。
+	c2 := New(DefaultConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	raw3, err := c2.GetOrSetJSON(ctx, "any", time.Minute, func(context.Context) (any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	if err != nil || string(raw3) != `{"ok":true}` {
+		t.Fatalf("disabled cache raw = %s, %v", raw3, err)
 	}
 }

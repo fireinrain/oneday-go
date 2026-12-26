@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"context"
 	"database/sql"
 	"log/slog"
 	"os"
@@ -31,7 +32,13 @@ import (
 
 // infra 是基础设施与外部行情源的装配结果。
 // 所有具体客户端只在这里创建，供业务模块装配（wire_modules）与调度（wire_jobs）使用。
+// backgroundStopper 是需要接入应用关闭流程的后台任务管理器。
+type backgroundStopper interface {
+	Shutdown(ctx context.Context) error
+}
+
 type infra struct {
+	root  context.Context
 	cfg   *config.Config
 	log   *slog.Logger
 	db    *sql.DB
@@ -45,8 +52,10 @@ type infra struct {
 	tasks     *tasks.Manager
 	scheduler *jobs.CronScheduler
 	market    *tdx.Provider
-	klineFill *klinefill.Ensurer
-	proxyPool *proxypool.Pool
+	// backgrounds 是模块自建的后台 goroutine 管理器，App.Shutdown 时取消并等待。
+	backgrounds []backgroundStopper
+	klineFill   *klinefill.Ensurer
+	proxyPool   *proxypool.Pool
 
 	sinaSource     *sina.Source
 	txSource       *tencent.Source

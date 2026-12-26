@@ -17,30 +17,38 @@ func wireJobs(in *infra, w *moduleWiring) {
 	if w == nil {
 		return
 	}
+	addJob := func(j *jobs.Job) {
+		if j == nil {
+			return
+		}
+		if err := in.scheduler.AddJob(j); err != nil && in.log != nil {
+			in.log.Warn("注册后台任务失败", "job", j.Name, "error", err)
+		}
+	}
 
 	if w.ntSvc != nil {
-		_ = in.scheduler.AddJob(jobs.NTSyncJob(in.store, func(ctx context.Context) error {
+		addJob(jobs.NTSyncJob(in.store, func(ctx context.Context) error {
 			_, err := w.ntSvc.SyncIncremental(ctx)
 			return err
 		}, nil))
 	}
 	if w.hotSvc != nil {
-		_ = in.scheduler.AddJob(jobs.HotRankJob(in.store, func(ctx context.Context) error {
+		addJob(jobs.HotRankJob(in.store, func(ctx context.Context) error {
 			_, err := w.hotSvc.Capture(ctx, 12)
 			return err
 		}, nil))
 	}
 	if w.cbSvc != nil {
-		_ = in.scheduler.AddJob(jobs.CBRescanJob(in.store, func(ctx context.Context) error {
+		addJob(jobs.CBRescanJob(in.store, func(ctx context.Context) error {
 			_, err := w.cbSvc.Rescan(ctx, 45)
 			return err
 		}, nil))
 	}
 	if in.proxyPool != nil {
-		_ = in.scheduler.AddJob(jobs.ProxyPoolJob(in.proxyPool))
+		addJob(jobs.ProxyPoolJob(in.proxyPool))
 	}
 	if w.auctionSvc != nil {
-		_ = in.scheduler.AddJob(jobs.AuctionJob(in.store, func(ctx context.Context) error {
+		addJob(jobs.AuctionJob(in.store, func(ctx context.Context) error {
 			res, err := w.auctionSvc.Capture(ctx, "", false)
 			if err != nil {
 				return err
@@ -61,9 +69,9 @@ func wireJobs(in *infra, w *moduleWiring) {
 			}
 			return nil
 		}
-		_ = in.scheduler.AddJob(jobs.DailyJob(in.store, dailyRun, nil))
+		addJob(jobs.DailyJob(in.store, dailyRun, nil))
 	}
 	if w.runYear != nil {
-		_ = in.scheduler.AddJob(jobs.BackfillWorker(in.store, w.runYear, nil))
+		addJob(jobs.BackfillWorker(in.store, w.runYear, nil))
 	}
 }

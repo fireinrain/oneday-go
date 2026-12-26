@@ -15,6 +15,7 @@ type Store interface {
 	GetPortfolio(ctx context.Context, id int64) (map[string]any, error)
 	KlineOn(ctx context.Context, code string, date string) (map[string]any, error)
 	LatestKline(ctx context.Context, code string) (map[string]any, error)
+	LatestKlineMany(ctx context.Context, codes []string) (map[string]map[string]any, error)
 	ListPortfolios(ctx context.Context, limit int, offset int) ([]map[string]any, error)
 	PortfolioNAV(ctx context.Context, pid int64) ([]map[string]any, error)
 	PortfolioPositions(ctx context.Context, pid int64) ([]map[string]any, error)
@@ -23,6 +24,7 @@ type Store interface {
 	SavePortfolioNAV(ctx context.Context, pid int64, date string, nav float64, cash float64, positionValue float64) error
 	SearchStockList(ctx context.Context, q string, limit int) ([]map[string]any, error)
 	SetPortfolioPositionPrice(ctx context.Context, pid int64, code string, price *float64, date *string) error
+	SetPortfolioPositionPrices(ctx context.Context, items []store.PortfolioPositionPrice) error
 	StockName(ctx context.Context, code string) (string, error)
 	UpdatePortfolio(ctx context.Context, id int64, fields map[string]any) error
 	UpsertPortfolioPosition(ctx context.Context, pid int64, code string, name string, kind string, shares int, avgCost float64) error

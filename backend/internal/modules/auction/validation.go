@@ -2,6 +2,7 @@ package auction
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"sort"
 
@@ -201,18 +202,18 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		}, nil
 	}
 
+	// 一次性取回所有日期快照（按日期、代码排序），避免逐日查询。
 	curByDate := make(map[string][]map[string]any, len(dates))
 	codeSet := make(map[string]bool)
-	for _, d := range dates {
-		rows, err := s.store.CallAuctionRows(ctx, d)
-		if err != nil {
-			return nil, err
-		}
-		curByDate[d] = rows
-		for _, r := range rows {
-			if c := dbval.AsString(r["code"]); c != "" {
-				codeSet[c] = true
-			}
+	allRows, err := s.store.CallAuctionRowsForDates(ctx, dates)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range allRows {
+		d := dbval.AsString(r["date"])
+		curByDate[d] = append(curByDate[d], r)
+		if c := dbval.AsString(r["code"]); c != "" {
+			codeSet[c] = true
 		}
 	}
 	codes := make([]string, 0, len(codeSet))
@@ -221,7 +222,10 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 	}
 	sort.Strings(codes)
 
-	industryMap, _ := s.store.IndustryMapFor(ctx, codes)
+	industryMap, err := s.store.IndustryMapFor(ctx, codes)
+	if err != nil {
+		slog.Default().Warn("竞价验证: 行业映射读取失败，降级为无行业", "error", err)
+	}
 
 	klineDates, err := s.store.KlineDatesRecent(ctx, 240)
 	if err != nil {
@@ -270,6 +274,11 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		"limit_up_locked_t": 0, "limit_down_locked_t1": 0,
 		"bad_price": 0, "used": 0,
 	}
+	// 批量推导每个日期的下一交易日（等价逐日 NextOpenDays(d, 1)）。
+	nextDays, err := s.store.NextOpenDaysMap(ctx, dates)
+	if err != nil {
+		return nil, err
+	}
 	rowsOut := make([]validationRow, 0)
 	usedDates := make(map[string]bool)
 	for _, d := range dates {
@@ -278,14 +287,7 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		if len(cur) == 0 {
 			continue
 		}
-		nxt, err := s.store.NextOpenDays(ctx, d, 1)
-		if err != nil {
-			return nil, err
-		}
-		t1 := ""
-		if len(nxt) > 0 {
-			t1 = nxt[0]
-		}
+		t1 := nextDays[d]
 		if t1 == "" {
 			counted["no_next_trading_day"] += len(cur)
 			continue

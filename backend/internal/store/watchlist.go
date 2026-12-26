@@ -99,7 +99,7 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 	if err != nil {
 		return res, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	codeIDs := make(map[string]int64, len(order))
 	for i := 0; i < len(order); i += 400 {
@@ -312,7 +312,7 @@ func (s *Store) RemoveWatchlistMany(ctx context.Context, ids []int64) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM watchlist_group_item WHERE watchlist_id IN (`+placeholders+`)`, args...); err != nil {
@@ -444,7 +444,7 @@ func (s *Store) DeleteWatchlistGroup(ctx context.Context, id int64) (bool, error
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackTx(tx)
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM watchlist_group_item WHERE group_id = ?`, id); err != nil {
 		return false, err
@@ -595,7 +595,9 @@ func asInt64(v any) int64 {
 		return int64(x)
 	case string:
 		var n int64
-		_, _ = fmt.Sscan(x, &n)
+		if _, err := fmt.Sscan(x, &n); err != nil {
+			return 0 // 非数字字符串按 0 处理（展示字段，容错优先）
+		}
 		return n
 	default:
 		return 0

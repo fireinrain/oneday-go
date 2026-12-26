@@ -2,6 +2,7 @@ package cbvolume
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -32,7 +33,7 @@ func (h *Handler) Pool(c *echo.Context) error {
 		err     error
 	)
 	if h.cache != nil {
-		payload, err = h.cache.GetOrSet(ctx, cache.Key("api", "cb_volume/pool", map[string]any{}),
+		payload, err = h.cache.GetOrSetJSON(ctx, cache.Key("api", "cb_volume/pool", map[string]any{}),
 			300*time.Second, func(ctx context.Context) (any, error) { return h.svc.Pool(ctx) })
 	} else {
 		payload, err = h.svc.Pool(ctx)
@@ -65,7 +66,11 @@ func (h *Handler) Backfill(c *echo.Context) error {
 	}
 	cleared := 0
 	if h.cache != nil {
-		cleared, _ = h.cache.InvalidatePrefix(ctx, "api:cb_volume")
+		var ierr error
+		cleared, ierr = h.cache.InvalidatePrefix(ctx, "api:cb_volume")
+		if ierr != nil {
+			slog.Default().Warn("可转债放量: 缓存失效失败", "error", ierr)
+		}
 	}
 	data["cache_cleared"] = cleared
 	return httpx.Success(c, data)

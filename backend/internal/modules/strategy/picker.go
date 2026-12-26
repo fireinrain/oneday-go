@@ -170,6 +170,20 @@ func (s *Service) BuildPicks(ctx context.Context, strategyName, d string,
 		}
 	}
 
+	// 一次性批量取所有入选股票当日的收盘价与次日开盘价，避免逐只读取全部历史日线。
+	codes := make([]string, 0, len(uniq))
+	seenCode := make(map[string]bool, len(uniq))
+	for _, sig := range uniq {
+		if !seenCode[sig.Code] {
+			seenCode[sig.Code] = true
+			codes = append(codes, sig.Code)
+		}
+	}
+	klineInfo, err := s.store.KlineCloseAndNext(ctx, codes, d)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+
 	picks := make([]map[string]any, 0, len(uniq))
 	for _, sig := range uniq {
 		row := rows[sig.Code]
@@ -180,25 +194,17 @@ func (s *Service) BuildPicks(ctx context.Context, strategyName, d string,
 		mode := sig.Mode
 		tradeable := !strings.Contains(mode, AvoidKey)
 
-		klines, err := s.store.KlineRange(ctx, sig.Code, "19000101", "21000101")
-		if err != nil {
-			return nil, apperr.Internal(err)
-		}
-		sort.SliceStable(klines, func(i, j int) bool {
-			return dbval.String(klines[i], "date") < dbval.String(klines[j], "date")
-		})
-		var close, nopen any
-		var ndate any
-		for i, r := range klines {
-			if dbval.String(r, "date") != d {
-				continue
+		var close, nopen, ndate any
+		if info, ok := klineInfo[sig.Code]; ok {
+			if info.Close != nil {
+				close = *info.Close
 			}
-			close = r["close"]
-			if i+1 < len(klines) {
-				ndate = klines[i+1]["date"]
-				nopen = klines[i+1]["open"]
+			if info.NextDate != nil {
+				ndate = *info.NextDate
 			}
-			break
+			if info.NextOpen != nil {
+				nopen = *info.NextOpen
+			}
 		}
 		if close == nil {
 			close = row["price"]
@@ -326,6 +332,8 @@ func parseMeta(raw string) map[string]any {
 	if raw == "" {
 		return out
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		slog.Default().Debug("picker: 策略元数据解析失败，按空元数据继续", "error", err)
+	}
 	return out
 }

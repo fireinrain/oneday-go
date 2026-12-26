@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -50,6 +51,11 @@ type KlineJobManager struct {
 	fetchDelay time.Duration
 	now        func() time.Time
 	keep       time.Duration
+
+	// rootCtx 由 SetRootContext 注入，Shutdown/应用退出时取消并等待后台任务退出。
+	rootCtx context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 // NewKlineJobManager 创建管理器；fetch 为 nil 时任务不可用。
@@ -57,6 +63,52 @@ func NewKlineJobManager(st Store, fetch KlineFetcher, delay time.Duration) *Klin
 	return &KlineJobManager{
 		jobs: make(map[string]*KlineJob), store: st, fetch: fetch,
 		delay: delay, fetchDelay: 300 * time.Millisecond, now: time.Now, keep: 60 * time.Minute,
+		rootCtx: context.Background(),
+	}
+}
+
+// SetRootContext 注入应用 root Context；取消它会中断所有进行中的任务。
+func (m *KlineJobManager) SetRootContext(ctx context.Context) *KlineJobManager {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	m.rootCtx, m.cancel = context.WithCancel(ctx)
+	m.mu.Unlock()
+	return m
+}
+
+func (m *KlineJobManager) jobContext() context.Context {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rootCtx == nil {
+		return context.Background()
+	}
+	return m.rootCtx
+}
+
+// Shutdown 取消所有进行中的任务并等待后台 goroutine 退出（或 ctx 到期）。
+func (m *KlineJobManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	if m.cancel != nil {
+		m.cancel()
+	}
+	for _, job := range m.jobs {
+		if !job.Finished {
+			job.Cancelled = true
+		}
+	}
+	m.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -83,6 +135,7 @@ func (m *KlineJobManager) Start(ctx context.Context, start, end string) (map[str
 	m.jobs[job.JobID] = job
 	m.mu.Unlock()
 
+	m.wg.Add(1)
 	go m.worker(job)
 	return map[string]any{"job_id": job.JobID, "total": len(codes), "started": true}, nil
 }
@@ -174,7 +227,8 @@ func (m *KlineJobManager) Cancel(jobID string) error {
 }
 
 func (m *KlineJobManager) worker(job *KlineJob) {
-	ctx := context.Background()
+	defer m.wg.Done()
+	ctx := m.jobContext()
 	codes, err := m.store.StockCodes(ctx)
 	if err != nil {
 		m.finish(job)
@@ -184,9 +238,12 @@ func (m *KlineJobManager) worker(job *KlineJob) {
 	job.Total = len(codes)
 	m.mu.Unlock()
 
-	maxDates, _ := m.store.KlineMaxDates(ctx)
+	maxDates, err := m.store.KlineMaxDates(ctx)
+	if err != nil {
+		slog.Default().Warn("K线任务: 读取各股最新日期失败，将逐只按需抓取", "error", err)
+	}
 	for idx, code := range codes {
-		if m.cancelled(job) {
+		if m.cancelled(job) || ctx.Err() != nil {
 			break
 		}
 		m.mu.Lock()
@@ -211,6 +268,9 @@ func (m *KlineJobManager) worker(job *KlineJob) {
 
 		bars, err := m.fetch(ctx, code, start, job.End)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			m.update(job, idx, 0, 0, err)
 			continue
 		}
@@ -223,13 +283,14 @@ func (m *KlineJobManager) worker(job *KlineJob) {
 			})
 		}
 		if _, err := m.store.SaveDailyKline(ctx, rows); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			m.update(job, idx, 0, 0, err)
 			continue
 		}
 		m.update(job, idx, 1, 0, nil)
-		if m.delay > 0 {
-			time.Sleep(m.delay)
-		}
+		sleepCtx(ctx, m.delay)
 	}
 	m.finish(job)
 }
@@ -329,14 +390,16 @@ func (m *KlineJobManager) StartPoolFetch(days []string) *KlineJob {
 	m.jobs[job.JobID] = job
 	m.mu.Unlock()
 
+	m.wg.Add(1)
 	go m.poolWorker(job, days)
 	return job
 }
 
 func (m *KlineJobManager) poolWorker(job *KlineJob, days []string) {
-	ctx := context.Background()
+	defer m.wg.Done()
+	ctx := m.jobContext()
 	for idx, d := range days {
-		if m.cancelled(job) {
+		if m.cancelled(job) || ctx.Err() != nil {
 			break
 		}
 		m.mu.Lock()
@@ -354,6 +417,9 @@ func (m *KlineJobManager) poolWorker(job *KlineJob, days []string) {
 		}
 		detail, err := m.poolFetch(ctx, d)
 		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			m.update(job, idx, 0, 0, err)
 			continue
 		}
@@ -362,9 +428,20 @@ func (m *KlineJobManager) poolWorker(job *KlineJob, days []string) {
 		m.mu.Unlock()
 		m.update(job, idx, 1, 0, nil)
 
-		if m.fetchDelay > 0 {
-			time.Sleep(m.fetchDelay)
-		}
+		sleepCtx(ctx, m.fetchDelay)
 	}
 	m.finish(job)
+}
+
+// sleepCtx 休眠 d；ctx 取消时立即返回。
+func sleepCtx(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }

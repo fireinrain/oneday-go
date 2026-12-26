@@ -35,7 +35,7 @@ func (h *Handler) Snapshot(c *echo.Context) error {
 		}
 		return httpx.Success(c, payload)
 	}
-	payload, err := h.cache.GetOrSet(ctx, cache.Key("api", "usmarket/snapshot", map[string]any{}),
+	payload, err := h.cache.GetOrSetJSON(ctx, cache.Key("api", "usmarket/snapshot", map[string]any{}),
 		15*time.Second, load)
 	if err != nil {
 		return apperr.Internal(err)

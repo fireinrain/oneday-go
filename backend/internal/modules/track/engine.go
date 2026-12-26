@@ -3,6 +3,7 @@ package track
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -44,12 +45,21 @@ func shiftDate(date string, days int) string {
 // PoolFromLimitUp 把某日涨停池中的合格标的加入跟踪池，返回新增数量。
 //
 // 过滤：科创板/北交所/老三板、ST/退市、成交额不足、连板过高、已存在。
+// 已入池集合与日线均批量查询，最后一次性批量插入。
 func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error) {
 	rows, err := s.store.GetPool(ctx, store.PoolLimitUp, date, date)
 	if err != nil {
 		return 0, err
 	}
-	added := 0
+	existingCodes, err := s.store.TrackExistingCodes(ctx, date)
+	if err != nil {
+		return 0, err
+	}
+
+	// 先完成纯内存过滤，收集需要拉日线的候选代码。
+	candidates := make([]map[string]any, 0, len(rows))
+	codes := make([]string, 0, len(rows))
+	seenCode := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		code := dbval.String(r, "code")
 		if strings.HasPrefix(code, "688") || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "4") {
@@ -70,21 +80,38 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 		if cons > BoardMax+1 {
 			continue
 		}
-		existing, err := s.store.TrackByCodeZT(ctx, code, date)
-		if err != nil {
-			return added, err
-		}
-		if existing != nil {
+		if existingCodes[code] {
 			continue
+		}
+		if !seenCode[code] {
+			seenCode[code] = true
+			codes = append(codes, code)
+		}
+		candidates = append(candidates, r)
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	klinesByCode, err := s.store.KlineSeriesMany(ctx, codes, shiftDate(date, -10), date)
+	if err != nil {
+		return 0, err
+	}
+
+	pending := make([]map[string]any, 0, len(candidates))
+	for _, r := range candidates {
+		code := dbval.String(r, "code")
+		name := dbval.String(r, "name")
+		amount := dbval.OrZero(dbval.Float(r, "amount"))
+		cons := dbval.Int(r, "consecutive")
+		if cons == 0 {
+			cons = 1
 		}
 
 		ztClose := dbval.OrZero(dbval.Float(r, "price"))
 		ztOpen, ztLow := ztClose, ztClose
 
-		klines, err := s.store.KlineRange(ctx, code, shiftDate(date, -10), date)
-		if err != nil {
-			return added, err
-		}
+		klines := klinesByCode[code]
 		var prevK map[string]any
 		if len(klines) > 1 {
 			prevK = klines[len(klines)-2]
@@ -144,13 +171,14 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 		for k, v := range supports {
 			row[k] = v
 		}
-		id, err := s.store.AddTrackPool(ctx, row)
-		if err != nil {
-			return added, err
-		}
-		if id > 0 {
-			added++
-		}
+		pending = append(pending, row)
+	}
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	added, err := s.store.AddTrackPools(ctx, pending)
+	if err != nil {
+		return 0, err
 	}
 	return added, nil
 }
@@ -358,7 +386,22 @@ func (s *Service) RefreshEntered(ctx context.Context, track map[string]any) (map
 	if entryPrice <= 0 {
 		return map[string]any{"updated": false}, nil
 	}
-	klines, err := s.store.KlineRange(ctx, code, "19000101", "21000101")
+	enteredAt := dbval.AsString(meta["entered_at"])
+	enteredDate := ""
+	if enteredAt != "" {
+		if len(enteredAt) >= 10 {
+			enteredDate = strings.ReplaceAll(enteredAt[:10], "-", "")
+		} else {
+			enteredDate = strings.ReplaceAll(enteredAt, "-", "")
+		}
+	}
+	today := s.now().In(cnZone).Format(timeutil.DateLayout)
+	// 只读取入场日（未记录入场日时从头）到今天的日线，避免整段历史全量加载。
+	start := "19000101"
+	if enteredDate != "" {
+		start = enteredDate
+	}
+	klines, err := s.store.KlineRange(ctx, code, start, today)
 	if err != nil {
 		return nil, err
 	}
@@ -369,21 +412,11 @@ func (s *Service) RefreshEntered(ctx context.Context, track map[string]any) (map
 		return dbval.String(klines[i], "date") < dbval.String(klines[j], "date")
 	})
 
-	enteredAt := dbval.AsString(meta["entered_at"])
-	enteredDate := ""
-	if enteredAt != "" {
-		if len(enteredAt) >= 10 {
-			enteredDate = strings.ReplaceAll(enteredAt[:10], "-", "")
-		} else {
-			enteredDate = strings.ReplaceAll(enteredAt, "-", "")
-		}
-	}
 	peak := firstTruthyAny(meta["peak_price"], entryPrice)
 	trailingActive := false
 	if b, ok := meta["trailing_active"].(bool); ok {
 		trailingActive = b
 	}
-	today := s.now().In(cnZone).Format(timeutil.DateLayout)
 
 	closeExit := func(d, reason string, exitPrice float64, exitType string) (map[string]any, error) {
 		meta["exit_price"] = exitPrice
@@ -462,7 +495,8 @@ func (s *Service) RefreshOne(ctx context.Context, track map[string]any) (map[str
 	if len(datesAfter) == 0 {
 		return map[string]any{"updated": false}, nil
 	}
-	klinesAll, err := s.store.KlineRange(ctx, code, ztDate, "21000101")
+	today := s.now().In(cnZone).Format(timeutil.DateLayout)
+	klinesAll, err := s.store.KlineRange(ctx, code, ztDate, today)
 	if err != nil {
 		return nil, err
 	}
@@ -506,7 +540,6 @@ func (s *Service) RefreshOne(ctx context.Context, track map[string]any) (map[str
 	prevClose := ztClose
 	volSum := 0.0
 	volCount := 0
-	today := s.now().In(cnZone).Format(timeutil.DateLayout)
 
 	for dayIdx, d := range datesAfter {
 		idx := dayIdx + 1
@@ -782,7 +815,9 @@ func parseMeta(raw string) map[string]any {
 	if raw == "" {
 		return out
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		slog.Default().Debug("涨停跟踪: meta_json 解析失败，按空元数据继续", "error", err)
+	}
 	return out
 }
 

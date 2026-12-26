@@ -83,7 +83,7 @@ func applyMigration(ctx context.Context, db *sql.DB, d Dialect, name, body strin
 	if err != nil {
 		return fmt.Errorf("开始迁移事务 %s: %w", name, err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { _ = tx.Rollback() }() // 提交后回滚返回 sql.ErrTxDone，属预期
 
 	stmts := []string{body}
 	if d.Name() != "sqlite" {

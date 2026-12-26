@@ -8,6 +8,7 @@ package backtest
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -78,7 +79,9 @@ func (s *Service) ensureKlines(ctx context.Context, datesByCode map[string][]str
 		if err == nil && coversKlines(rows, dates, needCover, want) {
 			continue
 		}
-		_ = s.ensure(ctx, code, start, end, len(rows) > 0)
+		if err := s.ensure(ctx, code, start, end, len(rows) > 0); err != nil {
+			slog.Default().Warn("回测: 补齐日线失败，使用本地已有数据", "code", code, "error", err)
+		}
 	}
 }
 
@@ -218,7 +221,7 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 			m = map[string]map[string]any{}
 		}
 		if _, ok := m[d0]; !ok {
-			rows, err := s.store.KlineRange(ctx, code, "19000101", "21000101")
+			rows, err := s.store.KlineRange(ctx, code, lo, hi)
 			if err == nil {
 				m = make(map[string]map[string]any, len(rows))
 				for _, r := range rows {

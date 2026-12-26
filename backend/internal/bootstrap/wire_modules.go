@@ -234,8 +234,10 @@ func wireModules(in *infra) *moduleWiring {
 			WithHolderFetcher(nationaltm.NewEastmoneyHolderFetcher(timeout)).
 			WithKlineFetcher(ntKlines).WithSpotFetcher(ntQuotes)
 		w.ntSvc = ntSvc
+		ntJobs := nationaltm.NewNTJobManager().SetRootContext(in.root)
+		in.backgrounds = append(in.backgrounds, ntJobs)
 		w.mount(func(api *echo.Group) {
-			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, nationaltm.NewNTJobManager(), in.cache), ntWriteMW...)
+			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, ntJobs, in.cache), ntWriteMW...)
 		})
 
 		changesSource := live.NewChangesSource(timeout, in.cfg.Network.FetchRetry, in.log)
@@ -481,10 +483,16 @@ func wireModules(in *infra) *moduleWiring {
 			}
 			nBR, nDT := 0, 0
 			if errBreak == nil {
-				nBR, _ = in.store.SavePool(ctx, store.PoolBreak, br)
+				nBR, err = in.store.SavePool(ctx, store.PoolBreak, br)
+				if err != nil {
+					return nil, fmt.Errorf("保存炸板池失败: %w", err)
+				}
 			}
 			if errDown == nil {
-				nDT, _ = in.store.SavePool(ctx, store.PoolLimitDown, dt)
+				nDT, err = in.store.SavePool(ctx, store.PoolLimitDown, dt)
+				if err != nil {
+					return nil, fmt.Errorf("保存跌停池失败: %w", err)
+				}
 			}
 			return map[string]any{"limit_up": nLU, "break": nBR, "limit_down": nDT}, nil
 		}
@@ -547,12 +555,16 @@ func wireModules(in *infra) *moduleWiring {
 			return dataadmin.SpotRowsFromRaw(merged), nil
 		}
 		w.snapshotSource = snapshotSource
-		klineMgr := dataadmin.NewKlineJobManager(in.store, klineFetch, time.Second).WithPoolFetcher(poolFetch)
+		klineMgr := dataadmin.NewKlineJobManager(in.store, klineFetch, time.Second).
+			WithPoolFetcher(poolFetch).SetRootContext(in.root)
+		backupMgr := dataadmin.NewBackupManager(in.db, in.store.DatabasePath()).
+			SetDialect(in.store.Dialect()).SetRootContext(in.root)
+		in.backgrounds = append(in.backgrounds, klineMgr, backupMgr)
 		w.mount(func(api *echo.Group) {
 			dataadminh.Register(api,
 				dataadminh.NewHandler(dataadmin.NewService(in.store).WithCache(in.cache).WithPoolFetcher(poolFetch).
 					WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
-					dataadmin.NewBackupManager(in.db, in.store.DatabasePath()).SetDialect(in.store.Dialect()),
+					backupMgr,
 					klineMgr),
 				dataReadMW, dataTaskMW, superMW)
 		})

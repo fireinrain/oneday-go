@@ -6,6 +6,7 @@ package nationaltm
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -375,7 +376,10 @@ func (s *Service) ReportMonitor(ctx context.Context) map[string]any {
 	stocks := make([]map[string]any, 0)
 	if isReportDay {
 		if endStr == today {
-			rows, _ := s.store.NTShareholderStocks(ctx, "end_date", endStr, 50)
+			rows, err := s.store.NTShareholderStocks(ctx, "end_date", endStr, 50)
+			if err != nil {
+				slog.Default().Warn("国家队: 读取最新报告期披露股失败", "date", endStr, "error", err)
+			}
 			for _, r := range rows {
 				stocks = append(stocks, map[string]any{
 					"ts_code": r["ts_code"], "name": dbvalString(r["name"]), "type": "end_date",
@@ -383,7 +387,10 @@ func (s *Service) ReportMonitor(ctx context.Context) map[string]any {
 			}
 		}
 		if annStr == today && annStr != endStr {
-			rows, _ := s.store.NTShareholderStocks(ctx, "ann_date", annStr, 50)
+			rows, err := s.store.NTShareholderStocks(ctx, "ann_date", annStr, 50)
+			if err != nil {
+				slog.Default().Warn("国家队: 读取最新公告日披露股失败", "date", annStr, "error", err)
+			}
 			for _, r := range rows {
 				stocks = append(stocks, map[string]any{
 					"ts_code": r["ts_code"], "name": dbvalString(r["name"]), "type": "ann_date",

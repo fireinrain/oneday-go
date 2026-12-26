@@ -3,6 +3,7 @@ package cbvolume
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 
@@ -246,7 +247,11 @@ func (s *Service) backfill(ctx context.Context, days int, force, init, mapDetect
 		kind = "cb_volume_init"
 	}
 	if !force {
-		if v, ok, _ := s.store.GetFetchMeta(ctx, today, kind); ok && v != "" {
+		v, ok, err := s.store.GetFetchMeta(ctx, today, kind)
+		if err != nil {
+			slog.Default().Warn("可转债放量: 读取抓取标记失败", "kind", kind, "error", err)
+		}
+		if ok && v != "" {
 			return map[string]any{"status": "cached", "date": today}, nil
 		}
 	}
@@ -255,7 +260,9 @@ func (s *Service) backfill(ctx context.Context, days int, force, init, mapDetect
 	if detectErr != nil {
 		if init {
 			// 懒补失败也写标记，避免页面轮询反复打上游。
-			_ = s.store.SetFetchMeta(ctx, today, kind)
+			if err := s.store.SetFetchMeta(ctx, today, kind); err != nil {
+				slog.Default().Warn("可转债放量: 写入失败标记失败", "kind", kind, "error", err)
+			}
 		}
 		if mapDetectErr {
 			return nil, apperr.New(502, 502, "可转债数据源不可用: "+detectErr.Error())
@@ -274,7 +281,9 @@ func (s *Service) backfill(ctx context.Context, days int, force, init, mapDetect
 	}
 	// init 懒补无条件盖标记；正式日更只在有数据时盖，空结果留给当天重试。
 	if init || len(rows) > 0 {
-		_ = s.store.SetFetchMeta(ctx, today, kind)
+		if err := s.store.SetFetchMeta(ctx, today, kind); err != nil {
+			slog.Default().Warn("可转债放量: 写入抓取标记失败", "kind", kind, "error", err)
+		}
 	}
 	if len(rows) == 0 {
 		return map[string]any{"status": "empty", "date": today, "detected": 0, "saved": 0}, nil
