@@ -247,7 +247,10 @@ func TestSPAFallback(t *testing.T) {
 	defer db.Close()
 	e := NewRouter(RouterDeps{Config: configPtr(), Log: discardLogger(), DB: db})
 
-	// 根路径与未知前端路由都返回内嵌前端（仓库内为占位页）。
+	// 根路径与未知前端路由都回退到内嵌 index.html。
+	//
+	// 仓库内是占位页、发布构建后是真实产物，故只断言「返回 HTML 且是 index.html」，
+	// 不绑定具体文案，避免本地构建过前端就跑不过。
 	for _, p := range []string{"/", "/review", "/some/deep/route"} {
 		rec := doJSON(t, e, http.MethodGet, p, "", "")
 		if rec.Code != http.StatusOK {
@@ -256,8 +259,9 @@ func TestSPAFallback(t *testing.T) {
 		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 			t.Fatalf("%s content-type = %s", p, ct)
 		}
-		if !strings.Contains(rec.Body.String(), "前端尚未构建") {
-			t.Fatalf("%s body = %s", p, rec.Body.String()[:60])
+		body := strings.ToLower(rec.Body.String())
+		if !strings.Contains(body, "<!doctype html") || !strings.Contains(body, "<html") {
+			t.Fatalf("%s 未回退到 index.html: %.60s", p, rec.Body.String())
 		}
 	}
 
