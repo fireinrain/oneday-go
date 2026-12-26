@@ -7,10 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
@@ -37,21 +39,43 @@ var SourceLabels = map[string]string{
 
 const nameCacheTTL = 5 * time.Minute
 
+// liveCacheTTL 是实时榜单的进程内缓存时长（对齐原实现的 60s 语义）。
+//
+// 命中时直接返回，避免每次请求都去抓三个外部平台。
+const liveCacheTTL = 60 * time.Second
+
+// Live 结果缓存键前缀（用于抓取后失效）。
+const liveCachePrefix = "api:hotrank"
+
 // Service 是热榜业务逻辑。
 type Service struct {
 	store    Store
 	fetcher  *Fetcher
 	intraday *marketdata.IntradayCoordinator
+	cache    *cache.Cache
 	now      func() time.Time
 
 	nameMu  sync.Mutex
 	nameAt  time.Time
 	nameMap map[string]string
+
+	liveMu     sync.Mutex
+	liveAt     time.Time
+	liveLimit  int
+	liveResult map[string]any
+
+	captureMu sync.Mutex
 }
 
 // NewService 创建服务；fetcher 可为 nil（只使用数据库类端点时）。
 func NewService(st Store, f *Fetcher) *Service {
 	return &Service{store: st, fetcher: f, now: time.Now}
+}
+
+// WithCache 注入缓存（抓取成功后失效实时榜单缓存）。
+func (s *Service) WithCache(c *cache.Cache) *Service {
+	s.cache = c
+	return s
 }
 
 // WithIntraday 注入分时数据源（按顺序降级）。
@@ -117,6 +141,8 @@ func (s *Service) Capture(ctx context.Context, limit int) (map[string]any, error
 		return nil, apperr.New(502, 502, "热榜抓取未配置")
 	}
 	ts := SnapshotTS(s.now())
+	s.captureMu.Lock()
+	defer s.captureMu.Unlock()
 	fetched := s.fetcher.All(ctx, limit)
 
 	rows := make([]store.HotRankRow, 0, len(Sources)*limit)
@@ -136,6 +162,7 @@ func (s *Service) Capture(ctx context.Context, limit int) (map[string]any, error
 	if _, err := s.store.SaveHotRankSnapshot(ctx, rows); err != nil {
 		return nil, apperr.Internal(err)
 	}
+	s.invalidateLive(ctx)
 	return map[string]any{
 		"ts":   ts,
 		"time": s.now().In(timeutil.CN).Format("2006-01-02 15:04"),
@@ -148,27 +175,103 @@ func (s *Service) Capture(ctx context.Context, limit int) (map[string]any, error
 // Live 返回三平台当前实时热榜。
 //
 // 若当前 25 分钟档已有入库快照，优先读库（from_db=true）；
-// 否则实时抓取三平台并补全行情。附较上一档的名次变化。
+// 否则实时抓取三平台并补全行情，并把结果补落库（下一档之前都走读库）。
+// 附较上一档的名次变化。
+//
+// 为消除重复抓取，结果依次经过：进程内短缓存 -> Redis 缓存（单飞）。
 func (s *Service) Live(ctx context.Context, limit int) (map[string]any, error) {
 	ts := SnapshotTS(s.now())
-	cached, err := s.store.HotRankSnapshot(ctx, ts)
+
+	if v, ok := s.liveFromLocal(ts, limit); ok {
+		return v, nil
+	}
+
+	v, err := s.liveCached(ctx, ts, limit)
 	if err != nil {
-		return nil, apperr.Internal(err)
+		return nil, err
+	}
+	s.liveStoreLocal(ts, limit, v)
+	return v, nil
+}
+
+// liveCached 依次尝试：读库快照（from_db） -> Redis 单飞（仅覆盖「无快照需抓取」的路径）。
+//
+// 先读库再读缓存，是为了让刚补落库的档立即按 from_db 生效，
+// 不被缓存里残留的抓取快照旧值遮蔽；缓存 key 只承载抓取结果兜底。
+func (s *Service) liveCached(ctx context.Context, ts string, limit int) (map[string]any, error) {
+	cached, prevTS, err := s.liveDBState(ctx, ts)
+	if err != nil {
+		return nil, err
+	}
+	if len(cached) > 0 {
+		return s.buildLive(ctx, cached, prevTS, ts, limit, nil, true)
+	}
+
+	loader := func(loadCtx context.Context) (any, error) {
+		// 复用单飞内的最新数据库状态，避免等待期间别的请求已补落库却仍去抓取。
+		rows, prev, err := s.liveDBState(loadCtx, ts)
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) > 0 {
+			return s.buildLive(loadCtx, rows, prev, ts, limit, nil, true)
+		}
+		return s.liveFetch(loadCtx, ts, limit)
+	}
+
+	if s.cache != nil && s.cache.Available() {
+		anyV, err := s.cache.GetOrSet(ctx, cache.Key(liveCachePrefix, "live", limit), liveCacheTTL, loader)
+		if err == nil {
+			if m, ok := anyV.(map[string]any); ok {
+				return m, nil
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, apperr.Internal(ctx.Err())
+		}
+	}
+
+	anyV, err := loader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	m, ok := anyV.(map[string]any)
+	if !ok {
+		return nil, apperr.Internal(errors.New("热榜结果类型异常"))
+	}
+	return m, nil
+}
+
+// liveFetch 实时抓取三平台并补落库（抓取失败时不影响响应）。
+func (s *Service) liveFetch(ctx context.Context, ts string, limit int) (map[string]any, error) {
+	if s.fetcher == nil {
+		return nil, apperr.New(502, 502, "热榜抓取未配置")
 	}
 	prevTS, err := s.store.HotRankPrevTS(ctx, ts)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
+	fetched := s.fetcher.All(ctx, limit)
+	s.saveFetched(ctx, ts, fetched)
+	return s.buildLive(ctx, nil, prevTS, ts, limit, fetched, false)
+}
 
-	fromDB := len(cached) > 0
-	var fetched map[string][]RankRow
-	if !fromDB {
-		if s.fetcher == nil {
-			return nil, apperr.New(502, 502, "热榜抓取未配置")
-		}
-		fetched = s.fetcher.All(ctx, limit)
+// liveDBState 读取当前档已落库的快照与其上一档。
+func (s *Service) liveDBState(ctx context.Context, ts string) ([]map[string]any, string, error) {
+	cached, err := s.store.HotRankSnapshot(ctx, ts)
+	if err != nil {
+		return nil, "", apperr.Internal(err)
 	}
+	prevTS, err := s.store.HotRankPrevTS(ctx, ts)
+	if err != nil {
+		return nil, "", apperr.Internal(err)
+	}
+	return cached, prevTS, nil
+}
 
+// buildLive 组装实时榜单响应：from_db 时用库内快照，否则用抓取结果。
+func (s *Service) buildLive(ctx context.Context, cached []map[string]any, prevTS, ts string, limit int,
+	fetched map[string][]RankRow, fromDB bool) (map[string]any, error) {
 	sources := make([]map[string]any, 0, len(Sources))
 	for _, src := range Sources {
 		prevMap := map[string]int{}
@@ -209,6 +312,73 @@ func (s *Service) Live(ctx context.Context, limit int) (map[string]any, error) {
 		"time":    s.now().In(timeutil.CN).Format("2006-01-02 15:04"),
 		"sources": sources,
 	}, nil
+}
+
+// log 返回日志器（优先复用 fetcher 的，未配置时用默认）。
+func (s *Service) log() *slog.Logger {
+	if s.fetcher != nil && s.fetcher.log != nil {
+		return s.fetcher.log
+	}
+	return slog.Default()
+}
+
+// saveFetched 把实时抓取结果补落库为当前档（失败只记日志，不影响响应）。
+func (s *Service) saveFetched(ctx context.Context, ts string, fetched map[string][]RankRow) {
+	rows := make([]store.HotRankRow, 0, len(Sources)*16)
+	for _, src := range Sources {
+		for _, r := range fetched[src] {
+			rank := r.Rank
+			rows = append(rows, store.HotRankRow{
+				SnapTS: ts, Source: src, Code: r.Code,
+				Rank: &rank, Name: r.Name, Rate: r.Rate,
+				Price: r.Price, Pct: r.Pct, RankChg: r.RankChg, HotRankChg: r.HotRankChg,
+			})
+		}
+	}
+	if len(rows) == 0 {
+		return
+	}
+	if _, err := s.store.SaveHotRankSnapshot(ctx, rows); err != nil {
+		s.log().Warn("热榜补落库失败", "ts", ts, "error", err)
+	}
+}
+
+// invalidateLive 失效实时榜单的进程内与 Redis 缓存。
+func (s *Service) invalidateLive(ctx context.Context) {
+	s.liveMu.Lock()
+	s.liveAt, s.liveLimit, s.liveResult = time.Time{}, 0, nil
+	s.liveMu.Unlock()
+	if s.cache != nil && s.cache.Available() {
+		if _, err := s.cache.InvalidatePrefix(ctx, liveCachePrefix); err != nil {
+			s.log().Warn("热榜缓存失效失败", "error", err)
+		}
+	}
+}
+
+// liveFromLocal 读进程内短缓存（同一档 + 同 limit 且未过期）。
+func (s *Service) liveFromLocal(ts string, limit int) (map[string]any, bool) {
+	s.liveMu.Lock()
+	defer s.liveMu.Unlock()
+	if s.liveAt.IsZero() || s.liveLimit != limit || s.liveResult == nil {
+		return nil, false
+	}
+	if s.now().Sub(s.liveAt) > liveCacheTTL {
+		return nil, false
+	}
+	if s.liveResult["ts"] != ts {
+		return nil, false
+	}
+	return s.liveResult, true
+}
+
+// liveStoreLocal 写进程内短缓存。
+func (s *Service) liveStoreLocal(ts string, limit int, v map[string]any) {
+	if v == nil || v["ts"] != ts {
+		return
+	}
+	s.liveMu.Lock()
+	s.liveAt, s.liveLimit, s.liveResult = s.now(), limit, v
+	s.liveMu.Unlock()
 }
 
 // Snapshots 返回全部快照小时（倒序）。

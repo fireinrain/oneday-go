@@ -99,10 +99,11 @@ func TestHotRankJob(t *testing.T) {
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, timeutil.CN)
 	job := HotRankJob(st, func(context.Context) error { return nil }, func() time.Time { return now })
 
-	// 25 分钟档：只有 minute%25<3 才触发，所以 09:55 属于 09:50 档、不会跑。
+	// 25 分钟档：窗口覆盖档的前半程（minute%25<13），所以 09:55/10:26 都会补跑当前档。
 	cases := map[string]bool{
-		"09:50": false, "09:55": false, "10:00": true, "10:26": true,
-		"22:25": true, "22:30": false, "22:31": false,
+		"09:50": false, "09:55": true, "10:00": true, "10:12": true,
+		"10:13": false, "10:26": true,
+		"22:25": true, "22:30": true, "22:38": false,
 	}
 	for hm, want := range cases {
 		h, _ := time.Parse("15:04", hm)

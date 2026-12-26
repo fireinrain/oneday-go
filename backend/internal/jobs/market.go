@@ -27,13 +27,16 @@ func HotRankSlot(now time.Time) string {
 }
 
 // HotRankJob 在 9:55~22:30 每 25 分钟抓一次热榜；当前档已有快照则跳过。
+//
+// 触发窗口覆盖整个档的前半程（minute%25 < 13），显著提高各档的落库命中率，
+// 让 Live 更多走 from_db 的读库快路径。已有快照时 Run 会直接返回，不会重复抓取。
 func HotRankJob(st *store.Store, capture JobFunc, now Clock) *Job {
 	return &Job{
 		Name:  "hot-rank",
 		Every: time.Minute,
 		ShouldRun: func(t time.Time) bool {
 			hm := t.Hour()*100 + t.Minute()
-			return hm >= 955 && hm <= 2230 && t.Minute()%25 < 3
+			return hm >= 955 && hm <= 2230 && t.Minute()%25 < 13
 		},
 		Run: func(ctx context.Context) error {
 			ts := HotRankSlot(clockOf(now))

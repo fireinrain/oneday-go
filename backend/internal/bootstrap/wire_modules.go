@@ -306,7 +306,7 @@ func wireModules(in *infra) *moduleWiring {
 			return out, nil
 		}
 		hotFetcher := hotrank.NewFetcher(timeout, in.cfg.Network.FetchRetry, quoteProvider, in.log)
-		hotSvc := hotrank.NewService(in.store, hotFetcher).WithIntradayCoordinator(
+		hotSvc := hotrank.NewService(in.store, hotFetcher).WithCache(in.cache).WithIntradayCoordinator(
 			marketdata.NewIntradayCoordinator(in.log,
 				marketdata.NamedIntradaySource{Name: "tencent", Fetch: txSource.Intraday},
 				marketdata.NamedIntradaySource{Name: "eastmoney", Fetch: emSource.Intraday},

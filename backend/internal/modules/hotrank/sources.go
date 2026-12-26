@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
@@ -59,12 +60,21 @@ type Quote struct {
 // QuoteProvider 批量获取行情（腾讯源的适配器在路由层注入）。
 type QuoteProvider func(ctx context.Context, codes []string) (map[string]Quote, error)
 
+// tgbTimeoutCap 是 TGB 单次请求的超时上限。
+//
+// TGB 最慢且最容易抽风，用更短的超时避免它拖垮整个实时榜单。
+const tgbTimeoutCap = 8 * time.Second
+
 // Fetcher 抓取三平台热榜。
 type Fetcher struct {
 	client  *http.Client
 	retries int
 	quotes  QuoteProvider
 	log     *slog.Logger
+
+	// tgbClient 用更短超时抓 TGB（避免单平台拖垮整体）。
+	tgbClient *http.Client
+	tgbRetry  int
 
 	thsURL  string
 	dfcfURL string
@@ -82,36 +92,62 @@ func NewFetcher(timeout time.Duration, retries int, quotes QuoteProvider, log *s
 	if log == nil {
 		log = slog.Default()
 	}
+	tgbTimeout := timeout
+	if tgbTimeout > tgbTimeoutCap {
+		tgbTimeout = tgbTimeoutCap
+	}
+	tgbRetry := retries
+	if tgbRetry > 1 {
+		tgbRetry = 1
+	}
 	return &Fetcher{
-		client:  &http.Client{Timeout: timeout},
-		retries: retries,
-		quotes:  quotes,
-		log:     log,
-		thsURL:  defaultTHSURL,
-		dfcfURL: defaultDFCFURL,
-		tgbURL:  defaultTGBURL,
+		client:    &http.Client{Timeout: timeout},
+		retries:   retries,
+		quotes:    quotes,
+		log:       log,
+		tgbClient: &http.Client{Timeout: tgbTimeout},
+		tgbRetry:  tgbRetry,
+		thsURL:    defaultTHSURL,
+		dfcfURL:   defaultDFCFURL,
+		tgbURL:    defaultTGBURL,
 	}
 }
 
 // All 抓取三平台。某平台失败返回 nil，不影响其他平台；成功后统一补行情。
+//
+// 三平台互不依赖，并发抓取以把总耗时从“串行累加”压到“最慢的那个”。
 func (f *Fetcher) All(ctx context.Context, limit int) map[string][]RankRow {
-	out := make(map[string][]RankRow, 3)
-	for _, src := range []struct {
+	srcs := []struct {
 		name string
 		fn   func(context.Context, int) ([]RankRow, error)
 	}{
 		{SourceTHS, f.THS},
 		{SourceDFCF, f.DFCF},
 		{SourceTGB, f.TGB},
-	} {
-		rows, err := src.fn(ctx, limit)
-		if err != nil {
-			f.log.Warn("热榜抓取失败", "source", src.name, "error", err)
-			out[src.name] = nil
-			continue
-		}
-		out[src.name] = f.enrich(ctx, rows)
 	}
+
+	var mu sync.Mutex
+	out := make(map[string][]RankRow, len(srcs))
+	var wg sync.WaitGroup
+	for _, src := range srcs {
+		wg.Add(1)
+		go func(name string, fn func(context.Context, int) ([]RankRow, error)) {
+			defer wg.Done()
+			rows, err := fn(ctx, limit)
+			if err != nil {
+				f.log.Warn("热榜抓取失败", "source", name, "error", err)
+				mu.Lock()
+				out[name] = nil
+				mu.Unlock()
+				return
+			}
+			enriched := f.enrich(ctx, rows)
+			mu.Lock()
+			out[name] = enriched
+			mu.Unlock()
+		}(src.name, src.fn)
+	}
+	wg.Wait()
 	return out
 }
 
@@ -225,9 +261,9 @@ func (f *Fetcher) TGB(ctx context.Context, limit int) ([]RankRow, error) {
 		data *tgbResp
 		last error
 	)
-	for i := 0; i < f.retries; i++ {
+	for i := 0; i < f.tgbRetry; i++ {
 		var resp tgbResp
-		err := f.attempt(ctx, http.MethodGet, f.tgbURL, url.Values{"type": {"H"}}, nil, &resp,
+		err := f.attempt(ctx, f.tgbClient, http.MethodGet, f.tgbURL, url.Values{"type": {"H"}}, nil, &resp,
 			"https://www.tgb.cn/new/nrnt/toPopularityBoard?type=SP")
 		if err == nil && resp.Status && len(resp.DTO) > 0 {
 			data = &resp
@@ -313,9 +349,17 @@ func (f *Fetcher) enrich(ctx context.Context, rows []RankRow) []RankRow {
 }
 
 func (f *Fetcher) getJSON(ctx context.Context, method, rawURL string, params url.Values, body any, dst any) error {
+	return f.doJSON(ctx, f.client, f.retries, method, rawURL, params, body, dst)
+}
+
+// doJSON 用指定 client 与重试次数发起请求。
+func (f *Fetcher) doJSON(ctx context.Context, client *http.Client, retries int, method, rawURL string, params url.Values, body any, dst any) error {
+	if retries < 1 {
+		retries = 1
+	}
 	var last error
-	for i := 0; i < f.retries; i++ {
-		err := f.attempt(ctx, method, rawURL, params, body, dst, "")
+	for i := 0; i < retries; i++ {
+		err := f.attempt(ctx, client, method, rawURL, params, body, dst, "")
 		if err == nil {
 			return nil
 		}
@@ -329,7 +373,7 @@ func (f *Fetcher) getJSON(ctx context.Context, method, rawURL string, params url
 	return fmt.Errorf("热榜抓取失败 %s: %w", rawURL, last)
 }
 
-func (f *Fetcher) attempt(ctx context.Context, method, rawURL string, params url.Values, body any, dst any, referer string) error {
+func (f *Fetcher) attempt(ctx context.Context, client *http.Client, method, rawURL string, params url.Values, body any, dst any, referer string) error {
 	var bodyReader io.Reader
 	if method == http.MethodPost {
 		raw, err := json.Marshal(body)
@@ -354,7 +398,7 @@ func (f *Fetcher) attempt(ctx context.Context, method, rawURL string, params url
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := f.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
