@@ -84,7 +84,7 @@ async function load() {
       err.value = r.error || ''
     }
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }

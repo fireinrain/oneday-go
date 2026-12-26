@@ -1,4 +1,4 @@
-.PHONY: run build web test race vet fmt tidy clean
+.PHONY: run build all web test race vet fmt tidy clean
 
 BIN := bin/server
 
@@ -7,6 +7,9 @@ run:
 
 build:
 	go build -o $(BIN) ./cmd/server
+
+# 一条命令搞定：前端构建 → 产物拷入 → 编译并嵌入二进制。
+all: web build
 
 # 构建前端并嵌入二进制（需要 node/npm）。
 web:

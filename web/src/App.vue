@@ -6,6 +6,7 @@ import AlertCenter from './components/AlertCenter.vue'
 import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import { startAlertEngine } from './alerts/localAlerts'
+import { http } from './api'
 
 const route = useRoute()
 const router = useRouter()
@@ -112,7 +113,7 @@ async function submitLogin() {
     closeLogin()
     if (to !== route.path) router.push(to)
   } catch (e: any) {
-    loginErr.value = e?.response?.data?.detail || '登录失败'
+    loginErr.value = e?.message || '登录失败'
   } finally {
     loggingIn.value = false
   }
@@ -176,21 +177,44 @@ function updateClock() {
 
 async function fetchTradingDay() {
   try {
-    const res = await fetch('/api/trading-day')
-    const envelope = await res.json()
-    const data = envelope.data || envelope
-    if (typeof data.is_trading_day === 'boolean') {
+    const res = await http.get('/api/trading-day')
+    const data = res.data
+    if (typeof data?.is_trading_day === 'boolean') {
       isTradingDay.value = data.is_trading_day
     }
   } catch {}
 }
 
+let tradingTimer: ReturnType<typeof setInterval> | null = null
+
+function stopTradingDayPoll() {
+  if (tradingTimer) clearInterval(tradingTimer)
+  tradingTimer = null
+}
+
+function startTradingDayPoll() {
+  if (tradingTimer) return
+  fetchTradingDay()
+  tradingTimer = setInterval(fetchTradingDay, 300_000)
+}
+
+// 交易日历需登录才能访问：仅在已登录时拉取并轮询，游客不发请求；退出登录立刻停止并清空角标。
+watch(
+  isAdmin,
+  (v) => {
+    if (v) startTradingDayPoll()
+    else {
+      stopTradingDayPoll()
+      isTradingDay.value = null
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   verify()
   updateClock()
   clockTimer = setInterval(updateClock, 1000)
-  fetchTradingDay()
-  setInterval(fetchTradingDay, 300_000)
   document.addEventListener('fullscreenchange', () => {
     isFullscreen.value = !!document.fullscreenElement
   })
@@ -203,6 +227,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
+  stopTradingDayPoll()
   window.removeEventListener('resize', checkMobile)
 })
 </script>

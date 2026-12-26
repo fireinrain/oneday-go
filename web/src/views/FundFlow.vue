@@ -83,7 +83,7 @@ async function openRankHistory(board: 'amount' | 'cyb', code: string, name: stri
     if (r.error) histRankErr.value = r.error
   } catch (e: any) {
     if (!histRankReq.isCurrent(ticket)) return
-    histRankErr.value = e?.response?.data?.detail || e.message
+    histRankErr.value = e?.message
   } finally {
     if (histRankReq.isCurrent(ticket)) histRankLoading.value = false
   }
@@ -184,7 +184,7 @@ async function openRankHist(board: 'amount' | 'cyb') {
   try {
     rankHistDays.value = await api.ffRankDays(board)
   } catch (e: any) {
-    rankHistErr.value = e?.response?.data?.detail || e.message
+    rankHistErr.value = e?.message
     return
   }
   if (!rankHistDays.value.length) return
@@ -206,7 +206,7 @@ async function loadRankHist(date: string) {
   } catch (e: any) {
     if (!rankHistReq.isCurrent(ticket)) return
     rankHistRows.value = []
-    rankHistErr.value = e?.response?.data?.detail || e.message
+    rankHistErr.value = e?.message
   } finally {
     if (rankHistReq.isCurrent(ticket)) rankHistLoading.value = false
   }
@@ -221,7 +221,7 @@ async function loadCyb() {
     cybAsof.value = res.asof || '09-30'
     if (res.error) cybErr.value = res.error
   } catch (e: any) {
-    cybErr.value = e?.response?.data?.detail || e.message
+    cybErr.value = e?.message
   } finally {
     cybLoading.value = false
   }
@@ -237,7 +237,7 @@ async function loadMarketAmount() {
     marketSource.value = res.source || ''
     if (res.error) marketErr.value = res.error
   } catch (e: any) {
-    marketErr.value = e?.response?.data?.detail || e.message
+    marketErr.value = e?.message
   } finally {
     marketLoading.value = false
   }
@@ -257,7 +257,7 @@ async function loadAll() {
     else rows.value = []
     if (selCode.value) await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -281,7 +281,7 @@ async function loadBoard() {
   } catch (e: any) {
     if (!boardReq.isCurrent(ticket)) return
     rows.value = []
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (boardReq.isCurrent(ticket)) loading.value = false
   }
@@ -293,7 +293,7 @@ async function fetchNow() {
     await api.ffFetch()
     await loadAll()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     fetching.value = false
   }
@@ -354,7 +354,7 @@ async function loadRealtime() {
     rt.value = await api.ffRealtime()
     rtErr.value = ''
   } catch (e: any) {
-    rtErr.value = e?.response?.data?.detail || e.message
+    rtErr.value = e?.message
   }
 }
 
@@ -817,7 +817,7 @@ yAxis: [
       </span>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149; padding: 10px 14px; font-size: 13px">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149; padding: 10px 14px; font-size: 13px">
       <span class="up">提示：</span>{{ err }}
     </div>
 

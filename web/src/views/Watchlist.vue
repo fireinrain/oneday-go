@@ -274,7 +274,7 @@ async function loadWatchlist() {
     // 并给出这份数据是什么时候的。
     wlPollErr.value =
       '行情更新失败，当前显示的是 ' + fmtClock(lastWlOk.value) + ' 的数据：' +
-      (e?.response?.data?.detail || e.message)
+      (e?.message)
   } finally {
     watchlistLoading.value = false
   }
@@ -299,7 +299,7 @@ async function loadQuotes() {
   } catch (e: any) {
     wlPollErr.value =
       '行情更新失败，当前显示的是 ' + fmtClock(lastWlOk.value) + ' 的数据：' +
-      (e?.response?.data?.detail || e.message)
+      (e?.message)
   }
 }
 
@@ -309,7 +309,7 @@ async function loadGroups() {
     const r = await api.watchlistGroupsGet()
     groups.value = r.groups || []
   } catch (e: any) {
-    wlOpErr.value = '加载分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '加载分组失败：' + (e?.message)
   } finally {
     groupsLoading.value = false
   }
@@ -325,7 +325,7 @@ async function createGroup() {
     showGroupCreate.value = false
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '创建分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '创建分组失败：' + (e?.message)
   } finally {
     groupCreateLoading.value = false
   }
@@ -340,7 +340,7 @@ async function deleteGroup(gid: number) {
     }
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '删除分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '删除分组失败：' + (e?.message)
   }
 }
 
@@ -364,7 +364,7 @@ async function saveEditGroup(gid: number) {
     await api.watchlistGroupUpdate(gid, { name })
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '重命名分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '重命名分组失败：' + (e?.message)
   } finally {
     cancelEditGroup()
   }
@@ -384,7 +384,7 @@ async function moveGroup(gid: number, dir: -1 | 1) {
     ])
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '调整分组顺序失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '调整分组顺序失败：' + (e?.message)
   }
 }
 
@@ -430,7 +430,7 @@ async function batchAddToGroup() {
     await loadGroups()
     clearSelection()
   } catch (e: any) {
-    wlOpErr.value = '批量加入分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '批量加入分组失败：' + (e?.message)
   }
 }
 
@@ -444,7 +444,7 @@ async function batchRemoveFromCurrentGroup() {
     await loadGroups()
     clearSelection()
   } catch (e: any) {
-    wlOpErr.value = '批量移出分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '批量移出分组失败：' + (e?.message)
   }
 }
 
@@ -460,7 +460,7 @@ async function batchDeleteSelected() {
     await loadGroups()
     clearSelection()
   } catch (e: any) {
-    wlOpErr.value = '批量删除失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '批量删除失败：' + (e?.message)
   } finally {
     batchDeleting.value = false
   }
@@ -471,7 +471,7 @@ async function addToGroup(gid: number, wid: number) {
     await api.watchlistGroupAddItem(gid, wid)
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '添加到分组失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '添加到分组失败：' + (e?.message)
   }
 }
 
@@ -480,7 +480,7 @@ async function removeFromGroup(gid: number, wid: number) {
     await api.watchlistGroupRemoveItem(gid, wid)
     await loadGroups()
   } catch (e: any) {
-    wlOpErr.value = '从分组移除失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '从分组移除失败：' + (e?.message)
   }
 }
 
@@ -496,7 +496,7 @@ async function removeWatchlist(wid: number) {
     await loadGroups()
   } catch (e: any) {
     // 原来静默：列表没变化但用户毫无反馈，只会以为「删不掉」反复点。
-    wlOpErr.value = '删除失败：' + (e?.response?.data?.detail || e.message)
+    wlOpErr.value = '删除失败：' + (e?.message)
   }
 }
 
@@ -609,7 +609,7 @@ async function addManualBatch() {
       (gid ? '（当前分组）' : '') +
       (res.skipped ? `，跳过 ${res.skipped} 个无效代码` : '')
   } catch (e: any) {
-    wlManualMsg.value = '导入失败：' + (e?.response?.data?.detail || e.message)
+    wlManualMsg.value = '导入失败：' + (e?.message)
   } finally {
     wlManualBusy.value = false
   }
@@ -694,7 +694,7 @@ async function confirmWlImport() {
     if (res.skipped) parts.push(`跳过 ${res.skipped} 个无效代码`)
     wlImportMsg.value = parts.join('，')
   } catch (e: any) {
-    wlImportMsg.value = '导入失败：' + (e?.response?.data?.detail || e.message)
+    wlImportMsg.value = '导入失败：' + (e?.message)
   } finally {
     wlImportBusy.value = false
   }
@@ -864,8 +864,8 @@ onMounted(() => {
     </div>
 
     <template v-if="tab === 'watchlist'">
-    <div v-if="wlPollErr" class="wl-stale">⚠ {{ wlPollErr }}</div>
-    <div v-if="wlOpErr" class="wl-stale">{{ wlOpErr }}</div>
+    <div v-if="wlPollErr.trim()" class="wl-stale">⚠ {{ wlPollErr }}</div>
+    <div v-if="wlOpErr.trim()" class="wl-stale">{{ wlOpErr }}</div>
 
     <div class="wl-layout">
       <aside class="wl-sidebar panel">
@@ -923,7 +923,7 @@ onMounted(() => {
         <div v-if="watchlistLoading && !watchlist.length" class="empty"><span class="spin" />加载中…</div>
         <div v-else-if="selectedGroupId === 'default' && !displayList.length && watchlist.length === 0" class="panel">
           <p class="muted" style="padding: 16px 0; text-align: center">
-            暂无自选。<br />点击「＋ 添加自选」搜索加入，或在「全网热榜」页面点击股票旁的「＋关注」快速添加。
+            暂无自选。<br />点击「＋ 添加自选」搜索加入，或在「全网热榜」页面点击股票旁的「+自选」快速添加。
           </p>
         </div>
         <div v-else-if="!displayList.length" class="panel">

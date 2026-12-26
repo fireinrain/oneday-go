@@ -24,7 +24,7 @@ async function submit() {
     await router.replace(redirect)
   } catch (e) {
     const err = e as { response?: { data?: { detail?: string } }; message?: string }
-    error.value = err?.response?.data?.detail || err?.message || '登录失败'
+    error.value = err?.message || '登录失败'
   } finally {
     loading.value = false
   }

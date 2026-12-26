@@ -27,7 +27,7 @@ async function load() {
     roles.value = opts.roles
     permLabels.value = Object.fromEntries(opts.permissions.map((p) => [p.key, p.label]))
   } catch (e: any) {
-    err.value = e?.response?.data?.message || e?.message || '加载失败'
+    err.value = e?.message || '加载失败'
   } finally {
     loading.value = false
   }
@@ -85,7 +85,7 @@ async function save() {
     editOpen.value = false
     await load()
   } catch (e: any) {
-    msg.value = e?.response?.data?.message || e?.message || '保存失败'
+    msg.value = e?.message || '保存失败'
   } finally {
     saving.value = false
   }
@@ -97,7 +97,7 @@ async function toggleStatus(u: UserItem) {
     await api.userUpdate(u.id, { status: u.status === 'active' ? 'disabled' : 'active' })
     await load()
   } catch (e: any) {
-    err.value = e?.response?.data?.message || e?.message || '操作失败'
+    err.value = e?.message || '操作失败'
   }
 }
 
@@ -108,7 +108,7 @@ async function remove(u: UserItem) {
     await api.userDelete(u.id)
     await load()
   } catch (e: any) {
-    err.value = e?.response?.data?.message || e?.message || '删除失败'
+    err.value = e?.message || '删除失败'
   }
 }
 
@@ -135,7 +135,7 @@ async function submitPwd() {
     await api.userResetPassword(pwdUser.value.id, newPwd.value)
     pwdOpen.value = false
   } catch (e: any) {
-    pwdMsg.value = e?.response?.data?.message || e?.message || '重置失败'
+    pwdMsg.value = e?.message || '重置失败'
   }
 }
 

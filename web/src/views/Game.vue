@@ -46,7 +46,7 @@ async function loadDetail(id: number) {
   try {
     game.value = await api.gameDetail(id)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -94,7 +94,7 @@ async function newGame() {
     await loadHistory(1)
   } catch (e: any) {
     if (e?.name === 'AbortError') return   // 卸载/取代，不是失败
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (ac) aborts.release(ac)
     loading.value = false
@@ -127,7 +127,7 @@ async function act(predict: 'up' | 'down') {
     }
     await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -143,7 +143,7 @@ async function actTrade(trade: 'buy' | 'sell' | 'hold') {
     lastTrade.value = trade === 'buy' ? '买入' : trade === 'sell' ? '卖出' : '观望'
     await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -157,7 +157,7 @@ async function finish() {
     game.value = await api.gameAction(curId.value, { action: 'finish' })
     await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -173,7 +173,7 @@ async function delGame(id: number) {
     confirmingDelete.value = null
     await loadHistory()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -652,7 +652,7 @@ const posLabel = computed(() => {
       </div>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149">
       <span class="up">错误：</span>{{ err }}
     </div>
 

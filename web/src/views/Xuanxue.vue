@@ -78,7 +78,7 @@ async function refresh() {
     predData.value = (pd.data as any)
     settleData.value = (sd.data as any)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
     daily.value = null
   } finally {
     loading.value = false
@@ -314,7 +314,7 @@ onMounted(loadDates)
     <h1 class="page-title">玄学预测 · 五行盘局</h1>
     <div class="page-sub">择时（建除仓位）→ 定方向（日历宜攻 × 盘面强五行共振）→ 选龙头（共振五行高位票）→ 回测验证。</div>
 
-    <div v-if="err" class="down" style="font-size: 13px">{{ err }}</div>
+    <div v-if="err.trim()" class="down" style="font-size: 13px">{{ err }}</div>
 
     <!-- 顶部导航 -->
     <div class="nav-bar">

@@ -7,6 +7,7 @@ import {
 } from '../api'
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
@@ -27,6 +28,7 @@ const err = ref('')
 const copied = ref(false)
 const modal = ref<{ code: string; name: string } | null>(null)
 const emModal = ref<{ code: string; name: string } | null>(null)
+const wl = useWatchlistToggle()
 
 // 旧的 /backtest 独立路由已并入本页，书签跳转用 ?tab=backtest 直达回测页签
 const route = useRoute()
@@ -161,7 +163,7 @@ async function loadPerf() {
     perfRowTotal.value = r.pagination.total
     perfPageCount.value = r.pagination.pages
   } catch (e: any) {
-    perfErr.value = e?.response?.data?.detail || e.message
+    perfErr.value = e?.message
   } finally {
     perfLoading.value = false
   }
@@ -209,7 +211,7 @@ async function runPerf(force = false) {
     await loadPerf()
     return
   } catch (e: any) {
-    perfRunMsg.value = `补算失败：${e?.response?.data?.detail || e.message}`
+    perfRunMsg.value = `补算失败：${e?.message}`
     perfRunLoading.value = false
   }
 }
@@ -251,7 +253,7 @@ async function init() {
     dates.value = await api.dates()
     if (dates.value.length) date.value = dates.value[dates.value.length - 1]
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -320,7 +322,7 @@ async function run() {
     })
     await pollPick(t.task_id, runSeq)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
     result.value = null
   } finally {
     if (runSeq === runSeqRef.value) loading.value = false
@@ -359,7 +361,7 @@ async function pollPick(id: string, seq: number) {
   } catch (e: any) {
     if (seq !== runSeqRef.value) return          // 被更新的请求取代，不算错
     if (e?.name === 'AbortError') return
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
     result.value = null
   } finally {
     activePolls.delete(seq)
@@ -502,7 +504,7 @@ async function copyPlan() {
       </div>
     </div>
 
-    <div v-if="err" class="panel mb16" style="border-color: #f85149">
+    <div v-if="err.trim()" class="panel mb16" style="border-color: #f85149">
       <span class="up">出错了：</span>{{ err }}
     </div>
     <div v-if="loading" class="empty"><span class="spin" />正在运行选股…</div>
@@ -605,6 +607,7 @@ async function copyPlan() {
                 </th>
                 <th class="sortable" @click="toggleSort('gap')">次日竞价%{{ arrow('gap') }}</th>
                 <th>确认/说明</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -631,9 +634,18 @@ async function copyPlan() {
                 <td>{{ p.ref_price ?? '待定' }}</td>
                 <td :class="p.gap == null ? 'muted' : p.gap >= 0 ? 'up' : 'down'">{{ fmtGap(p.gap) }}</td>
                 <td class="muted" style="max-width: 260px; white-space: normal">{{ p.confirm || '-' }}</td>
+                <td>
+                  <button
+                    class="ghost wl-mini"
+                    :class="{ on: wl.isAdded(p.code) }"
+                    :disabled="wl.isPending(p.code)"
+                    :title="wl.isAdded(p.code) ? '再点一次移出自选' : '加入自选观察'"
+                    @click.stop="wl.toggle(p.code, p.name || '')"
+                  >{{ wl.labelFor(p.code) }}</button>
+                </td>
               </tr>
               <tr v-if="!rows.length">
-                <td colspan="14" class="empty" style="padding: 30px">无可买入标的（已过滤回避类）</td>
+                <td colspan="15" class="empty" style="padding: 30px">无可买入标的（已过滤回避类）</td>
               </tr>
             </tbody>
           </table>
@@ -836,6 +848,7 @@ async function copyPlan() {
                 <th>买入日<br />T+1</th>
                 <th>卖出日<br />T+2</th>
                 <th v-for="c in COMBOS" :key="c">{{ PERF_COMBO_LABELS[c] }}</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
@@ -859,9 +872,18 @@ async function copyPlan() {
                 <td>{{ r.buy_date || '待定' }}</td>
                 <td>{{ r.sell_date || '待定' }}</td>
                 <td v-for="c in COMBOS" :key="c" :class="retClass(r[c])">{{ fmtPct(r[c]) }}</td>
+                <td>
+                  <button
+                    class="ghost wl-mini"
+                    :class="{ on: wl.isAdded(r.code) }"
+                    :disabled="wl.isPending(r.code)"
+                    :title="wl.isAdded(r.code) ? '再点一次移出自选' : '加入自选观察'"
+                    @click.stop="wl.toggle(r.code, r.name || '')"
+                  >{{ wl.labelFor(r.code) }}</button>
+                </td>
               </tr>
               <tr v-if="!perfRows.length">
-                <td colspan="13" class="empty" style="padding: 30px">该区间暂无信号记录</td>
+                <td colspan="14" class="empty" style="padding: 30px">该区间暂无信号记录</td>
               </tr>
             </tbody>
           </table>
@@ -892,6 +914,20 @@ button.ghost.on {
 }
 .tag.live {
   color: var(--text-dim);
+}
+.wl-mini {
+  font-size: 11px;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.wl-mini:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.wl-mini.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
 }
 .pager {
   margin-left: auto;

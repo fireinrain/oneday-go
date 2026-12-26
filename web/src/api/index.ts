@@ -18,7 +18,8 @@ http.interceptors.response.use(
     return res
   },
   (err) => {
-    const detail = err?.response?.data?.message || err?.response?.data?.detail || err.message
+    const body = err?.response?.data
+    const detail = (typeof body === 'string' ? body : body?.message || body?.detail) || err?.message
     const error = new Error(detail || '网络请求失败') as Error & { response?: unknown }
     error.response = err?.response
     return Promise.reject(error)

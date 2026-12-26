@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { api, http, type KellyResult, type TrackRow, type TrackSummary, type TrackDailyRow } from '../api'
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
+import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 
@@ -68,7 +69,7 @@ async function doBatchRemove() {
     await loadPool()
   } catch (e: any) {
     confirmBatch.value = false
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -186,7 +187,7 @@ async function loadPool() {
     selectedIds.value = selectedIds.value.filter((id) => alive.has(id))
     if (!selectedIds.value.length) confirmBatch.value = false
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     loading.value = false
   }
@@ -248,7 +249,7 @@ async function refreshAll() {
     await loadPool()
   } catch (e: any) {
     if (e?.name === 'AbortError') return   // 卸载/取代，不是失败
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (ac) aborts.release(ac)
     refreshing.value = false
@@ -289,7 +290,7 @@ async function catchUp() {
     await loadPool()
   } catch (e: any) {
     if (e?.name === 'AbortError') return
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     if (ac) aborts.release(ac)
     refreshing.value = false
@@ -301,7 +302,7 @@ async function removeItem(id: number) {
     await api.trackRemove(id)
     await loadPool()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -310,7 +311,7 @@ async function confirmEntry(id: number) {
     await api.trackConfirm(id)
     await loadPool()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -319,7 +320,7 @@ async function manualExit(id: number) {
     await http.post(`/api/track/pool/${id}/exit`)
     await loadPool()
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -330,7 +331,7 @@ async function showDetail(id: number) {
     detailDaily.value = data.daily
     detailId.value = id
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -348,6 +349,10 @@ function showKline(row: TrackRow) {
 }
 
 const emChart = ref<{ code: string; name: string } | null>(null)
+
+// ---- 自选切换 ----
+// 走共享 composable：跟踪池同一只票可能有多条记录，按 code 记状态保证同步（详见 composable 注释）。
+const wl = useWatchlistToggle()
 
 function closeKline() {
   klineCode.value = ''
@@ -551,7 +556,7 @@ onMounted(() => {
       </template>
     </div>
 
-    <div v-if="err" class="err">{{ err }}</div>
+    <div v-if="err.trim()" class="err">{{ err }}</div>
 
     <div v-if="loading" class="muted" style="padding: 20px">加载中…</div>
 
@@ -641,6 +646,13 @@ onMounted(() => {
               >
                 停用
               </button>
+              <button
+                class="ghost sm"
+                :class="{ on: wl.isAdded(r.code) }"
+                :disabled="wl.isPending(r.code)"
+                :title="wl.isAdded(r.code) ? '再点一次移出自选' : '加入自选观察'"
+                @click.stop="wl.toggle(r.code, r.name)"
+              >{{ wl.labelFor(r.code) }}</button>
             </td>
           </tr>
         </tbody>
@@ -872,6 +884,12 @@ onMounted(() => {
 .sm {
   padding: 2px 6px;
   font-size: 12px;
+}
+/* 已在自选：按钮保持可点（再点即移除），只换配色提示当前状态 */
+.ghost.on {
+  color: var(--accent, #58a6ff);
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
 }
 .danger {
   color: var(--down, #ef5350);

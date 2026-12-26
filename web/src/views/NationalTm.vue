@@ -675,7 +675,7 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
         <span class="muted" style="font-size:12px">截至 {{ latestDate || '暂无数据' }}</span>
       </div>
 
-      <div v-if="err" class="err-banner">{{ err }}</div>
+      <div v-if="err.trim()" class="err-banner">{{ err }}</div>
 
       <div v-if="overview" class="overview-grid">
         <div class="ov-card">

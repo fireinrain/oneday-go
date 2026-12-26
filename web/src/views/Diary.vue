@@ -100,7 +100,7 @@ async function loadList(p = page.value) {
     total.value = res.pagination.total || 0
     page.value = p
   } catch (e: any) {
-    if (listReq.isCurrent(ticket)) err.value = e?.response?.data?.detail || e.message
+    if (listReq.isCurrent(ticket)) err.value = e?.message
   } finally {
     if (listReq.isCurrent(ticket)) loading.value = false
   }
@@ -167,7 +167,7 @@ async function saveDiary() {
     editing.value = false
     await loadList(1)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     saving.value = false
   }
@@ -180,7 +180,7 @@ async function deleteDiary(date: string) {
     if (editing.value && formDate.value === date) editing.value = false
     await loadList(page.value)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -192,7 +192,7 @@ async function clearAll() {
     editing.value = false
     await loadList(1)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   }
 }
 
@@ -207,7 +207,7 @@ async function doExport(fmt: string) {
     a.click()
     URL.revokeObjectURL(url)
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || '导出失败'
+    err.value = e?.message || '导出失败'
   }
 }
 
@@ -347,7 +347,7 @@ async function openProfitChart() {
       ],
     }
   } catch (e: any) {
-    err.value = e?.response?.data?.detail || e.message
+    err.value = e?.message
   } finally {
     profitChartLoading.value = false
   }
@@ -361,7 +361,7 @@ onMounted(() => loadList(1))
     <h1 class="page-title">复盘日记</h1>
     <div class="page-sub">每日交易回顾与反思，温故知新</div>
 
-    <div v-if="err" class="down" style="font-size: 13px; margin-bottom: 12px">{{ err }}</div>
+    <div v-if="err.trim()" class="down" style="font-size: 13px; margin-bottom: 12px">{{ err }}</div>
     <div v-if="importMsg" style="font-size: 13px; margin-bottom: 12px" :class="importMsg.includes('失败') ? 'down' : 'muted'">{{ importMsg }}</div>
 
     <!-- 编辑面板 -->

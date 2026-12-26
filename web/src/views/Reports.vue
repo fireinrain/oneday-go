@@ -768,7 +768,7 @@ onUnmounted(() => {
 
       <!-- 右栏：报告正文 -->
       <section class="doc-col">
-        <div v-if="err" class="panel doc-error down">{{ err }}</div>
+        <div v-if="err.trim()" class="panel doc-error down">{{ err }}</div>
 
         <div ref="docHeadEl" class="doc-head">
           <div class="doc-head-top">

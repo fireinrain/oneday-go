@@ -102,7 +102,7 @@ async function cancelBackup() {
   try {
     await api.backupCancel(tid)
   } catch (e: any) {
-    backupMsg.value = '取消失败：' + (e?.response?.data?.message || e?.message || '请重试')
+    backupMsg.value = '取消失败：' + (e?.message || '请重试')
   }
 }
 
@@ -140,12 +140,12 @@ async function backupDatabase() {
       } catch (e: any) {
         stopBackupPoll()
         backupTaskId.value = null
-        backupMsg.value = '进度查询失败：' + (e?.response?.data?.detail || e?.message || '请刷新页面确认状态')
+        backupMsg.value = '进度查询失败：' + (e?.message || '请刷新页面确认状态')
         backupPhase.value = 'idle'
       }
     }, 2000)
   } catch (e: any) {
-    backupMsg.value = e?.response?.data?.message || e?.message || '备份启动失败'
+    backupMsg.value = e?.message || '备份启动失败'
     backupPhase.value = 'idle'
   }
 }
@@ -187,12 +187,12 @@ async function runDaily(lightOnly: boolean) {
       } catch (e: any) {
         stopDailyPoll()
         dailyRun.value = false
-        dailyMsg.value = '轮询失败：' + (e?.response?.data?.detail || e.message)
+        dailyMsg.value = '轮询失败：' + (e?.message)
       }
     }, 3000)
   } catch (e: any) {
     dailyRun.value = false
-    dailyMsg.value = '提交失败：' + (e?.response?.data?.detail || e.message)
+    dailyMsg.value = '提交失败：' + (e?.message)
   }
 }
 
@@ -220,7 +220,7 @@ function startBfPoll() {
     } catch (e: any) {
       // 轮询断了要让用户知道进度已不可信，而不是进度条静静停住。
       stopBfPoll()
-      bfMsg.value = '回补进度查询失败，已停止轮询：' + (e?.response?.data?.detail || e.message)
+      bfMsg.value = '回补进度查询失败，已停止轮询：' + (e?.message)
     }
   }, 5000)
 }
@@ -234,7 +234,7 @@ async function loadBfStatus() {
     if (bfStatus.value.on || bfStatus.value.running.on) startBfPoll()
   } catch (e: any) {
     // 静默失败会让用户以为「回补没开」而反复点开始，必须说出来。
-    bfMsg.value = '读取回补状态失败：' + (e?.response?.data?.detail || e.message)
+    bfMsg.value = '读取回补状态失败：' + (e?.message)
   }
 }
 
@@ -250,7 +250,7 @@ async function loadCoverage() {
     bfStatus.value = { ...(bfStatus.value ?? r), coverage: r.coverage, refreshed_at: r.refreshed_at }
   } catch (e: any) {
     bfMsg.value = '加载覆盖度失败（该查询是全表聚合，库大时可能超过网关超时）：'
-      + (e?.response?.data?.detail || e.message)
+      + (e?.message)
   } finally {
     bfCovLoading.value = false
   }
@@ -264,7 +264,7 @@ async function bfRebuildCoverage() {
     bfMsg.value = r.message
     await loadCoverage()
   } catch (e: any) {
-    bfMsg.value = '重算失败：' + (e?.response?.data?.detail || e.message)
+    bfMsg.value = '重算失败：' + (e?.message)
   } finally {
     bfCovLoading.value = false
   }
@@ -382,7 +382,7 @@ async function ffImportHistoryFile(file: File) {
     await loadStatus()
     ffImportMsg.value = `已导入 ${r.imported} 条历史快照` + (r.dropped ? `，忽略 ${r.dropped} 条无效行` : '')
   } catch (e: any) {
-    ffImportMsg.value = '导入失败：' + (e?.response?.data?.detail || e?.message || e)
+    ffImportMsg.value = '导入失败：' + (e?.message || e)
   } finally {
     ffImporting.value = false
   }
@@ -442,7 +442,7 @@ async function fetchData() {
       }
     }, 1200)
   } catch (e: any) {
-    msg.value = '创建任务失败：' + (e?.response?.data?.detail || e.message)
+    msg.value = '创建任务失败：' + (e?.message)
     busy.value = false
   }
 }
@@ -453,7 +453,7 @@ async function cancelFetch() {
     await api.fetchJobCancel(job.value.job_id)
   } catch (e: any) {
     // 取消失败如果不说，用户会以为已取消然后离开，抓取其实还在跑。
-    msg.value = '取消失败，任务可能仍在运行：' + (e?.response?.data?.detail || e.message)
+    msg.value = '取消失败，任务可能仍在运行：' + (e?.message)
   }
 }
 

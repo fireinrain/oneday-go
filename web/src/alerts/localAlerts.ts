@@ -1192,7 +1192,7 @@ export async function scan(force = false) {
     if (!fired && !scanNote.value) scanNote.value = `已检查 ${checked} 只，无触发`
     return { rules: enabled.length, checked, fired, skipped: null }
   } catch (e: any) {
-    scanNote.value = e?.response?.data?.detail || e?.message || '判定失败'
+    scanNote.value = e?.message || '判定失败'
     return { rules: enabled.length, checked, fired, skipped: 'error' as const }
   } finally {
     ticking = false
