@@ -1,5 +1,22 @@
 # 迁移进度
 
+## 2026-12-27（修正国家队 prev_row：变动分析不再恒为首见）
+
+### 已完成
+
+- `modules/nationaltm/engine.go`：`prevRow` 改为每处理完一行就更新（去掉 `if isLatest`
+  限制），后续披露期可正确对比上一期持仓并生成「未变 / 增持 / 减持」文案；
+  Python 原项目不改动。修订 decisions.md D-023，K-023 移入 known-issues「已解决」。
+- `engine_test.go`：中央汇金最新行断言为 `(20251231) 🔺 披露增持20.0% | 60日VWAP≈10.00, 现价较其+20.0%`，
+  首期仍为 `🆕 首次观察持仓`；补充社保基金带历史回溯成本的增持文案断言。
+
+### 验证
+
+```
+gofmt -l ./internal/modules/nationaltm   无输出
+go test ./internal/modules/nationaltm/   ok
+```
+
 ## 2026-12-25（第一百五十二轮：Go 实现 socks5 代理池，修订 D-026）
 
 ### 已完成

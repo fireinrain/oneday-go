@@ -33,7 +33,7 @@
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
 | 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
-| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；基本面衍生字段与 K-023 已确认处理；股东/历史成本字段标准化（K-044） |
+| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；`prev_row` 已按 D-023 修订为每行更新（变动分析识别增持/减持）；基本面衍生字段现状见 D-025；股东/历史成本字段标准化（K-044） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
 | 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill）；日更轻量组 9 步 + 重活组 10 步；代理池刷新每 30 分钟检查、距上次刷新 > 6 小时重拉（D-026） |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |

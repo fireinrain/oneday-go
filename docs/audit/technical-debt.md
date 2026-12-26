@@ -11,7 +11,7 @@
 | 多数模块的 Store 接口含 `store.*` 类型 | 20 个模块通过 `ports.go` 定义自己的 `Store` 小接口，但部分方法签名仍引用 `store.*` 类型（如 `store.PoolKind`、`store.KlineLite`） | 这些是迁移期的数据契约类型，接口本身已由消费方定义且不再持有 `*store.Store`；后续可按需把这些类型也迁到模块内 |
 | `map[string]any` 透传 | Review 的池记录用命名类型 `PoolStock`（保留原列透传），Backtest 的交易/指标仍为 map | 原 Python `dict(row)` 透传语义和动态字段要求；类型化须逐个字段核对 JSON 兼容性（AGENTS 规则 15） |
 | 模块内具体外部行情抓取器 | 部分模块自带抓取器（如 `live/sources.go`、`nationaltm` 的东财股东抓取器），由 bootstrap 注入 | 已在 bootstrap 统一装配；后续可继续抽到 `platform/marketdata` |
-| 已接受的行为差异 | K-010、K-013、K-019、K-022、K-023、K-027 | 已有决策记录，不再改动（K-028 已按 D-026 修订实现 socks5 代理池） |
+| 已接受的行为差异 | K-010、K-013、K-019、K-022、K-027 | 已有决策记录，不再改动（K-023 已按 D-023 修订修正；K-028 已按 D-026 修订实现 socks5 代理池） |
 
 ## 2. 验证遗留
 

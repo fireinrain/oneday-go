@@ -189,11 +189,9 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 				"update_time":     updateTime,
 			})
 
-			// 原实现只在最新一行更新 prev_row，导致变动分析实际上永远走「首次观察」分支。
-			// 这里如实复刻，并记录到 known-issues 等待人工确认是否修正。
-			if isLatest {
-				prevRow = row
-			}
+			// 每处理完一行就保留为下一行的对比基准，使变动分析能正确识别增持/减持/未变
+			// （原 Python 实现只在最新一行更新 prev_row，导致恒为首见；2026-12-27 经确认修正，见 D-023）。
+			prevRow = row
 		}
 	}
 

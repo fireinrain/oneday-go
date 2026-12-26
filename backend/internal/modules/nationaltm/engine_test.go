@@ -79,8 +79,9 @@ func TestRunAnalysisAndRepair(t *testing.T) {
 	if status != "盈利" || costSource != "⚡️ 近期估算" || confidence != "C" || isLatest != 1 {
 		t.Fatalf("fields = %s %s %s %d", status, costSource, confidence, isLatest)
 	}
-	if change != "🆕 首次观察持仓" {
-		t.Fatalf("change = %s（原实现 prev_row 只在最新行更新，故恒为首见）", change)
+	// 最新行应基于上一期（100 万股）识别为增持 20%（D-023 修正后）。
+	if change != "(20251231) 🔺 披露增持20.0% | 60日VWAP≈10.00, 现价较其+20.0%" {
+		t.Fatalf("change = %s", change)
 	}
 	if name != "浦发银行" {
 		t.Fatalf("name = %s", name)
@@ -97,12 +98,26 @@ func TestRunAnalysisAndRepair(t *testing.T) {
 		t.Fatalf("历史分支 = %v %s %s %s", histProfit, histStatus, histSource, histConf)
 	}
 
-	// 旧行 is_latest = 0。
+	// 旧行 is_latest = 0，且首期无前值，仍为首次观察。
 	var oldLatest int
-	_ = db.QueryRow(`SELECT is_latest FROM nt_positions_analysis
-		WHERE holder_name='中央汇金' AND period_end='20250930'`).Scan(&oldLatest)
+	var oldChange string
+	_ = db.QueryRow(`SELECT is_latest, change_analysis FROM nt_positions_analysis
+		WHERE holder_name='中央汇金' AND period_end='20250930'`).Scan(&oldLatest, &oldChange)
 	if oldLatest != 0 {
 		t.Fatalf("old is_latest = %d", oldLatest)
+	}
+	if oldChange != "🆕 首次观察持仓" {
+		t.Fatalf("old change = %s", oldChange)
+	}
+
+	// 社保基金最新行：增持 20%，带历史回溯成本的 VWAP 对比。
+	var socialChange string
+	if err := db.QueryRow(`SELECT change_analysis FROM nt_positions_analysis
+		WHERE holder_name='社保基金' AND period_end='20251231'`).Scan(&socialChange); err != nil {
+		t.Fatal(err)
+	}
+	if socialChange != "(20251231) 🔺 披露增持20.0% | 60日VWAP≈10.00 (较回溯+25.0%), 现价较其+20.0%" {
+		t.Fatalf("social change = %s", socialChange)
 	}
 
 	// 修复：清空区间字段后重算。
