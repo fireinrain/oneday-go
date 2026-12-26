@@ -1,0 +1,31 @@
+services:
+  app:
+    image: fireinrain/oneday-go:latest
+    container_name: oneday-go
+    ports:
+      - "8000:8000"
+    volumes:
+      # bind mount：持久化数据目录（SQLite、日志）；代码/前端/配置均在镜像内
+      - ../backend/data:/app/data
+      # 报告目录不挂载：容器内无 stock-report，自动回落本仓库 GitHub 数据
+    environment:
+      - TZ=Asia/Shanghai
+      - STOCK_DATA_DIR=/app/data
+      # 报告目录留空：容器内无 stock-report，回落到本仓库 GitHub 数据
+      - STOCK_REPORT_DIR=
+      - GITHUB_REPO=fireinrain/oneday-go
+      - GITHUB_BRANCH=main
+      # 私有仓库或提高 GitHub API 限额时填写（匿名仅 60 次/小时）
+      - GITHUB_TOKEN=
+      - CACHE_ENABLED=true
+      - REDIS_ADDR=127.0.0.1:6379
+      # Go 后端监听 8080，由容器内 nginx（8000）反代
+      - SERVER_ADDR=:8080
+      - STOCK_FETCH_RETRY=3
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped

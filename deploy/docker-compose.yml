@@ -1,0 +1,30 @@
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: oneday-go:local
+    container_name: oneday-go
+    ports:
+      - "8000:8000"
+    volumes:
+      # bind mount：直接使用仓库里的数据目录，SQLite 与日志都落在本仓库
+      - ../backend/data:/app/data
+      # 报告目录不挂载：容器内无 stock-report，自动回落本仓库 GitHub 数据
+    environment:
+      - TZ=Asia/Shanghai
+      - STOCK_DATA_DIR=/app/data
+      - STOCK_REPORT_DIR=
+      - GITHUB_REPO=fireinrain/oneday-go
+      - GITHUB_BRANCH=main
+      - CACHE_ENABLED=true
+      - REDIS_ADDR=127.0.0.1:6379
+      # Go 后端监听 8080，由容器内 nginx（8000）反代
+      - SERVER_ADDR=:8080
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
