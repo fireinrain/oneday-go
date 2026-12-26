@@ -12,11 +12,13 @@ const data = ref<AuctionValidationResult | null>(null)
 const loading = ref(false)
 const err = ref('')
 
-async function load() {
+// force=true 时后端跳过 15 分钟缓存重新计算；首次打开走缓存，避免重复跑完整回测。
+async function load(force = false) {
+  if (loading.value) return
   loading.value = true
   err.value = ''
   try {
-    data.value = await api.auctionValidation(120)
+    data.value = await api.auctionValidation(120, force)
   } catch (e: any) {
     err.value = e?.message || '加载历史验证失败'
   } finally {
@@ -24,7 +26,7 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => load())
 
 const fmtDate = (d: string | null) =>
   d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : '—'
@@ -73,7 +75,17 @@ const excludedText = computed(() => {
           AQS 历史验证
           <span class="muted">T 收盘 → T+1 收盘 · 严格 T+1 · 扣交易成本</span>
         </h3>
-        <button class="ghost" @click="emit('close')">关闭</button>
+        <div class="av-actions">
+          <button
+            class="ghost"
+            :disabled="loading"
+            title="跳过 15 分钟缓存，用当前库数据重新跑一遍验证"
+            @click="load(true)"
+          >
+            {{ loading ? '计算中…' : '重新计算' }}
+          </button>
+          <button class="ghost" @click="emit('close')">关闭</button>
+        </div>
       </div>
 
       <div v-if="loading" class="empty"><span class="spin" />加载历史验证…</div>
@@ -173,6 +185,7 @@ const excludedText = computed(() => {
   padding: 18px 20px;
 }
 .mb12 { margin-bottom: 12px; }
+.av-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .av-warn {
   margin: 0 0 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5;
   border: 1px solid #d29922; border-radius: 8px; color: #d29922;

@@ -1778,8 +1778,8 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   auctionHistory: (limit = 120) =>
     http.get('/api/auction/history', { params: { limit } })
       .then((r) => r.data as AuctionHistoryResult),
-  auctionValidation: (maxDates = 120) =>
-    http.get('/api/auction/validation', { params: { max_dates: maxDates } })
+  auctionValidation: (maxDates = 120, force = false) =>
+    http.get('/api/auction/validation', { params: { max_dates: maxDates, force } })
       .then((r) => r.data as AuctionValidationResult),
   auctionCapture: (date = '', force = false) =>
     http.post('/api/auction/capture', null, { params: { date, force } })
