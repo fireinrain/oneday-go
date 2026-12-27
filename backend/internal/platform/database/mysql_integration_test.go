@@ -60,8 +60,8 @@ func TestMySQLIntegration(t *testing.T) {
 		WHERE table_schema = DATABASE() AND table_name <> 'schema_migrations'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 49 {
-		t.Fatalf("tables = %d, want 49", n)
+	if n != 53 {
+		t.Fatalf("tables = %d, want 53", n)
 	}
 
 	// 2) Upsert + LastInsertId。
