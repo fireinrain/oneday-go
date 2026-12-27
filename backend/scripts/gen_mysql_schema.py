@@ -54,7 +54,7 @@ def table_items(body: str) -> list[str]:
 
 def key_columns(sql: str) -> dict[str, set[str]]:
     keys: dict[str, set[str]] = {}
-    for name, body in re.findall(r"CREATE TABLE (\w+) \((.*?)\);", sql, re.S):
+    for name, body in re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+) \((.*?)\);", sql, re.S):
         ks = keys.setdefault(name, set())
         for item in table_items(body):
             for m in re.finditer(r"(?:PRIMARY KEY|UNIQUE)\s*\(([^)]*)\)", item):
@@ -108,7 +108,7 @@ def strip_comments(item: str) -> tuple[str, list[str]]:
     return "\n".join(keep).strip(), comments
 
 
-def convert_table(name: str, body: str, keys: set[str]) -> str:
+def convert_table(name: str, body: str, keys: set[str], if_not_exists: str = "") -> str:
     items = table_items(body)
     auto_col = single_int_pk(items)
     out: list[str] = []
@@ -161,15 +161,16 @@ def convert_table(name: str, body: str, keys: set[str]) -> str:
         push(f"    {q(col)} {typ}{rest}".rstrip())
         add_comments(comments)
 
-    return f"CREATE TABLE {q(name)} (\n" + ",\n".join(out) + "\n);"
+    return f"CREATE TABLE {if_not_exists}{q(name)} (\n" + ",\n".join(out) + "\n);"
 
 
 def convert(sql: str) -> str:
     keys = key_columns(sql)
     result, pos = [], 0
-    for m in re.finditer(r"CREATE TABLE (\w+) \((.*?)\);", sql, re.S):
+    for m in re.finditer(r"CREATE TABLE (IF NOT EXISTS )?(\w+) \((.*?)\);", sql, re.S):
         result.append(sql[pos:m.start()])
-        result.append(convert_table(m.group(1), m.group(2), keys.get(m.group(1), set())))
+        name = m.group(2)
+        result.append(convert_table(name, m.group(3), keys.get(name, set()), m.group(1) or ""))
         pos = m.end()
     result.append(sql[pos:])
     text = "".join(result)

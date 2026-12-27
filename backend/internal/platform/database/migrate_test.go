@@ -3,8 +3,12 @@ package database
 import (
 	"context"
 	"database/sql"
+	"io/fs"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/fireinrain/oneday-go/backend/migrations"
 )
 
 func TestMigrateFreshAndLegacy(t *testing.T) {
@@ -67,6 +71,25 @@ func TestMigrateFreshAndLegacy(t *testing.T) {
 			t.Fatalf("后续迁移未执行: %v", err)
 		}
 	})
+}
+
+func TestMySQLMigrationsDoNotContainSQLiteAutoincrement(t *testing.T) {
+	entries, err := fs.ReadDir(migrations.MySQL, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		b, err := fs.ReadFile(migrations.MySQL, entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), "AUTOINCREMENT") {
+			t.Errorf("MySQL 迁移 %s 含 SQLite 专属 AUTOINCREMENT", entry.Name())
+		}
+	}
 }
 
 func openMemory(t *testing.T) *sql.DB {
