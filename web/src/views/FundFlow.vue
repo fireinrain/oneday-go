@@ -542,7 +542,14 @@ const rtOption = computed(() => {
     yAxis: {
       type: 'value',
       splitLine: { lineStyle: { color: c.split } },
-      axisLabel: { color: c.text, formatter: (v: number) => (v === 0 ? '0' : `${(v / 1e8).toFixed(0)}亿`) },
+      // 系列数据已换算为「亿」，纵轴直接按亿显示，避免再次除以 1e8 变成 0亿/-0亿
+      axisLabel: {
+        color: c.text,
+        formatter: (v: number) => {
+          const n = Math.abs(v) < 0.05 ? 0 : v
+          return `${Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1)}亿`
+        },
+      },
     },
     series: [
       {
