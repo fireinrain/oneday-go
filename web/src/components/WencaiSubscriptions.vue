@@ -11,6 +11,7 @@ import {
 } from '../api'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from './KlineModal.vue'
+import { openEmKline } from '../klineSwitch'
 import { findWencaiRangeIssues, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
 
 const MAX_PICKS = 100
@@ -399,8 +400,14 @@ function openQuestion() {
   emit('run-question', sub.question, t)
 }
 
+// 点击股票代码：打开自绘日K
 function openKline(p: WencaiSubscriptionPick) {
   modal.value = { code: p.code, name: p.name }
+}
+
+// 点击股票名称：打开东方财富 iframe 日K
+function openEastmoneyKline(p: WencaiSubscriptionPick) {
+  openEmKline({ code: p.code, name: p.name, kind: 'stock' })
 }
 </script>
 
@@ -674,6 +681,7 @@ function openKline(p: WencaiSubscriptionPick) {
                   <table class="ws-table ws-picks-table">
                     <thead>
                       <tr>
+                        <th class="ws-idx">序号</th>
                         <th>股票</th>
                         <th class="num">入选价</th>
                         <th class="num">入选日涨跌</th>
@@ -683,10 +691,11 @@ function openKline(p: WencaiSubscriptionPick) {
                       </tr>
                     </thead>
                     <tbody>
-                      <tr v-for="p in picks" :key="p.code">
+                      <tr v-for="(p, idx) in picks" :key="p.code">
+                        <td class="ws-idx">{{ idx + 1 }}</td>
                         <td class="ws-stock-cell">
-                          <a class="ws-stock-link" title="查看日 K 线" @click="openKline(p)">{{ p.name || p.code }}</a>
-                          <span class="ws-code">{{ p.code }}</span>
+                          <a class="ws-stock-link" title="查看东方财富日K" @click="openEastmoneyKline(p)">{{ p.name || p.code }}</a>
+                          <a class="ws-code ws-code-link" title="查看自绘日K" @click="openKline(p)">{{ p.code }}</a>
                         </td>
                         <td class="num">{{ fmtPrice(p.pick_price) }}</td>
                         <td class="num" :class="retClass(p.change_pct)">{{ fmtPct(p.change_pct) }}</td>
@@ -857,7 +866,12 @@ function openKline(p: WencaiSubscriptionPick) {
 .ws-stock-cell { white-space: nowrap; }
 .ws-stock-link { color: var(--text); font-weight: 600; cursor: pointer; text-decoration: none; }
 .ws-stock-link:hover { color: var(--accent); }
+.ws-table th.ws-idx, .ws-table td.ws-idx {
+  width: 46px; min-width: 46px; text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums;
+}
 .ws-code { display: block; margin-top: 1px; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.ws-code-link { cursor: pointer; text-decoration: none; }
+.ws-code-link:hover { color: var(--accent); text-decoration: underline; }
 .ws-small { font-size: 10.5px; line-height: 1.4; margin-top: 1px; }
 .ws-ret-cell { font-weight: 700; font-size: 13.5px; }
 .ws-td-opt { text-align: center; white-space: nowrap; }

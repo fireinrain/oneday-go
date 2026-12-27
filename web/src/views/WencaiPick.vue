@@ -3,9 +3,10 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, type WencaiColumn, type WencaiFavorite, type WencaiQueryResult, type WencaiQueryType } from '../api'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
+import { openEmKline } from '../klineSwitch'
 import WencaiFavorites from '../components/WencaiFavorites.vue'
 import WencaiSubscriptions from '../components/WencaiSubscriptions.vue'
-import { findWencaiRangeIssues, fixWencaiRangeIssues, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { extractWencaiTopN, findWencaiRangeIssues, fixWencaiRangeIssues, WENCAI_MAX_PER_PAGE, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
 
 const MAX_Q = 200
 const HISTORY_KEY = 'wencai-history-v1'
@@ -40,7 +41,7 @@ const perPage = ref(20)
 const loading = ref(false)
 const err = ref('')
 const result = ref<WencaiQueryResult | null>(null)
-const active = ref<{ question: string; queryType: WencaiQueryType } | null>(null)
+const active = ref<{ question: string; queryType: WencaiQueryType; topN: number | null } | null>(null)
 const page = ref(1)
 const sortKey = ref('')
 const sortOrder = ref<'asc' | 'desc'>('desc')
@@ -64,6 +65,8 @@ const subCount = ref(0)
 const focusSub = ref<{ id: number; warning?: string } | null>(null)
 const actionNote = ref('')
 const actionNoteErr = ref(false)
+// 识别到「前 N 个」后缀时的自动转换说明
+const topNNote = ref('')
 const favBusy = ref(false)
 const subBusy = ref(false)
 
@@ -109,6 +112,26 @@ function applyQuestionFix() {
   inputEl.value?.focus()
 }
 
+// 每页条数选项：始终包含「前 N 个」解析出的自定义值（如 30）
+const pageSizeOptions = computed(() => {
+  const opts = new Set(PAGE_SIZES)
+  if (perPage.value > 0) opts.add(perPage.value)
+  return [...opts].sort((a, b) => a - b)
+})
+
+function topNMessage(parsed: ReturnType<typeof extractWencaiTopN>): string {
+  if (parsed.topN == null) return ''
+  if (parsed.requested != null && parsed.requested > parsed.topN) {
+    return `已识别「${parsed.rawSuffix}」：单页最多 ${WENCAI_MAX_PER_PAGE} 条，已按「前 ${parsed.topN} 个」展示`
+  }
+  return `已识别「${parsed.rawSuffix}」：查询时按每页 ${parsed.topN} 条发送，并只展示前 ${parsed.topN} 条`
+}
+
+// 只在请求/保存时去掉「前 N 个」后缀，输入框保留用户原文
+function stripTopNQuestion(raw: string): string {
+  return extractWencaiTopN(raw).question
+}
+
 function rememberHistory(q: string, t: WencaiQueryType) {
   const next = [{ q, t }, ...history.value.filter((h) => !(h.q === q && h.t === t))].slice(0, HISTORY_MAX)
   history.value = next
@@ -142,26 +165,35 @@ function pickHistory(h: { q: string; t: WencaiQueryType }) {
 
 async function runSearch(questionOverride?: string) {
   actionNote.value = ''
-  const q = normalizeQuestion(questionOverride ?? question.value)
-  if (!q) {
+  topNNote.value = ''
+  const raw = normalizeQuestion(questionOverride ?? question.value)
+  if (!raw) {
     err.value = '先输入一个选股问句，例如「今日涨停，封单额大于1亿」'
     inputEl.value?.focus()
     return
   }
+  // 识别末尾「前 N 个」：去掉后缀，并把每页条数设为 N（单页上限 100）
+  const parsed = extractWencaiTopN(raw)
+  const q = parsed.question
   if (q.length > MAX_Q) {
     err.value = `问句过长，请控制在 ${MAX_Q} 字以内（当前 ${q.length} 字）`
     return
   }
-  question.value = q
-  if (questionIssues.value.length) {
+  if (parsed.topN != null) {
+    perPage.value = parsed.topN
+    topNNote.value = topNMessage(parsed)
+  }
+  // 输入框保留用户原文（含「，前50个」），仅请求时使用去掉后缀的问句和 per_page
+  question.value = raw
+  if (findWencaiRangeIssues(q).length) {
     err.value = ''
     inputEl.value?.focus()
     return
   }
-  active.value = { question: q, queryType: queryType.value }
+  active.value = { question: q, queryType: queryType.value, topN: parsed.topN }
   sortKey.value = ''
   sortOrder.value = 'desc'
-  rememberHistory(q, queryType.value)
+  rememberHistory(raw, queryType.value)
   wl.clearNote()
   await fetchResult(1, false, true)
 }
@@ -188,6 +220,9 @@ async function fetchResult(targetPage: number, refresh = false, freshSearch = fa
       ac.signal,
     )
     if (mySeq !== seq) return
+    if (a.topN != null && resp.rows.length > a.topN) {
+      resp.rows = resp.rows.slice(0, a.topN)
+    }
     // 总数在两次查询间缩水导致页码越界：回落到最后一页
     if (resp.rows.length === 0 && targetPage > 1 && resp.page_count > 0 && targetPage > resp.page_count) {
       await fetchResult(resp.page_count, false, false)
@@ -209,8 +244,33 @@ async function fetchResult(targetPage: number, refresh = false, freshSearch = fa
 }
 
 function onPerPageChange() {
+  topNNote.value = ''
+  // 用户手动改每页条数时，不再受「前 N 个」上限约束
+  if (active.value) active.value.topN = null
   if (active.value) void fetchResult(1, false, false)
 }
+
+const shownTotal = computed(() => {
+  const r = result.value
+  if (!r) return 0
+  const cap = active.value?.topN
+  return cap != null ? Math.min(r.row_count, cap) : r.row_count
+})
+
+const topNTruncated = computed(() => {
+  const r = result.value
+  const cap = active.value?.topN
+  return cap != null && r != null && r.row_count > cap
+})
+
+const displayPageCount = computed(() => {
+  const r = result.value
+  if (!r) return 1
+  const cap = active.value?.topN
+  const total = cap != null ? Math.min(r.row_count, cap) : r.row_count
+  if (total <= 0) return 1
+  return Math.max(1, Math.ceil(total / Math.max(r.per_page, 1)))
+})
 
 // ---- 列与取值 ----
 const columns = computed<WencaiColumn[]>(() => {
@@ -299,10 +359,18 @@ function isStockRow(row: Record<string, unknown>): boolean {
   return result.value?.query_type === 'stock' && /^\d{6}$/.test(stockCode(row))
 }
 
+// 点击股票代码：打开自绘日K
 function openKline(row: Record<string, unknown>) {
   if (!isStockRow(row)) return
   const code = stockCode(row)
   modal.value = { code, name: stockName(row) || code }
+}
+
+// 点击股票名称：打开东方财富 iframe 日K
+function openEastmoneyKline(row: Record<string, unknown>) {
+  if (!isStockRow(row)) return
+  const code = stockCode(row)
+  openEmKline({ code, name: stockName(row) || code, kind: 'stock' })
 }
 
 // ---- 格式化 ----
@@ -475,8 +543,9 @@ const errHint = computed(() => {
 
 // ---- 我的收藏 / 策略订阅 ----
 const currentQuestionNorm = computed(() => normalizeQuestion(question.value))
+const currentActionQuestion = computed(() => stripTopNQuestion(currentQuestionNorm.value))
 const currentFav = computed<WencaiFavorite | null>(
-  () => favorites.value.find((f) => f.question === currentQuestionNorm.value && f.query_type === queryType.value) || null,
+  () => favorites.value.find((f) => f.question === currentActionQuestion.value && f.query_type === queryType.value) || null,
 )
 
 function setAction(msg: string, isErr = false) {
@@ -513,7 +582,7 @@ function changeSubTab(t: SubTab) {
 }
 
 async function toggleFavorite() {
-  const q = currentQuestionNorm.value
+  const q = stripTopNQuestion(currentQuestionNorm.value)
   if (!q) {
     setAction('先输入一个问句，再收藏', true)
     return
@@ -547,7 +616,7 @@ async function toggleFavorite() {
 }
 
 async function subscribeCurrent() {
-  const q = currentQuestionNorm.value
+  const q = stripTopNQuestion(currentQuestionNorm.value)
   if (!q) {
     setAction('先输入一个问句，再设为策略订阅', true)
     return
@@ -660,6 +729,7 @@ function onSubscriptionsCount(n: number) {
             placeholder="例如：今日涨停，非ST，封单额大于1亿；或：市盈率小于20，净资产收益率大于15%"
             @focus="focused = true"
             @blur="focused = false"
+            @input="topNNote = ''"
             @keydown.enter.prevent="runSearch()"
           />
           <button v-if="question" type="button" class="wc-clear" title="清空问句" @click="question = ''; err = ''; inputEl?.focus()">×</button>
@@ -683,6 +753,8 @@ function onSubscriptionsCount(n: number) {
           {{ wencaiRangeIssueMessage(it) }}
         </div>
       </div>
+
+      <div v-if="topNNote" class="wc-topn-note" role="status">{{ topNNote }}</div>
 
       <div class="wc-quick-row">
         <button
@@ -724,7 +796,7 @@ function onSubscriptionsCount(n: number) {
         <label class="wc-perpage">
           <span>每页</span>
           <select v-model.number="perPage" :disabled="loading" @change="onPerPageChange">
-            <option v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }} 条</option>
+            <option v-for="n in pageSizeOptions" :key="n" :value="n">{{ n }} 条</option>
           </select>
         </label>
       </div>
@@ -770,7 +842,11 @@ function onSubscriptionsCount(n: number) {
       <div class="wc-result-head">
         <div class="wc-result-title">
           <span class="wc-q" :title="result.question">「{{ result.question }}」</span>
-          <span class="wc-total">共 <b>{{ result.row_count.toLocaleString() }}</b> 条</span>
+          <span v-if="topNTruncated" class="wc-total">
+            <template v-if="active?.topN != null">显示前 <b>{{ active.topN.toLocaleString() }}</b> 条</template>
+            <span class="muted">（命中 {{ result.row_count.toLocaleString() }} 条）</span>
+          </span>
+          <span v-else class="wc-total">共 <b>{{ result.row_count.toLocaleString() }}</b> 条</span>
           <span class="pill">{{ TYPE_LABEL[result.query_type] || result.query_type }}</span>
           <span v-if="result.cached" class="pill accent" title="30 秒内重复查询直接复用结果">缓存命中</span>
           <span class="muted wc-time">{{ loading ? '加载中…' : `数据时间 ${fmtTime(result.fetched_at)}` }}</span>
@@ -787,13 +863,14 @@ function onSubscriptionsCount(n: number) {
       <div v-if="wlNote" class="wc-note" :class="{ err: wlNoteErr }">{{ wlNote }}</div>
 
       <div class="wc-limits muted">
-        共返回 {{ result.rows.length }} 行（本次抓取 {{ result.pages_fetched || 0 }} 页） · 点击列头对当前页排序 · 点击股票名称查看日 K
+        共返回 {{ result.rows.length }} 行（本次抓取 {{ result.pages_fetched || 0 }} 页） · 点击列头对当前页排序 · 点股票名称看东方财富日K，点代码看自绘日K
       </div>
 
       <div v-if="sortedRows.length" class="table-wrap wc-table-wrap" :class="{ dim: loading }">
         <table class="wc-table" :class="{ 'has-stock': showStockCol }">
           <thead>
             <tr>
+              <th class="wc-idx">序号</th>
               <th v-if="showStockCol" class="wc-s1">股票</th>
               <th
                 v-for="col in dataColumns"
@@ -813,10 +890,22 @@ function onSubscriptionsCount(n: number) {
           </thead>
           <tbody>
             <tr v-for="(row, idx) in sortedRows" :key="idx">
+              <td class="wc-idx">{{ (page - 1) * result.per_page + idx + 1 }}</td>
               <td v-if="showStockCol" class="wc-s1 wc-stock-cell">
-                <a v-if="isStockRow(row)" class="wc-stock-link" title="查看日 K" @click="openKline(row)">{{ stockName(row) || stockCode(row) }}</a>
+                <a
+                  v-if="isStockRow(row)"
+                  class="wc-stock-link"
+                  title="查看东方财富日K"
+                  @click="openEastmoneyKline(row)"
+                >{{ stockName(row) || stockCode(row) }}</a>
                 <span v-else>{{ stockName(row) || rawCode(row) || '—' }}</span>
-                <span v-if="stockCode(row)" class="wc-code">{{ isStockRow(row) ? stockCode(row) : rawCode(row) }}</span>
+                <a
+                  v-if="isStockRow(row)"
+                  class="wc-code wc-code-link"
+                  title="查看自绘日K"
+                  @click="openKline(row)"
+                >{{ stockCode(row) }}</a>
+                <span v-else-if="stockCode(row)" class="wc-code">{{ rawCode(row) }}</span>
               </td>
               <td
                 v-for="col in dataColumns"
@@ -868,13 +957,13 @@ function onSubscriptionsCount(n: number) {
         <div class="wc-empty-sub">试试放宽条件、去掉过于严格的限定词，或检查问句中的日期与指标名称</div>
       </div>
 
-      <div v-if="result.row_count > 0" class="wc-pager">
-        <span class="muted">第 {{ page }} / {{ Math.max(result.page_count, 1) }} 页 · 每页 {{ result.per_page }} 条</span>
+      <div v-if="shownTotal > 0" class="wc-pager">
+        <span class="muted">第 {{ page }} / {{ displayPageCount }} 页 · 每页 {{ result.per_page }} 条</span>
         <div class="wc-pager-btns">
           <button class="ghost sm" :disabled="loading || page <= 1" @click="fetchResult(1)">首页</button>
           <button class="ghost sm" :disabled="loading || page <= 1" @click="fetchResult(page - 1)">上一页</button>
-          <button class="ghost sm" :disabled="loading || page >= result.page_count" @click="fetchResult(page + 1)">下一页</button>
-          <button class="ghost sm" :disabled="loading || page >= result.page_count" @click="fetchResult(result.page_count)">末页</button>
+          <button class="ghost sm" :disabled="loading || page >= displayPageCount" @click="fetchResult(page + 1)">下一页</button>
+          <button class="ghost sm" :disabled="loading || page >= displayPageCount" @click="fetchResult(displayPageCount)">末页</button>
         </div>
       </div>
     </div>
@@ -1006,6 +1095,17 @@ function onSubscriptionsCount(n: number) {
 }
 .wc-format-item + .wc-format-item {
   margin-top: 3px;
+}
+.wc-topn-note {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 .wc-quick-row {
   display: flex;
@@ -1499,6 +1599,14 @@ function onSubscriptionsCount(n: number) {
   background: var(--panel);
   min-width: 128px;
 }
+.wc-table th.wc-idx,
+.wc-table td.wc-idx {
+  width: 48px;
+  min-width: 48px;
+  text-align: right;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
 .wc-table th.wc-act,
 .wc-table td.wc-act {
   width: 78px;
@@ -1535,6 +1643,14 @@ function onSubscriptionsCount(n: number) {
   font-size: 11px;
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
+}
+.wc-code-link {
+  cursor: pointer;
+  text-decoration: none;
+}
+.wc-code-link:hover {
+  color: var(--accent);
+  text-decoration: underline;
 }
 .wl-mini {
   font-size: 11px;

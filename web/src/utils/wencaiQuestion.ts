@@ -71,3 +71,40 @@ export function fixWencaiRangeIssues(text: string): string {
   }
   return out
 }
+export interface WencaiTopNResult {
+  /** 去掉尾部「前 N 个」后的问句 */
+  question: string
+  /** 实际用于每页条数的值（已按单页上限 100 收敛）；未识别时为 null */
+  topN: number | null
+  /** 用户输入的原始 N；未识别时为 null */
+  requested: number | null
+  /** 被识别出的后缀片段（如「前 50 个」）；未识别时为 null */
+  rawSuffix: string | null
+}
+
+/** 问财单页上限（与后端 MaxPerPage 一致）。 */
+export const WENCAI_MAX_PER_PAGE = 100
+
+// 问句末尾的「前 N 个/只/条/名/位/支（股票/个股/结果）」写法：
+// 前面需有管道、逗号、分号、顿号或空白分隔，避免误伤「前50个交易日」等句中条件。
+const TOP_N_SUFFIX_RE = /(?:\s*[|｜,，;；、]\s*|\s+)前\s*([1-9]\d{0,3})\s*(?:个|只|条|名|位|支)?(?:股票|个股|结果)?\s*[。.]?\s*$/
+
+/**
+ * 识别并去掉问句末尾的「前 N 个」数量后缀。
+ * 示例：`非亏损|前 50 个` → question=`非亏损`，topN=50。
+ * 若去掉后缀后问句为空，则视为未识别，保留原文。
+ */
+export function extractWencaiTopN(raw: string): WencaiTopNResult {
+  const text = raw.trim()
+  const m = text.match(TOP_N_SUFFIX_RE)
+  if (!m) return { question: text, topN: null, requested: null, rawSuffix: null }
+  const question = text.slice(0, text.length - m[0].length).trim()
+  if (!question) return { question: text, topN: null, requested: null, rawSuffix: null }
+  const requested = Number(m[1])
+  return {
+    question,
+    topN: Math.min(requested, WENCAI_MAX_PER_PAGE),
+    requested,
+    rawSuffix: m[0].trim(),
+  }
+}
