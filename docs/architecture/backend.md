@@ -108,6 +108,17 @@ Service → Handler → 路由 → 测试 → 行为对照。
 - Echo 的 `HTTPStatusCoder`（404/405/413 等）统一转成信封。
 - 未知错误：记录结构化日志（含请求 ID），对外固定「服务器内部错误」。
 
+## 问财收藏 / 策略订阅 / 回测
+
+- 表：`migrations/0003_wencai_subscriptions.sql`（`wencai_favorite`、`wencai_subscription`、`wencai_subscription_run`、`wencai_subscription_pick`，另生于 postgres/mysql 方言目录）。
+- 接口（均要求 `pick:run` 权限并注入当前用户，按 `user_id` 隔离）：
+  `GET/POST /api/wencai/favorites`、`DELETE /api/wencai/favorites/:fid`；
+  `GET/POST /api/wencai/subscriptions`、`PUT/DELETE /api/wencai/subscriptions/:sid`、`POST /api/wencai/subscriptions/:sid/run`、`GET /api/wencai/subscriptions/:sid`、`GET /api/wencai/subscriptions/:sid/runs/:rid`。
+- 订阅创建/修改时先试查一次（`PerPage=1, Refresh=true`）：仅支持 `query_type=stock`；结果 >100 只返回 422「结果集过大，不适合作为策略订阅」且不落库；=0 或上游暂态失败（429/502/504）仍保存并返回 warning。
+- 每日自动运行：`jobs.WencaiSubscriptionJob` 每 5 分钟检查，仅周一至周五 15:40–23:55 触发 `RunDueSubscriptions`；实际交易日由 `tradingDayStatus` 判断（交易日历只落库开市日，周末/节假日无行时用「不晚于当天的最近开市日 < 当天」判定为非交易日）。同一订阅同一交易日 upsert；成功/空/过大跳过，失败最多 3 次、间隔 15 分钟。
+- 手动「立即运行」不受收盘窗口限制、强制回源；非交易日归属最近交易日。
+- 回测口径：入选价取问财行「最新价」（兜底「收盘价」），至今涨跌幅 = 最新 `daily_kline.close` 相对入选价；仅当日线日期 ≥ 入选日才计算，否则留空显示「暂无行情」；每次运行与订阅最近 60 次均计算等权均收益/胜率/最佳/最差。
+
 ## 配置
 
 环境变量 > `configs/config.toml` > 默认值。关键变量：

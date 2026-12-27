@@ -88,12 +88,21 @@ type Querier interface {
 type Service struct {
 	querier Querier
 	cache   *cache.Cache
+	store   Store
 	now     func() time.Time
 }
 
 // NewService 创建服务；q 为 nil 时查询返回 503，c 可为 nil（不缓存）。
 func NewService(q Querier, c *cache.Cache) *Service {
 	return &Service{querier: q, cache: c, now: time.Now}
+}
+
+// WithStore 注入收藏/策略订阅所需的持久化实现；返回自身便于链式装配。
+func (s *Service) WithStore(st Store) *Service {
+	if s != nil {
+		s.store = st
+	}
+	return s
 }
 
 // Query 执行一次问财查询。相同参数在 30 秒内复用缓存（Refresh=true 时强制回源）。

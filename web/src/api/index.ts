@@ -208,6 +208,90 @@ export interface WencaiQueryResult {
   fetched_at: string
 }
 
+// ---- 问财收藏 / 策略订阅 ----
+export interface WencaiFavorite {
+  id: number
+  question: string
+  query_type: WencaiQueryType | string
+  note?: string
+  created_at: string
+}
+
+export interface WencaiSubscription {
+  id: number
+  name: string
+  question: string
+  query_type: WencaiQueryType | string
+  enabled: boolean
+  last_run_date?: string
+  last_status?: string
+  last_message?: string
+  last_row_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface WencaiSubscriptionSaveResult {
+  item: WencaiSubscription
+  warning?: string
+}
+
+export interface WencaiRunStats {
+  priced_count: number
+  avg_return?: number
+  win_rate?: number
+  best_return?: number
+  worst_return?: number
+  latest_date?: string
+}
+
+export interface WencaiSubscriptionRun {
+  id: number
+  subscription_id: number
+  trade_date: string
+  question: string
+  query_type: string
+  status: 'success' | 'empty' | 'too_large' | 'failed' | string
+  row_count: number
+  picked_count: number
+  attempts: number
+  message?: string
+  started_at?: string
+  finished_at?: string
+  stats: WencaiRunStats
+}
+
+export interface WencaiSubscriptionPick {
+  code: string
+  name: string
+  pick_price?: number
+  change_pct?: number
+  latest_price?: number
+  latest_date?: string
+  return_pct?: number
+}
+
+export interface WencaiSubscriptionStats {
+  runs: number
+  pick_count: number
+  priced_count: number
+  avg_return?: number
+  win_rate?: number
+  best_return?: number
+  worst_return?: number
+}
+
+export interface WencaiSubscriptionDetail {
+  subscription: WencaiSubscription
+  runs: WencaiSubscriptionRun[]
+  stats: WencaiSubscriptionStats
+}
+
+export interface WencaiRunDetail {
+  run: WencaiSubscriptionRun
+  picks: WencaiSubscriptionPick[]
+}
+
 // 策略选股次日收益统计（T+1 口径：信号日 T → T+1 买 → T+2 卖，毛收益）
 export type PerfCombo = 'r_oo' | 'r_oc' | 'r_co' | 'r_cc'
 
@@ -1589,6 +1673,24 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   strategies: () => http.get('/api/strategies').then((r) => r.data.strategies),
   wencaiQuery: (body: WencaiQueryRequest, signal?: AbortSignal) =>
     http.post('/api/wencai/query', body, { signal }).then((r) => r.data as WencaiQueryResult),
+  wencaiFavorites: () => http.get('/api/wencai/favorites').then((r) => r.data.items as WencaiFavorite[]),
+  wencaiAddFavorite: (body: { question: string; query_type?: WencaiQueryType | string }) =>
+    http.post('/api/wencai/favorites', body).then((r) => r.data as WencaiFavorite),
+  wencaiDeleteFavorite: (id: number) => http.delete(`/api/wencai/favorites/${id}`).then((r) => r.data),
+  wencaiSubscriptions: () => http.get('/api/wencai/subscriptions').then((r) => r.data.items as WencaiSubscription[]),
+  wencaiCreateSubscription: (body: { question: string; query_type?: WencaiQueryType | string; name?: string }) =>
+    http.post('/api/wencai/subscriptions', body).then((r) => r.data as WencaiSubscriptionSaveResult),
+  wencaiUpdateSubscription: (
+    id: number,
+    body: { name?: string; enabled?: boolean; question?: string; query_type?: string },
+  ) => http.put(`/api/wencai/subscriptions/${id}`, body).then((r) => r.data as WencaiSubscriptionSaveResult),
+  wencaiDeleteSubscription: (id: number) => http.delete(`/api/wencai/subscriptions/${id}`).then((r) => r.data),
+  wencaiRunSubscription: (id: number) =>
+    http.post(`/api/wencai/subscriptions/${id}/run`).then((r) => r.data as { run: WencaiSubscriptionRun }),
+  wencaiSubscriptionDetail: (id: number) =>
+    http.get(`/api/wencai/subscriptions/${id}`).then((r) => r.data as WencaiSubscriptionDetail),
+  wencaiSubscriptionRun: (id: number, runId: number) =>
+    http.get(`/api/wencai/subscriptions/${id}/runs/${runId}`).then((r) => r.data as WencaiRunDetail),
   pick: (body: any) => http.post('/api/pick', body).then((r) => r.data as PickSubmitResult),
   pickTask: (id: string) =>
     http.get(`/api/pick/task/${id}`).then((r) => r.data as PickTaskResult),

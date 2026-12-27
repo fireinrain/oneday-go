@@ -212,7 +212,7 @@ func TestAppShutdownLifecycle(t *testing.T) {
 	}
 }
 
-// TestJobsRegisteredBeforeStart 验证 wireJobs 在调度器启动前注册了全部 7 个 Cron 任务。
+// TestJobsRegisteredBeforeStart 验证 wireJobs 在调度器启动前注册了全部 8 个 Cron 任务。
 func TestJobsRegisteredBeforeStart(t *testing.T) {
 	ctx := context.Background()
 	cfg := config.Default()
@@ -242,8 +242,8 @@ func TestJobsRegisteredBeforeStart(t *testing.T) {
 		t.Fatalf("启动前不应有任务: %d", in.scheduler.Len())
 	}
 	wireJobs(in, w)
-	if got := in.scheduler.Len(); got != 7 {
-		t.Fatalf("Cron 任务数 = %d, want 7", got)
+	if got := in.scheduler.Len(); got != 8 {
+		t.Fatalf("Cron 任务数 = %d, want 8", got)
 	}
 	// 未调用 Start，不需要停止；但确保没有启动 goroutine。
 	_ = in.tasks.Shutdown(context.Background())

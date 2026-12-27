@@ -81,6 +81,7 @@ type moduleWiring struct {
 	auctionSvc     *auction.Service
 	dailySteps     func(ctx context.Context, lightOnly bool) []string
 	runYear        func(ctx context.Context, year int) error
+	wencaiSvc      *wencaimod.Service
 }
 
 func (w *moduleWiring) mount(fn func(api *echo.Group)) {
@@ -644,6 +645,10 @@ func wireModules(in *infra) *moduleWiring {
 		wencaiQ = in.wencaiClient
 	}
 	wencaiSvc := wencaimod.NewService(wencaiQ, in.cache)
+	if in.store != nil {
+		wencaiSvc.WithStore(in.store)
+	}
+	w.wencaiSvc = wencaiSvc
 	w.mount(func(api *echo.Group) {
 		wencaih.Register(api, wencaih.NewHandler(wencaiSvc), strategiesMW...)
 	})

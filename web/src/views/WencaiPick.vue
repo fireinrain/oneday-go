@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, type WencaiColumn, type WencaiQueryResult, type WencaiQueryType } from '../api'
+import { api, type WencaiColumn, type WencaiFavorite, type WencaiQueryResult, type WencaiQueryType } from '../api'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
+import WencaiFavorites from '../components/WencaiFavorites.vue'
+import WencaiSubscriptions from '../components/WencaiSubscriptions.vue'
+import { findWencaiRangeIssues, fixWencaiRangeIssues, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
 
 const MAX_Q = 200
 const HISTORY_KEY = 'wencai-history-v1'
@@ -46,6 +49,24 @@ const modal = ref<{ code: string; name: string } | null>(null)
 const inputEl = ref<HTMLInputElement | null>(null)
 const focused = ref(false)
 
+// 子页签：问财选股 / 我的收藏 / 策略订阅
+type SubTab = 'pick' | 'favorites' | 'subscriptions'
+const SUB_TABS: { key: SubTab; label: string }[] = [
+  { key: 'pick', label: '问财选股' },
+  { key: 'favorites', label: '我的收藏' },
+  { key: 'subscriptions', label: '策略订阅' },
+]
+const subTab = ref<SubTab>('pick')
+const favorites = ref<WencaiFavorite[]>([])
+const favLoading = ref(false)
+const favErr = ref('')
+const subCount = ref(0)
+const focusSub = ref<{ id: number; warning?: string } | null>(null)
+const actionNote = ref('')
+const actionNoteErr = ref(false)
+const favBusy = ref(false)
+const subBusy = ref(false)
+
 const wl = useWatchlistToggle()
 const wlNote = wl.note
 const wlNoteErr = wl.noteIsError
@@ -67,6 +88,8 @@ onMounted(() => {
   } catch {
     history.value = []
   }
+  void reloadFavorites(true)
+  void reloadSubCount()
 })
 
 onUnmounted(() => {
@@ -75,6 +98,15 @@ onUnmounted(() => {
 
 function normalizeQuestion(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim()
+}
+
+// 前端直接提示问句格式问题：区间比较的第二个数值缺少单位时，上游会解析为空结果。
+const questionIssues = computed(() => findWencaiRangeIssues(question.value))
+
+function applyQuestionFix() {
+  question.value = fixWencaiRangeIssues(question.value)
+  err.value = ''
+  inputEl.value?.focus()
 }
 
 function rememberHistory(q: string, t: WencaiQueryType) {
@@ -109,6 +141,7 @@ function pickHistory(h: { q: string; t: WencaiQueryType }) {
 }
 
 async function runSearch(questionOverride?: string) {
+  actionNote.value = ''
   const q = normalizeQuestion(questionOverride ?? question.value)
   if (!q) {
     err.value = '先输入一个选股问句，例如「今日涨停，封单额大于1亿」'
@@ -120,6 +153,11 @@ async function runSearch(questionOverride?: string) {
     return
   }
   question.value = q
+  if (questionIssues.value.length) {
+    err.value = ''
+    inputEl.value?.focus()
+    return
+  }
   active.value = { question: q, queryType: queryType.value }
   sortKey.value = ''
   sortOrder.value = 'desc'
@@ -434,10 +472,153 @@ const errHint = computed(() => {
   }
   return ''
 })
+
+// ---- 我的收藏 / 策略订阅 ----
+const currentQuestionNorm = computed(() => normalizeQuestion(question.value))
+const currentFav = computed<WencaiFavorite | null>(
+  () => favorites.value.find((f) => f.question === currentQuestionNorm.value && f.query_type === queryType.value) || null,
+)
+
+function setAction(msg: string, isErr = false) {
+  actionNote.value = msg
+  actionNoteErr.value = isErr
+}
+
+async function reloadFavorites(silent = false) {
+  if (!silent || !favorites.value.length) favLoading.value = true
+  favErr.value = ''
+  try {
+    favorites.value = await api.wencaiFavorites()
+  } catch (e: any) {
+    favErr.value = e?.message || '加载收藏失败，请稍后重试'
+  } finally {
+    favLoading.value = false
+  }
+}
+
+async function reloadSubCount() {
+  try {
+    const list = await api.wencaiSubscriptions()
+    subCount.value = list.length
+  } catch {
+    // 角标数量非关键，失败静默；进入订阅页时会再加载并给出错误提示
+  }
+}
+
+function changeSubTab(t: SubTab) {
+  if (subTab.value === t) return
+  subTab.value = t
+  if (t === 'favorites') void reloadFavorites(true)
+  if (t === 'subscriptions') void reloadSubCount()
+}
+
+async function toggleFavorite() {
+  const q = currentQuestionNorm.value
+  if (!q) {
+    setAction('先输入一个问句，再收藏', true)
+    return
+  }
+  if (q.length > MAX_Q) {
+    setAction(`问句过长，请控制在 ${MAX_Q} 字以内`, true)
+    return
+  }
+  if (questionIssues.value.length) {
+    setAction(`问句格式有问题：${wencaiRangeIssueMessage(questionIssues.value[0])}`, true)
+    return
+  }
+  if (favBusy.value) return
+  favBusy.value = true
+  try {
+    const existing = currentFav.value
+    if (existing) {
+      await api.wencaiDeleteFavorite(existing.id)
+      favorites.value = favorites.value.filter((f) => f.id !== existing.id)
+      setAction('已取消收藏', false)
+    } else {
+      const item = await api.wencaiAddFavorite({ question: q, query_type: queryType.value })
+      favorites.value = [item, ...favorites.value.filter((f) => f.id !== item.id)]
+      setAction('已收藏，可在「我的收藏」查看', false)
+    }
+  } catch (e: any) {
+    setAction(e?.message || '收藏操作失败，请稍后重试', true)
+  } finally {
+    favBusy.value = false
+  }
+}
+
+async function subscribeCurrent() {
+  const q = currentQuestionNorm.value
+  if (!q) {
+    setAction('先输入一个问句，再设为策略订阅', true)
+    return
+  }
+  if (queryType.value !== 'stock') {
+    setAction('策略订阅目前仅支持 A 股问句（需要股票列表与日线回测）', true)
+    return
+  }
+  if (questionIssues.value.length) {
+    setAction(`问句格式有问题：${wencaiRangeIssueMessage(questionIssues.value[0])}`, true)
+    return
+  }
+  if (subBusy.value) return
+  subBusy.value = true
+  setAction('正在校验问句结果数量…', false)
+  try {
+    const res = await api.wencaiCreateSubscription({ question: q, query_type: 'stock' })
+    subCount.value += 1
+    focusSub.value = { id: res.item.id, warning: res.warning }
+    subTab.value = 'subscriptions'
+    setAction(res.warning || `已创建策略订阅「${res.item.name}」`, !!res.warning)
+  } catch (e: any) {
+    const m = e?.message || '创建订阅失败，请稍后重试'
+    setAction(m, true)
+  } finally {
+    subBusy.value = false
+  }
+}
+
+function runFromFavorite(q: string, t: WencaiQueryType) {
+  question.value = q
+  queryType.value = t
+  subTab.value = 'pick'
+  void runSearch()
+}
+
+function onFavoriteRemoved(id: number) {
+  favorites.value = favorites.value.filter((f) => f.id !== id)
+}
+
+function onFavoriteSubscribed(payload: { id: number; warning?: string }) {
+  subCount.value += 1
+  focusSub.value = payload
+  subTab.value = 'subscriptions'
+}
+
+function onSubscriptionsCount(n: number) {
+  subCount.value = n
+}
 </script>
 
 <template>
   <div class="wencai">
+    <!-- 问财子功能导航 -->
+    <div class="wc-subnav" role="tablist" aria-label="问财功能">
+      <button
+        v-for="t in SUB_TABS"
+        :key="t.key"
+        type="button"
+        role="tab"
+        :aria-selected="subTab === t.key"
+        :class="{ on: subTab === t.key }"
+        @click="changeSubTab(t.key)"
+      >
+        {{ t.label }}
+        <span v-if="t.key === 'favorites' && favorites.length" class="wc-subnav-count">{{ favorites.length }}</span>
+        <span v-if="t.key === 'subscriptions' && subCount" class="wc-subnav-count">{{ subCount }}</span>
+      </button>
+    </div>
+
+    <template v-if="subTab === 'pick'">
     <!-- 提问区 -->
     <div class="panel wc-hero mb16">
       <div class="wc-hero-top">
@@ -491,6 +672,40 @@ const errHint = computed(() => {
           </svg>
           {{ loading ? '解析中…' : '问财一下' }}
         </button>
+      </div>
+
+      <div v-if="questionIssues.length" class="wc-format-warn" role="alert">
+        <div class="wc-format-head">
+          <span class="wc-format-title">问句格式提示</span>
+          <button type="button" class="ghost sm wc-format-fix" @click="applyQuestionFix">按建议修正</button>
+        </div>
+        <div v-for="(it, idx) in questionIssues" :key="idx" class="wc-format-item">
+          {{ wencaiRangeIssueMessage(it) }}
+        </div>
+      </div>
+
+      <div class="wc-quick-row">
+        <button
+          type="button"
+          class="ghost sm wc-fav-toggle"
+          :class="{ on: !!currentFav }"
+          :disabled="favBusy || !question.trim()"
+          :title="currentFav ? '再点一次取消收藏' : '收藏当前问句，方便下次一键重跑'"
+          @click="toggleFavorite"
+        >
+          {{ currentFav ? '★ 已收藏' : '☆ 收藏问句' }}
+        </button>
+        <button
+          type="button"
+          class="ghost sm"
+          :disabled="subBusy || !question.trim() || queryType !== 'stock'"
+          :title="queryType !== 'stock' ? '策略订阅仅支持 A 股问句' : '每个交易日 15:40 后自动运行，结果记录到数据库；单次超过 100 只会提示结果集过大'"
+          @click="subscribeCurrent"
+        >
+          <span v-if="subBusy" class="spin" />
+          {{ subBusy ? '校验结果集…' : '＋ 设为策略订阅' }}
+        </button>
+        <span v-if="actionNote" class="wc-action-note" :class="{ err: actionNoteErr }">{{ actionNote }}</span>
       </div>
 
       <div class="wc-meta-row">
@@ -690,10 +905,137 @@ const errHint = computed(() => {
     </div>
 
     <KlineModal v-if="modal" :code="modal.code" :name="modal.name" @close="modal = null" />
+    </template>
+
+    <WencaiFavorites
+      v-else-if="subTab === 'favorites'"
+      :items="favorites"
+      :loading="favLoading"
+      :error="favErr"
+      @run="runFromFavorite"
+      @removed="onFavoriteRemoved"
+      @subscribed="onFavoriteSubscribed"
+      @refresh="reloadFavorites()"
+    />
+
+    <WencaiSubscriptions
+      v-else
+      :focus-id="focusSub?.id ?? null"
+      :focus-warning="focusSub?.warning || ''"
+      @count="onSubscriptionsCount"
+      @run-question="runFromFavorite"
+      @focus-consumed="focusSub = null"
+    />
   </div>
 </template>
 
 <style scoped>
+.wc-subnav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 4px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.wc-subnav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.wc-subnav button:hover {
+  color: var(--text);
+}
+.wc-subnav button.on {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.wc-subnav-count {
+  min-width: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 17px;
+  text-align: center;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.wc-format-warn {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #d99a1f 50%, var(--border));
+  background: color-mix(in srgb, #d99a1f 8%, transparent);
+  color: #e7ba66;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.wc-format-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.wc-format-title {
+  font-weight: 600;
+  color: #e5b45a;
+}
+.wc-format-fix {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.wc-format-item {
+  overflow-wrap: anywhere;
+}
+.wc-format-item + .wc-format-item {
+  margin-top: 3px;
+}
+.wc-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.wc-quick-row .sm {
+  font-size: 12px;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.wc-fav-toggle.on {
+  color: #e5b45a !important;
+  border-color: color-mix(in srgb, #d99a1f 55%, var(--border)) !important;
+  background: color-mix(in srgb, #d99a1f 10%, transparent);
+}
+.wc-action-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wc-action-note.err {
+  color: var(--down);
+}
 .wc-hero {
   position: relative;
   overflow: hidden;

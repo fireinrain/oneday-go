@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/jobs"
 )
@@ -73,5 +74,11 @@ func wireJobs(in *infra, w *moduleWiring) {
 	}
 	if w.runYear != nil {
 		addJob(jobs.BackfillWorker(in.store, w.runYear, nil))
+	}
+	if w.wencaiSvc != nil {
+		svc := w.wencaiSvc
+		addJob(jobs.WencaiSubscriptionJob(func(ctx context.Context, now time.Time) error {
+			return svc.RunDueSubscriptions(ctx, now)
+		}, nil))
 	}
 }

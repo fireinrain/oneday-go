@@ -15,6 +15,7 @@
 | 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；信号窗口缺 K 自动补拉（含空洞/信号日/80% 覆盖判定，K-041） |
 | 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；收益计算前缺 K 自动补拉 |
 | 问财选股（新增） | —（新增能力，非原系统） | `modules/wencai` + `handlers/wencai` | WencaiPick | 测试通过 | `POST /api/wencai/query`，`pick:run` 权限；基于 `github.com/fireinrain/wencai-go`；参数校验（问句≤200字/类型/页大小≤100）、30s 缓存、`Refresh` 强制回源、上游错误映射（403/429/401→友好提示）、按问财列元数据还原列顺序与单位；单测+真实接口联调通过；前端 `vue-tsc`/build 通过，未浏览器实测 |
+| 问财收藏 / 策略订阅 / 回测（新增） | —（新增能力，非原系统） | `modules/wencai`（favorites/subscriptions/performance/values）+ `store/wencai` + `handlers/wencai/collections` + `jobs/wencai` | `WencaiPick.vue` / `WencaiFavorites.vue` / `WencaiSubscriptions.vue` | 测试通过 | 迁移 `0003_wencai_subscriptions.sql`（4 表，含 pg/mysql 方言）；收藏与订阅按用户隔离；订阅创建试查 >100 只返回 422 不落库；每个交易日 15:40–23:55 自动运行并落库 picks；支持改名/启停/删除/立即运行/运行明细/入选 K 线与回测（至今涨跌幅、均收益、胜率、最佳最差）；单测+真实接口联调通过（含周末手动运行归属最近交易日修复）；前端 typecheck/build 通过，待浏览器人工验收 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
