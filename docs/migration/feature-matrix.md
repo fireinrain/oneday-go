@@ -14,6 +14,7 @@
 | 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 测试通过 | 9/9 套策略 + picker + `/pick` + pick-perf；回测由 `modules/backtest` 提供（缺 K 自动补抓见下） |
 | 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；信号窗口缺 K 自动补拉（含空洞/信号日/80% 覆盖判定，K-041） |
 | 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；收益计算前缺 K 自动补拉 |
+| 问财选股（新增） | —（新增能力，非原系统） | `modules/wencai` + `handlers/wencai` | WencaiPick | 测试通过 | `POST /api/wencai/query`，`pick:run` 权限；基于 `github.com/fireinrain/wencai-go`；参数校验（问句≤200字/类型/页大小≤100）、30s 缓存、`Refresh` 强制回源、上游错误映射（403/429/401→友好提示）、按问财列元数据还原列顺序与单位；单测+真实接口联调通过；前端 `vue-tsc`/build 通过，未浏览器实测 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
@@ -47,6 +48,7 @@
 | 数据管理页 | `views/DataManage.vue` | `web/src/views/DataManage.vue` | Data | 待测试 | 同上 |
 | 国家投资页 | `views/NationalTm.vue` | `web/src/views/NationalTm.vue` | NationalTM | 待测试 | 同上 |
 | 策略选股页 | `views/Picker.vue` | `web/src/views/Picker.vue` | Pick | 待测试 | 同上 |
+| 问财选股页签 | — | `web/src/views/WencaiPick.vue`（嵌入 Picker 第 4 个页签） | — | 待测试 | 自然语言提问、示例/最近查询（localStorage）、动态列+单位/亿万格式化、本页列头排序、分页、`+自选`、点击股票看日 K、缓存命中/强制刷新标识、`?tab=wencai` 直达；构建通过，待浏览器逐项验收 |
 | 复盘日记页 | `views/Diary.vue` | `web/src/views/Diary.vue` | Diary | 测试通过 | 浏览器实测：写日记落库并刷新列表 |
 | 每日报告页 | `views/Reports.vue` | `web/src/views/Reports.vue` | Reports | 测试通过 | 浏览器实测：切换报告正文 |
 | 玄学预测页 | `views/Xuanxue.vue` | `web/src/views/Xuanxue.vue` | Xuanxue | 测试通过 | 浏览器实测：六个接口 200、盘局渲染 |

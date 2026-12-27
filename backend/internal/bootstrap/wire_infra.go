@@ -28,6 +28,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/platform/tasks"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
+	libwencai "github.com/fireinrain/wencai-go/wencai"
 )
 
 // infra 是基础设施与外部行情源的装配结果。
@@ -67,6 +68,8 @@ type infra struct {
 	gateSource     *gate.Source
 	hithinkClient  *hithink.Client
 	thsWebSource   *thsweb.Source
+	// wencaiClient 为 nil 表示初始化失败（配置非法），问财接口会返回 503。
+	wencaiClient *libwencai.Client
 }
 
 // wireInfra 创建缓存、任务池、调度器、行情源与补线器。
@@ -113,5 +116,21 @@ func wireInfra(cfg *config.Config, log *slog.Logger, db *sql.DB, dataStore *stor
 	in.gateSource = gate.New(timeout)
 	in.hithinkClient = hithink.New(cfg.Hithink.APIKey, timeout)
 	in.thsWebSource = thsweb.New(timeout)
+
+	// 问财网页查询客户端：Cookie 仅来自配置/环境变量，不写日志。
+	wcOpts := libwencai.Options{
+		Cookie:             cfg.Wencai.Cookie,
+		ProxyURL:           cfg.Wencai.ProxyURL,
+		Timeout:            time.Duration(cfg.Wencai.TimeoutSec) * time.Second,
+		MinRequestInterval: time.Duration(cfg.Wencai.MinIntervalMS) * time.Millisecond,
+		MaxRetries:         cfg.Wencai.MaxRetries,
+		DisableRetries:     cfg.Wencai.MaxRetries == 0,
+		WarmupTTL:          10 * time.Minute,
+	}
+	if wc, err := libwencai.NewClient(wcOpts); err != nil {
+		in.log.Warn("问财客户端初始化失败，问财选股功能将不可用", "error", err)
+	} else {
+		in.wencaiClient = wc
+	}
 	return in
 }

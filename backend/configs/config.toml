@@ -86,6 +86,15 @@ max_retained_tasks = 1000     # 最多保留的任务记录数（只清理最旧
 # 留空时 /api/live/ths/* 返回 503。
 api_key = ""
 
+[wencai]
+# 同花顺问财网页查询（wencai-go）。匿名有时可查询，被要求登录时填浏览器会话 Cookie；
+# 属于敏感凭证，不要提交到仓库。也可用环境变量 WENCAI_COOKIE / WENCAI_PROXY_URL。
+cookie = ""
+proxy_url = ""
+timeout_sec = 25
+min_interval_ms = 500
+max_retries = 1
+
 [log]
 # 结构化日志：stdout 与文件并存。
 # stdout 交给容器日志采集（docker logs）；文件由程序自行按大小轮转留存。

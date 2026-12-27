@@ -28,6 +28,7 @@ type Config struct {
 	Reports   ReportsConfig   `toml:"reports"`
 	Scheduler SchedulerConfig `toml:"scheduler"`
 	Hithink   HithinkConfig   `toml:"hithink"`
+	Wencai    WencaiConfig    `toml:"wencai"`
 	Tasks     TasksConfig     `toml:"tasks"`
 	Auth      AuthConfig      `toml:"auth"`
 	Log       LogConfig       `toml:"log"`
@@ -106,6 +107,17 @@ type HithinkConfig struct {
 	APIKey string `toml:"api_key"`
 }
 
+// WencaiConfig 是同花顺问财网页查询（wencai-go）的客户端配置。
+// Cookie 属于敏感凭证，只能通过配置文件或 WENCAI_COOKIE 提供，不得提交到仓库，
+// 也不得写入日志。
+type WencaiConfig struct {
+	Cookie        string `toml:"cookie"`
+	ProxyURL      string `toml:"proxy_url"`
+	TimeoutSec    int    `toml:"timeout_sec"`
+	MinIntervalMS int    `toml:"min_interval_ms"`
+	MaxRetries    int    `toml:"max_retries"`
+}
+
 // SchedulerConfig 控制后台调度。
 type SchedulerConfig struct {
 	Enabled       bool `toml:"enabled"`
@@ -181,6 +193,11 @@ func Default() Config {
 			GitHubRepo:   "fireinrain/oneday-go",
 			GitHubBranch: "main",
 		},
+		Wencai: WencaiConfig{
+			TimeoutSec:    25,
+			MinIntervalMS: 500,
+			MaxRetries:    1,
+		},
 		Scheduler: SchedulerConfig{Enabled: true, JobTimeoutSec: 3600},
 		Tasks: TasksConfig{
 			Workers:          4,
@@ -250,6 +267,20 @@ func LoadFile(path string) (*Config, error) {
 	}
 
 	// 日志：目录默认跟随数据目录；文件大小与归档数做下限兜底。
+	// 问财客户端：超时与节流有下限兜底，避免对上游造成高频请求。
+	if cfg.Wencai.TimeoutSec <= 0 {
+		cfg.Wencai.TimeoutSec = 25
+	}
+	if cfg.Wencai.MinIntervalMS < 200 {
+		cfg.Wencai.MinIntervalMS = 200
+	}
+	if cfg.Wencai.MaxRetries < 0 {
+		cfg.Wencai.MaxRetries = 0
+	}
+	if cfg.Wencai.MaxRetries > 3 {
+		cfg.Wencai.MaxRetries = 3
+	}
+
 	if cfg.Log.Dir == "" && cfg.Data.Dir != "" {
 		cfg.Log.Dir = filepath.Join(cfg.Data.Dir, "logs")
 	}
@@ -321,6 +352,27 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("HITHINK_API_KEY"); v != "" {
 		cfg.Hithink.APIKey = v
+	}
+	if v := os.Getenv("WENCAI_COOKIE"); v != "" {
+		cfg.Wencai.Cookie = v
+	}
+	if v := os.Getenv("WENCAI_PROXY_URL"); v != "" {
+		cfg.Wencai.ProxyURL = v
+	}
+	if v := os.Getenv("WENCAI_TIMEOUT_SEC"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Wencai.TimeoutSec = n
+		}
+	}
+	if v := os.Getenv("WENCAI_MIN_INTERVAL_MS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Wencai.MinIntervalMS = n
+		}
+	}
+	if v := os.Getenv("WENCAI_MAX_RETRIES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Wencai.MaxRetries = n
+		}
 	}
 	if v := os.Getenv("SCHEDULER_ENABLED"); v != "" {
 		switch strings.ToLower(v) {

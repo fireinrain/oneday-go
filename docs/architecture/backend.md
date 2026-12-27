@@ -113,8 +113,12 @@ Service → Handler → 路由 → 测试 → 行为对照。
 环境变量 > `configs/config.toml` > 默认值。关键变量：
 `FFS_CONFIG`、`SERVER_ADDR`、`STOCK_DATA_DIR`、`STOCK_DATABASE_URL`、
 `ADMIN_EMAIL`、`ADMIN_PASSWORD`、`CORS_ALLOW_ORIGINS`、`TDX_ADDR`、
-`HITHINK_API_KEY`、`LOG_LEVEL`、`LOG_FORMAT`、`LOG_FILE_ENABLED`、`LOG_DIR`、
+`HITHINK_API_KEY`、`WENCAI_COOKIE`、`WENCAI_PROXY_URL`、`WENCAI_TIMEOUT_SEC`、
+`WENCAI_MIN_INTERVAL_MS`、`WENCAI_MAX_RETRIES`、`LOG_LEVEL`、`LOG_FORMAT`、`LOG_FILE_ENABLED`、`LOG_DIR`、
 `LOG_MAX_SIZE_MB`、`LOG_MAX_BACKUPS`。
+
+> 问财（wencai-go）为网页端接口客户端：默认匿名可查，被要求登录或触发访问限制时需提供
+> `WENCAI_COOKIE`（浏览器复制）或 `WENCAI_PROXY_URL`。Cookie 属于敏感凭证，只从配置/环境变量读取，不写日志、不入库。
 
 ## 日志
 

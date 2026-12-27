@@ -745,3 +745,39 @@ trading days: 243 (last 20261223)
 ### 备注
 
 - 本轮仅处理第 14 条，第 12、13、15 条不动；改动未提交。
+
+
+## 2026-12-27（第一百三十四轮：新增「问财选股」页签）
+
+### 已完成
+
+- 后端新增 `internal/modules/wencai` + `internal/transport/http/handlers/wencai`：
+  - 引入 `github.com/fireinrain/wencai-go v0.0.0-20261224173233-758ac1a7e7ab`（网页端问财查询客户端）；
+  - `POST /api/wencai/query`（`pick:run` 权限）：入参 `{question, query_type?, page?, per_page?, sort_key?, sort_order?, refresh?}`；
+    返回 `{question, query_type, columns[], rows[], row_count, page, per_page, page_count, pages_fetched, cached, fetched_at}`；
+  - 问句归一化与校验（≤200 字、类型仅 stock/zhishu/fund、per_page≤100、sort 方向校验）；
+  - 30s Redis 短缓存（按问句/类型/页/排序生成 key，`refresh=true` 跳过读取并回写）；上游 `ErrNoRows` 视为空结果；
+  - 错误映射：ErrAntiBot/HTTP 401/403/429 → 429 友好提示（提示配置 `WENCAI_COOKIE`），5xx/未知 → 502，BusinessError → 422，ResponseError → 502；原始错误只进日志；
+  - 从 `Result.Components[].data.columns` 还原列顺序/标题/单位/类型，缺失键排序补齐；
+  - 配置：`WencaiConfig`（cookie/proxy_url/timeout_sec/min_interval_ms/max_retries）+ 环境变量 `WENCAI_COOKIE`、`WENCAI_PROXY_URL`、`WENCAI_TIMEOUT_SEC`、`WENCAI_MIN_INTERVAL_MS`、`WENCAI_MAX_RETRIES`，`configs/config.toml` 增加 `[wencai]` 示例；bootstrap 装配客户端（初始化失败仅告警，接口返回 503）。
+- 前端：
+  - `web/src/api/index.ts` 新增 `WencaiColumn`/`WencaiQueryRequest`/`WencaiQueryResult` 与 `api.wencaiQuery(body, signal)`；
+  - 新增 `web/src/views/WencaiPick.vue`：自然语言输入框（字数计数/Enter 提交/清空）、A股/指数/基金分段选择、示例问题、最近查询（localStorage 最多 8 条）、首次引导、骨架加载、错误提示（含 Cookie 配置指引）、结果摘要（总数/类型/缓存命中/数据时间/强制刷新）、动态列（日期列拆分显示、单位标注、金额自动亿/万、百分比涨跌色、长文本截断+悬停）、点击列头本页排序、分页（首页/上一页/下一页/末页、每页 20/50/100）、`+自选/已自选`、点击股票名打开日 K 弹窗、空结果状态、请求取消（切查询/卸载时 abort）；
+  - `Picker.vue` 在「选股回测」之后新增「问财选股」页签（第 4 个），支持 `?tab=wencai` 直达。
+- 单测：`modules/wencai/service_test.go`（校验、归一化、列顺序、排序/分页参数、Redis 缓存与 Refresh、ErrNoRows、nil 客户端、错误映射、非表格列兜底）、`handlers/wencai/handler_test.go`（成功信封与校验错误）。
+- 文档：`docs/architecture/backend.md` 环境变量说明、`docs/migration/feature-matrix.md` 新增两行。
+
+### 验证
+
+- 后端：`gofmt -l internal` 无输出；`go vet ./...`、`go build ./...`、`go test ./...` 通过（含 `archtest`）。
+- 前端：`npm run build`（`vue-tsc -b && vite build`）通过。
+- 真实接口联调（临时 SQLite + 禁用调度/缓存，`127.0.0.1:18080`）：
+  - 未登录 → 401；空问句 → 422 + 校验提示；
+  - 「今日涨停，非ST，封单额大于1亿」per_page=5 → 6 条/2 页，第 2 页 1 条，列含单位与日期后缀，数值格式正常；
+  - 「主力资金净流入前20名，非ST」→ 20 条；「今日上涨的指数」query_type=zhishu → 60 条，列顺序为指数代码/简称等。
+- 联调后已停止临时服务并删除临时目录；未在浏览器中人工点击验收。
+
+### 备注
+
+- 匿名访问问财当日可用；若后续被要求登录或限流，按错误提示配置 `WENCAI_COOKIE` / `WENCAI_PROXY_URL` 即可。
+- 本轮改动未提交。

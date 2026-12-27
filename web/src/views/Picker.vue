@@ -12,6 +12,7 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import Backtest from './Backtest.vue'
+import WencaiPick from './WencaiPick.vue'
 
 const COMBOS: PerfCombo[] = ['r_oo', 'r_oc', 'r_co', 'r_cc']
 
@@ -30,15 +31,19 @@ const modal = ref<{ code: string; name: string } | null>(null)
 const emModal = ref<{ code: string; name: string } | null>(null)
 const wl = useWatchlistToggle()
 
-// 旧的 /backtest 独立路由已并入本页，书签跳转用 ?tab=backtest 直达回测页签
+// 旧的 /backtest 独立路由已并入本页，书签跳转用 ?tab=backtest 直达回测页签；
+// 问财选股同样支持 ?tab=wencai 直达。
+type PickerTab = 'pick' | 'history' | 'backtest' | 'wencai'
 const route = useRoute()
-const tab = ref<'pick' | 'history' | 'backtest'>(
-  route.query.tab === 'backtest' ? 'backtest' : 'pick'
-)
+function tabFromQuery(v: unknown): PickerTab | '' {
+  return v === 'backtest' || v === 'wencai' || v === 'history' ? (v as PickerTab) : ''
+}
+const tab = ref<PickerTab>(tabFromQuery(route.query.tab) || 'pick')
 // 从旧 /backtest 重定向过来时 query 带 tab；再点侧边栏「策略选股」回到干净 /pick 时退回首签
 watch(() => route.query.tab, (v) => {
-  if (v === 'backtest') tab.value = 'backtest'
-  else if (tab.value === 'backtest') tab.value = 'pick'
+  const target = tabFromQuery(v)
+  if (target) tab.value = target
+  else if (tab.value === 'backtest' || tab.value === 'wencai') tab.value = 'pick'
 })
 
 // ---- 策略选股历史（T+1：信号日 T → T+1 买 → T+2 卖，毛收益）----
@@ -465,6 +470,7 @@ async function copyPlan() {
         策略选股历史
       </button>
       <button :class="{ on: tab === 'backtest' }" @click="tab = 'backtest'">选股回测</button>
+      <button :class="{ on: tab === 'wencai' }" @click="tab = 'wencai'">问财选股</button>
     </div>
 
     <template v-if="tab === 'pick'">
@@ -890,6 +896,9 @@ async function copyPlan() {
         </div>
       </div>
     </template>
+
+    <!-- 问财选股：自然语言选股（wencai-go），位于选股回测之后 -->
+    <WencaiPick v-else-if="tab === 'wencai'" />
 
     <!-- 选股回测：原独立页面，现作为本页第三个页签 -->
     <Backtest v-else />

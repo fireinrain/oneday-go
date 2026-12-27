@@ -170,6 +170,44 @@ export interface PickSubmitResult {
   status: 'running'
 }
 
+
+// ---- 问财选股（wencai-go）----
+export type WencaiQueryType = 'stock' | 'zhishu' | 'fund'
+
+export interface WencaiColumn {
+  key: string
+  title?: string
+  unit?: string
+  type?: string
+  label?: string
+}
+
+export interface WencaiQueryRequest {
+  question: string
+  query_type?: WencaiQueryType
+  page?: number
+  per_page?: number
+  sort_key?: string
+  sort_order?: 'asc' | 'desc'
+  refresh?: boolean
+}
+
+export interface WencaiQueryResult {
+  question: string
+  query_type: WencaiQueryType
+  columns: WencaiColumn[]
+  rows: Record<string, unknown>[]
+  row_count: number
+  page: number
+  per_page: number
+  page_count: number
+  pages_fetched: number
+  sort_key?: string
+  sort_order?: string
+  cached: boolean
+  fetched_at: string
+}
+
 // 策略选股次日收益统计（T+1 口径：信号日 T → T+1 买 → T+2 卖，毛收益）
 export type PerfCombo = 'r_oo' | 'r_oc' | 'r_co' | 'r_cc'
 
@@ -1549,6 +1587,8 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   sector: (params: { date?: string; start?: string; end?: string }) =>
     http.get('/api/review/sector', { params }).then((r) => r.data),
   strategies: () => http.get('/api/strategies').then((r) => r.data.strategies),
+  wencaiQuery: (body: WencaiQueryRequest, signal?: AbortSignal) =>
+    http.post('/api/wencai/query', body, { signal }).then((r) => r.data as WencaiQueryResult),
   pick: (body: any) => http.post('/api/pick', body).then((r) => r.data as PickSubmitResult),
   pickTask: (id: string) =>
     http.get(`/api/pick/task/${id}`).then((r) => r.data as PickTaskResult),

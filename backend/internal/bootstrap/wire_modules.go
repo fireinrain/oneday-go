@@ -32,6 +32,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/modules/track"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/usmarket"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/watchlist"
+	wencaimod "github.com/fireinrain/oneday-go/backend/internal/modules/wencai"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/xuanxue"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/zengzt"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
@@ -63,6 +64,7 @@ import (
 	trackh "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/track"
 	usmarketh "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/usmarket"
 	watchlisth "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/watchlist"
+	wencaih "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/wencai"
 	xuanxueh "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/xuanxue"
 	zengzth "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/zengzt"
 )
@@ -635,6 +637,15 @@ func wireModules(in *infra) *moduleWiring {
 	}
 	w.mount(func(api *echo.Group) {
 		strategyh.Register(api, strategyh.NewHandler(strategymod.NewService(in.store).WithKlineEnsurer(klineFill.Ensure), in.tasks), strategiesMW...)
+	})
+	// 问财选股：wencai-go 客户端；未初始化时服务返回 503。
+	var wencaiQ wencaimod.Querier
+	if in.wencaiClient != nil {
+		wencaiQ = in.wencaiClient
+	}
+	wencaiSvc := wencaimod.NewService(wencaiQ, in.cache)
+	w.mount(func(api *echo.Group) {
+		wencaih.Register(api, wencaih.NewHandler(wencaiSvc), strategiesMW...)
 	})
 	w.mount(func(api *echo.Group) {
 		backtesth.Register(api, backtesth.NewHandler(backtest.NewService(in.store).
