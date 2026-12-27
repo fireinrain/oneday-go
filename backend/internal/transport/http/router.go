@@ -97,5 +97,9 @@ func isPublicAPIPath(path string) bool {
 		"/api/auth/login", "/api/auth/logout", "/api/auth/me":
 		return true
 	}
+	// 全网热度列表代理由 iframe 直接加载，子资源请求不会携带 Authorization。
+	if path == "/api/hot-rank/heat-list" || strings.HasPrefix(path, "/api/hot-rank/heat-proxy/") {
+		return true
+	}
 	return false
 }

@@ -307,3 +307,23 @@ func TestCORSConfigured(t *testing.T) {
 		t.Fatalf("未授权来源 = %q", got)
 	}
 }
+
+func TestHeatListProxyPathsArePublic(t *testing.T) {
+	for _, path := range []string{
+		"/api/hot-rank/heat-list",
+		"/api/hot-rank/heat-proxy/companys/api-proxy.php",
+		"/api/hot-rank/heat-proxy/js/app.js",
+	} {
+		if !isPublicAPIPath(path) {
+			t.Errorf("%s should be public for iframe loading", path)
+		}
+	}
+	for _, path := range []string{
+		"/api/hot-rank/live",
+		"/api/hot-rank/heat-list-other",
+	} {
+		if isPublicAPIPath(path) {
+			t.Errorf("%s should stay protected", path)
+		}
+	}
+}

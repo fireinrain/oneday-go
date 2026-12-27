@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -322,8 +323,21 @@ func wireModules(in *infra) *moduleWiring {
 		if in.auth != nil {
 			captureMW = append(captureMW, authh.RequirePermission(in.auth, auth.PermDataWrite))
 		}
+		heatListClient := &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if req.URL.Host != "wzslinker.top" {
+					return fmt.Errorf("blocked redirect to %s", req.URL.Host)
+				}
+				return nil
+			},
+		}
 		w.mount(func(api *echo.Group) {
 			hotrankh.Register(api, hotrankh.NewHandler(hotSvc), captureMW...)
+			hotrankh.RegisterHeatListProxy(api, hotrankh.NewHeatListProxy(heatListClient))
 		})
 
 		watchlistQuotes := func(ctx context.Context, codes []string) (map[string]watchlist.Quote, error) {
