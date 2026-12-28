@@ -4,6 +4,7 @@ import { api, type HotRankLive, type HotRankRow, type HotRankSource } from '../a
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { useDialog } from '../composables/useDialog'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette, useTheme } from '../theme'
@@ -25,6 +26,7 @@ const trendSource = ref('ths')
 const trendData = ref<{ time: string; rank: number | null; rate: number | null }[]>([])
 const trendModal = ref(false)
 const modal = ref<{ code: string; name: string } | null>(null)
+const { dialogRef: trendDialogRef } = useDialog(() => trendModal.value, { onClose: () => closeTrend() })
 
 
 // ---- 自选（热榜侧快捷关注，完整列表在 自选观察 页面）----
@@ -628,7 +630,7 @@ usePoll(silentRefresh, { interval: 5 * 60_000, mode: 'interval', immediate: fals
     </template>
 
     <div v-if="trendModal" class="kline-modal" @click.self="closeTrend">
-      <div class="kline-box">
+      <div ref="trendDialogRef" class="kline-box" role="dialog" aria-modal="true" :aria-label="`${trendLabel} 近 12 日热度演化`" tabindex="-1">
         <div class="flex between center mb16">
           <h3 style="margin: 0">
             {{ trendLabel }} 近 12 日热度演化

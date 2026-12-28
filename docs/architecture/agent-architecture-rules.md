@@ -33,6 +33,6 @@
 | 12 Cron Context | `backend/internal/jobs/cron.go`、`backend/internal/config/config.go` |
 | 13 Singleflight | `backend/internal/platform/cache/cache.go` |
 | 14 行情来源 | `backend/internal/platform/marketdata/coordinator.go`、`docs/architecture/marketdata-capabilities.md` |
-| 16 不改变契约 | `go test ./...`（50 个测试包） |
+| 16 不改变契约 | `go test ./...`（含 OpenAPI 契约与路由权限矩阵；测试包数量以实际输出为准） |
 | 17 分阶段提交 | `docs/migration/progress.md` |
 | 静态守卫 | `backend/internal/archtest/arch_test.go`（当前白名单 0 项） |

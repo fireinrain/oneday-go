@@ -79,26 +79,38 @@ func buildOpenAPI(e *echo.Echo) []byte {
 		tag := tagOfPath(path)
 		tags[tag] = true
 
+		access := routeAccessFor(method, r.Path)
+		desc := "认证：" + accessDescription(access) + "。"
 		op := map[string]any{
-			"tags":        []string{tag},
-			"summary":     method + " " + r.Path,
-			"operationId": operationID(method, path),
-			"responses":   responsesFor(method, r.Path),
+			"tags":                  []string{tag},
+			"summary":               method + " " + r.Path,
+			"description":           desc,
+			"operationId":           operationID(method, path),
+			"x-required-permission": access.Permission,
+			"responses":             responsesFor(method, r.Path),
+		}
+		if access.OptionalPermission != "" {
+			op["x-optional-permission"] = access.OptionalPermission
 		}
 		if params := pathParameters(r.Path); len(params) > 0 {
 			op["parameters"] = params
 		}
-		if !isPublicAPIPath(r.Path) {
-			op["security"] = []map[string][]string{{"bearerAuth": {}}}
+		if access.Permission != "public" {
+			op["security"] = []map[string][]string{
+				{"cookieAuth": {}},
+				{"bearerAuth": {}},
+			}
 		}
-		if method == "POST" || method == "PUT" || method == "PATCH" {
-			op["requestBody"] = map[string]any{
-				"required": false,
-				"content": map[string]any{
-					"application/json": map[string]any{
-						"schema": map[string]any{"type": "object"},
+		if method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE" {
+			if ref := requestSchemaFor(method, r.Path); ref != "" {
+				op["requestBody"] = map[string]any{
+					"required": true,
+					"content": map[string]any{
+						"application/json": map[string]any{
+							"schema": map[string]any{"$ref": ref},
+						},
 					},
-				},
+				}
 			}
 		}
 		if paths[path] == nil {
@@ -121,7 +133,7 @@ func buildOpenAPI(e *echo.Echo) []byte {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title":       apiDocsTitle,
-			"description": "日盈一个点 · A 股复盘与选股回测系统 API。所有 /api/* 接口（除健康检查、登录流程与本文档端点）都需要登录：浏览器使用登录接口下发的 HttpOnly 会话 Cookie（写请求需同源 Origin/Referer 防 CSRF）；API 客户端也可在 Authorization 头中携带 Bearer token。统一响应信封：{code, message, data}。",
+			"description": "日盈一个点 · A 股复盘与选股回测系统 API。所有 /api/* 接口（除健康检查、登录流程与本文档端点）都需要登录：浏览器使用登录接口下发的 HttpOnly 会话 Cookie（写请求需同源 Origin/Referer 防 CSRF）；API 客户端也可在 Authorization 头中携带 Bearer token。统一成功响应信封为 {code, message, data}，失败响应额外携带 request_id；分页 data 为 {items, pagination}。各接口的权限点见 operation 上的 x-required-permission；完整契约以仓库 docs/api/openapi.yaml 为准，本端点由同一生成器输出。",
 			"version":     apiDocsVersion,
 		},
 		"servers": []map[string]string{{"url": "/"}},
@@ -129,23 +141,20 @@ func buildOpenAPI(e *echo.Echo) []byte {
 		"paths":   paths,
 		"components": map[string]any{
 			"securitySchemes": map[string]any{
+				"cookieAuth": map[string]any{
+					"type":        "apiKey",
+					"in":          "cookie",
+					"name":        "ffs_session",
+					"description": "浏览器登录会话：POST /api/auth/login 成功后将 token 写入 HttpOnly Cookie，响应体不返回 token。写请求还需要同源 Origin/Referer（或显式允许的 CORS 来源）通过 CSRF 校验。",
+				},
 				"bearerAuth": map[string]any{
 					"type":         "http",
 					"scheme":       "bearer",
 					"bearerFormat": "token",
-					"description":  "POST /api/auth/login 返回的 token",
+					"description":  "API 客户端可选认证方式：Authorization: Bearer <session token>（会话 token 由登录接口写入 HttpOnly Cookie，不在响应体返回；测试/脚本可直接使用）。",
 				},
 			},
-			"schemas": map[string]any{
-				"Envelope": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"code":    map[string]any{"type": "integer"},
-						"message": map[string]any{"type": "string"},
-						"data":    map[string]any{},
-					},
-				},
-			},
+			"schemas": openAPISchemas(),
 		},
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")
@@ -216,22 +225,50 @@ func operationID(method, path string) string {
 	return b.String()
 }
 
+func accessDescription(access routeAccess) string {
+	switch access.Permission {
+	case "public":
+		return "公开，无需登录"
+	case "authenticated":
+		if access.OptionalPermission != "" {
+			return "需要登录；拥有 " + access.OptionalPermission + " 时启用额外写操作（如补抓）"
+		}
+		return "需要登录，无额外权限点"
+	default:
+		return "需要登录且具备权限点 " + access.Permission
+	}
+}
+
+func errorResponse(desc string) map[string]any {
+	return map[string]any{
+		"description": desc,
+		"content": map[string]any{
+			"application/json": map[string]any{
+				"schema": map[string]any{"$ref": "#/components/schemas/ErrorEnvelope"},
+			},
+		},
+	}
+}
+
 func responsesFor(method, path string) map[string]any {
 	ok := map[string]any{
-		"description": "成功",
+		"description": "成功（统一信封 {code:0, message, data}）",
 		"content": map[string]any{
 			"application/json": map[string]any{
 				"schema": map[string]any{"$ref": "#/components/schemas/Envelope"},
 			},
 		},
 	}
-	out := map[string]any{"200": ok}
-	if !isPublicAPIPath(path) {
-		out["401"] = map[string]any{"description": "需要登录"}
-		out["403"] = map[string]any{"description": "权限不足"}
+	out := map[string]any{
+		"200": ok,
+		"400": errorResponse("参数错误或请求体格式错误"),
 	}
-	out["422"] = map[string]any{"description": "参数校验失败"}
-	out["429"] = map[string]any{"description": "请求过于频繁或任务队列已满"}
-	out["503"] = map[string]any{"description": "依赖不可用或服务正在关闭"}
+	if !isPublicAPIPath(path) {
+		out["401"] = errorResponse("未登录或会话失效")
+		out["403"] = errorResponse("权限不足")
+	}
+	out["422"] = errorResponse("参数校验失败")
+	out["429"] = errorResponse("请求过于频繁或任务队列已满")
+	out["503"] = errorResponse("依赖不可用或服务正在关闭")
 	return out
 }

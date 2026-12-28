@@ -165,8 +165,12 @@ type PortfolioCorporateAction struct {
 }
 
 // ApplyPortfolioCorporateAction 在一个事务里幂等应用一条公司行动：
-// 检查 (portfolio_id, code, ex_date) 是否已入账 -> 更新持仓 -> 更新组合现金/已实现 -> 写账本。
+// 先抢占账本唯一键 (portfolio_id, code, ex_date) -> 更新持仓 -> 更新组合现金/已实现。
 // 返回 false 表示该事件此前已处理（重复调用不会二次加股/加现金）。
+//
+// 先写账本再更新关联行，既避免“先查后写”在 SQLite 并发下升级写锁触发 SQLITE_BUSY，
+// 也让 PostgreSQL / MySQL 在并发入账时通过唯一键并发控制只放行一个事务；
+// 后续任一步失败会整体回滚，包括刚插入的账本记录。
 func (s *Store) ApplyPortfolioCorporateAction(ctx context.Context, act PortfolioCorporateAction) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -174,14 +178,26 @@ func (s *Store) ApplyPortfolioCorporateAction(ctx context.Context, act Portfolio
 	}
 	defer rollbackTx(tx)
 
-	var exists int
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM portfolio_corporate_action
-		 WHERE portfolio_id = ? AND code = ? AND ex_date = ?`,
-		act.PortfolioID, act.Code, act.ExDate).Scan(&exists); err != nil {
+	claim, err := tx.ExecContext(ctx,
+		`INSERT INTO portfolio_corporate_action(
+		   portfolio_id, code, name, ex_date, fenhong, peigujia, songzhuangu, peigu,
+		   shares_before, shares_delta, cash_delta, dividend_cash,
+		   avg_cost_before, avg_cost_after, status, note, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) `+
+			s.Dialect().UpsertSuffix([]string{"portfolio_id", "code", "ex_date"}, nil),
+		act.PortfolioID, act.Code, act.Name, act.ExDate,
+		act.Fenhong, act.Peigujia, act.Songzhuangu, act.Peigu,
+		act.SharesBefore, act.SharesDelta, act.CashDelta, act.DividendCash,
+		act.AvgCostBefore, act.AvgCostAfter, act.Status, act.Note,
+		s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"))
+	if err != nil {
 		return false, err
 	}
-	if exists > 0 {
+	affected, err := claim.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected == 0 {
 		return false, nil
 	}
 	if act.PositionChanged {
@@ -206,19 +222,6 @@ func (s *Store) ApplyPortfolioCorporateAction(ctx context.Context, act Portfolio
 			s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"), act.PortfolioID); err != nil {
 			return false, err
 		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO portfolio_corporate_action(
-		   portfolio_id, code, name, ex_date, fenhong, peigujia, songzhuangu, peigu,
-		   shares_before, shares_delta, cash_delta, dividend_cash,
-		   avg_cost_before, avg_cost_after, status, note, created_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		act.PortfolioID, act.Code, act.Name, act.ExDate,
-		act.Fenhong, act.Peigujia, act.Songzhuangu, act.Peigu,
-		act.SharesBefore, act.SharesDelta, act.CashDelta, act.DividendCash,
-		act.AvgCostBefore, act.AvgCostAfter, act.Status, act.Note,
-		s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")); err != nil {
-		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

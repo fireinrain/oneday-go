@@ -553,7 +553,7 @@ onMounted(async () => {
                 placeholder="搜索股票名 / 代码"
                 title="本地筛选当前异动消息，不重新请求"
               />
-              <button v-if="chQuery" class="ch-search-clear" title="清空搜索" @click="chQuery = ''">×</button>
+              <button v-if="chQuery" class="ch-search-clear" title="清空搜索" aria-label="清空搜索" @click="chQuery = ''">×</button>
             </div>
           </div>
           <div class="flex center" style="gap: 6px">

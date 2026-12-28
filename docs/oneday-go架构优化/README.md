@@ -1,5 +1,10 @@
 # OneDayGo 架构优化与渐进式重构实施方案
 
+> **实施状态（2026-12-28）**：本目录是 2026-12-24 架构优化的方案、ADR 与当时基线，Phase 0~7 已实施。
+> 文中的路径、计数与待办属于当时快照；当前实现以 [`../architecture/overview.md`](../architecture/overview.md)、
+> [`../architecture/backend.md`](../architecture/backend.md) 与 [`../migration/status.md`](../migration/status.md) 为准。
+
+
 > 版本：1.0  
 > 评估基线：GitHub `fireinrain/onedaygo` 的 `main` 分支，2026-12-24 可见源码与文档  
 > 目标：供项目维护者与 OpenCode 等 AI 编程 Agent 分阶段执行；不是要求一次性重写。

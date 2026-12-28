@@ -3,8 +3,9 @@
 //
 // 这里只做「展示与操作」——判定、去重、存储全部在 `src/alerts/localAlerts.ts`。
 // 组件同时挂在 App.vue 上，所以任何页面都能收到未读红点、提示音与桌面通知。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { can } from '../auth'
+import { useDialog } from '../composables/useDialog'
 import {
   ackAll as ackAllLocal,
   clearEvents,
@@ -180,16 +181,9 @@ async function manualScan(): Promise<void> {
     : `已检查 ${r.checked} 只（${r.rules} 条启用条件），触发 ${r.fired} 条`
 }
 
-let closeOnEsc: ((e: KeyboardEvent) => void) | null = null
+const { dialogRef: panelRef } = useDialog(open, { onClose: () => { open.value = false } })
 onMounted(() => {
   if (typeof Notification !== 'undefined') notifyPerm.value = notifyPermission()
-  closeOnEsc = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') open.value = false
-  }
-  window.addEventListener('keydown', closeOnEsc)
-})
-onBeforeUnmount(() => {
-  if (closeOnEsc) window.removeEventListener('keydown', closeOnEsc)
 })
 </script>
 
@@ -208,7 +202,7 @@ onBeforeUnmount(() => {
     </button>
 
     <div v-if="open" class="ac-mask" @click.self="open = false">
-      <div class="ac-panel">
+      <div ref="panelRef" class="ac-panel" role="dialog" aria-modal="true" aria-label="预警中心" tabindex="-1">
         <div class="ac-head">
           <div>
             <div class="ac-title">预警中心</div>
@@ -220,7 +214,7 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
-          <button class="ghost ac-close" @click="open = false">✕</button>
+          <button class="ghost ac-close" aria-label="关闭预警中心" @click="open = false">✕</button>
         </div>
 
         <div class="ac-actions">

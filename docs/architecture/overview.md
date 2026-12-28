@@ -6,7 +6,7 @@
 用 Vue 3 + TypeScript 重建前端，形成可独立运行、测试、部署与长期维护的
 前后端分离系统。
 
-## 当前形态（2026-12-24 架构优化后）
+## 当前形态（2026-12-28）
 
 ```text
 cmd/server/main.go
@@ -15,15 +15,15 @@ cmd/server/main.go
 internal/bootstrap（唯一 Composition Root）
   ├── wire_database.go   打开 SQLite / PostgreSQL / MySQL 并迁移
   ├── wire_infra.go      Cache、Tasks、CronScheduler、tdx 及全部行情源、klinefill
-  ├── wire_modules.go    25 个业务模块的 Service / Handler → []http.RouteMount
-  ├── wire_jobs.go       7 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill）
+  ├── wire_modules.go    27 个业务模块的 Service / Handler → []http.RouteMount
+  ├── wire_jobs.go       8 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill / wencai-subscriptions）
   └── wire_http.go       NewRouter（只处理 HTTP） + NewServer
         │
         ▼
 internal/transport/http  中间件、认证门禁、健康检查、挂载 RouteMount、SPA 兜底
         │
         ▼
-internal/modules/*       业务规则（Review 已依赖自身 ports.Repository）
+internal/modules/*       业务规则（22 个模块通过 ports.go 定义消费方接口）
         │
         ▼
 internal/store + platform/*  数据库 / 缓存 / 任务池 / 行情源
@@ -102,6 +102,11 @@ HTTP ──────►│ transport/http (Echo v5)     │  路由、中间�
 Vue 3 + TypeScript + Vite + Vue Router，Pinia 仅在确有跨页面共享状态时引入。
 页面、组件、composables、API 模块、stores 职责分离；所有请求经统一 API 客户端。
 
+### 弹窗与错误提示约定
+
+- 所有自定义弹窗/抽屉通过 `composables/useDialog.ts` 统一管理：弹窗栈保证仅栈顶响应 Esc/Tab，Tab 焦点圈定，打开聚焦/关闭归还触发元素，卸载自动解绑；局部输入需自行处理 Esc 时标记 `data-esc-local`。
+- `api/error.ts` 的 `describeApiError` / `safeServerMessage` 统一生成可展示错误：5xx 一律使用稳定文案（可附合法 `request_id`），4xx 仅接受清洗后的短业务提示；`api/index.ts` 不再向组件透传原始 `response`，页面不得直接读取后端 `message`。
+
 ### API 客户端：401 与超时策略
 
 - 登录态在 HttpOnly Cookie 中，前端 `auth.ts` 不缓存 token；首次导航与挂载通过 `/api/auth/me` 校验并刷新角色/权限。
@@ -113,5 +118,5 @@ Vue 3 + TypeScript + Vite + Vue Router，Pinia 仅在确有跨页面共享状态
 ### 生命周期与清理约定
 
 - 页面定时器/轮询必须在卸载时停止：普通周期数据用 `usePoll`（自带可见性暂停与卸载清理）；后台任务轮询统一用 `pollTask` + `AbortController`（`useAbortOnUnmount` 或组件 `onBeforeUnmount` abort），不再手写裸 `setInterval` 轮询。`NationalTm` 的同步/修复任务轮询已迁移为 `pollTask`，卸载时 abort 并阻止在途响应回写。
-- 全局监听（`window`/`document`）用命名函数成对注册/移除，放在 `onMounted`/`onBeforeUnmount` 或 `onUnmounted`；`App.vue` 卸载时同时清理时钟、交易日轮询、全屏监听与预警引擎（`stopAlertEngine` 移除其 `storage`/`visibilitychange` 监听和定时器）。
+- 全局监听（`window`/`document`）用命名函数成对注册/移除，放在 `onMounted`/`onBeforeUnmount` 或 `onUnmounted`；`App.vue` 卸载时同时清理时钟、交易日每日状态定时器、全屏监听与预警引擎（`stopAlertEngine` 移除其 `storage`/`visibilitychange` 监听和定时器）。交易日状态在 `localStorage` 按东八区自然日缓存，成功获取后当天不再请求 `/api/trading-day`，仅在零点后或首次失败重试时刷新。
 - 防抖/延迟定时器与异步回调均需在卸载时 `clearTimeout` 并以 `disposed` 标志阻止回调创建新轮询或触发下载（`Portfolio`、`Watchlist`、`HotRank`、`Picker`、`TradeDatePicker`、`DataManage` 已按此收口）。

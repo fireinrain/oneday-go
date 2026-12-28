@@ -5,6 +5,7 @@ import EChart from './EChart.vue'
 import { usePalette } from '../theme'
 import { limitUpOf, limitUpPrice, type LimitUpInfo } from '../utils/limitUp'
 import { openEmKline } from '../klineSwitch'
+import { useDialog } from '../composables/useDialog'
 
 const props = defineProps<{
   code: string
@@ -18,6 +19,7 @@ const props = defineProps<{
   wide?: boolean
 }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
+const { dialogRef } = useDialog(true, { onClose: () => emit('close') })
 
 /** 切换到东方财富 iframe：先关闭自己，再由全局 Host 打开东财弹窗。 */
 function switchToEastmoney() {
@@ -413,7 +415,7 @@ const option = computed(() => {
 
 <template>
   <div class="kline-modal" @click.self="emit('close')">
-    <div class="kline-box kline-chart-box" :class="{ wide }">
+    <div ref="dialogRef" class="kline-box kline-chart-box" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="`${code} ${name || ''} 日线图`" tabindex="-1">
       <div class="flex between center mb16">
         <h3 style="margin: 0">
           {{ code }} <span class="muted">{{ name }}</span> · 日线

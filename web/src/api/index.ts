@@ -1,4 +1,7 @@
 import axios from 'axios'
+import { describeApiError } from './error'
+
+export { describeApiError, safeServerMessage } from './error'
 
 // 普通查询默认 30s；后端 write_timeout_sec=60，避免前端 5 分钟盲等。
 // 仅有明确同步长耗时的接口单独放宽（长任务仍应优先走任务轮询）。
@@ -45,11 +48,17 @@ http.interceptors.response.use(
     if (status === 401 && shouldHandleUnauthorized(url)) {
       unauthorizedHandler?.(err)
     }
-    const body = err?.response?.data
-    const detail = (typeof body === 'string' ? body : body?.message || body?.detail) || err?.message
-    const error = new Error(detail || '网络请求失败') as Error & { response?: unknown; status?: number }
-    error.response = err?.response
-    error.status = status
+    // 不把原始 response/上游错误直接透传给页面；页面只展示安全的 message。
+    // 5xx 使用固定文案（可附 request_id），4xx 仅接受短业务提示，网络/超时统一兜底。
+    const safe = describeApiError(err)
+    const error = new Error(safe.message) as Error & {
+      status?: number
+      requestId?: string
+      canceled?: boolean
+    }
+    error.status = safe.status ?? status
+    if (safe.requestId) error.requestId = safe.requestId
+    if (safe.canceled) error.canceled = true
     return Promise.reject(error)
   }
 )

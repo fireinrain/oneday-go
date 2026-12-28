@@ -521,7 +521,8 @@ func (c *Config) DataDir() (string, error) {
 //
 // 支持与 Python 项目相同的写法：留空使用 <data>/stock.db；
 // sqlite:///rel.db、sqlite:////abs/stock.db、sqlite:path 或直接路径。
-// 其他方言（mysql/postgres）当前未实现，返回明确错误而不是静默降级。
+// MySQL / PostgreSQL 由 bootstrap 的数据库方言层直接处理 mysql:// 与 postgres:// URL，
+// 不会走本方法；本方法只解析 SQLite 路径，遇到其他 scheme 返回明确错误而不是静默降级。
 func (c *Config) SQLitePath() (string, error) {
 	raw := strings.TrimSpace(c.Database.URL)
 	if raw == "" {
@@ -550,7 +551,7 @@ func (c *Config) SQLitePath() (string, error) {
 	}
 	if strings.Contains(raw, "://") {
 		scheme := raw[:strings.Index(raw, "://")]
-		return "", fmt.Errorf("数据库方言 %q 尚未支持：当前仅实现 SQLite，请配置 sqlite:///... 或在 decisions.md 记录迁移方案", scheme)
+		return "", fmt.Errorf("SQLitePath 不解析数据库方言 %q：MySQL/PostgreSQL 请在 [database].url 使用 mysql:// 或 postgres://，SQLite 使用 sqlite:///...", scheme)
 	}
 	return filepath.Clean(raw), nil
 }

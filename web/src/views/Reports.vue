@@ -16,15 +16,14 @@
  *   浏览器前进后退也能正确还原。
  * - 键盘 ← / → 切换上/下一交易日。
  *
- * 安全说明：`v-html` 渲染的是本仓库 `stock-report/` 里我们自己写的
- * 报告文件（仅管理员可访问），不接受任意外部输入，故不额外挂 sanitizer。
+ * 安全说明：报告内容可能来自本地 stock-report/ 或 GitHub API 写入，不能假设可信；
+ * `v-html` 只渲染 `reportMarkdown.ts` 的消毒结果（marked 禁用原始 HTML + DOMPurify
+ * 标签/属性/协议白名单 + 外链统一加 noopener noreferrer）。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { marked } from 'marked'
 import { api, type ReportContent, type ReportDay, type ReportFile, type ReportMissingDay, type ReportSearchHit } from '../api'
-
-marked.setOptions({ gfm: true, breaks: false })
+import { renderReportMarkdown } from '../utils/reportMarkdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -469,7 +468,7 @@ function goNewer() {
 
 const html = computed(() => {
   if (!content.value) return ''
-  return marked.parse(content.value.content, { async: false }) as string
+  return renderReportMarkdown(content.value.content)
 })
 
 /**
@@ -495,6 +494,8 @@ function buildToc() {
     wrap.appendChild(table)
   })
   el.querySelectorAll('a[href]').forEach((a) => {
+    const href = (a.getAttribute('href') || '').trim()
+    if (!href || href.startsWith('#')) return
     a.setAttribute('target', '_blank')
     a.setAttribute('rel', 'noopener noreferrer')
   })
@@ -658,7 +659,7 @@ onUnmounted(() => {
             placeholder="筛选日期 / 全文检索"
             aria-label="筛选日期或全文检索"
           />
-          <button v-if="q" class="rail-clear" title="清空" @click="q = ''">×</button>
+          <button v-if="q" class="rail-clear" title="清空" aria-label="清空搜索" @click="q = ''">×</button>
         </div>
         <div class="rail-stats">
           <span>{{ days.length }} 个交易日</span>

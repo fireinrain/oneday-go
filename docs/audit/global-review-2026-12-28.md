@@ -10,6 +10,29 @@
 
 * 说明：工作区包含此前复权、组合账本、国家队 K-051 等未提交改动，本报告以当前工作区代码为准
 
+> **修复进展同步（2026-12-28 收尾）**：下文是审查当时的原始记录，保留作为证据、不回改；当前处置状态以下表为准，
+> 详细决策与验证见 [decisions.md](../migration/decisions.md)（D-037~D-044）、[known-issues.md](../migration/known-issues.md)（K-054~K-066）与 [status.md](../migration/status.md)。
+>
+> | 审查项 | 当前状态 | 说明 |
+> |---|---|---|
+> | P0-1 第三方代理 / iframe sandbox / localStorage 令牌 | 已修复 | K-055：热度代理停用（410）、iframe 加 sandbox、Cookie 会话 + CSRF |
+> | P0-2 自选/日记路由权限 | 已修复 | K-054：整组路由挂 `watchlist:write` / `diary:write` 并补权限矩阵测试 |
+> | P0-3 限流 IP 伪造 | 已修复 | 登录限流按受信代理链解析真实 IP；Nginx 改为覆盖 `X-Forwarded-For` |
+> | P0-4 默认管理员密码 | 已处理（仅告警） | K-056：按用户要求只做启动 WARN，不阻断启动 |
+> | P1-1 前端 401 / 超时 / 403 | 已修复 | K-057：30s 默认超时、65s 长接口、全局 401 跳转、403 明确提示 |
+> | P1-2 错误响应泄露内部细节 | 已修复 | K-058：`apperr` 统一稳定文案 + `request_id`，各模块去除 `err.Error()` |
+> | P1-3 数据隔离与权限边界 | 已修复 | K-059/K-060：问财收藏/订阅全局共享；角色/权限分层与按钮隐藏 |
+> | P1-4 静态资源缓存 / 404 / Go gzip / 大包告警 | 已修复（不含 ECharts 拆分） | K-061：ETag/304/immutable/no-cache、缺失资源 404、Go gzip、移除 2000 阈值；按用户要求不做 ECharts 异步加载/vendor 拆分 |
+> | P1-5 轮询 / 监听 / 定时器泄漏 | 已修复 | K-062：任务轮询 `pollTask`+abort，全局监听成对清理，防抖定时器与在途回调守卫 |
+> | P1-6 关键 store 集成、路由权限、并发边界、覆盖率门禁 | 已修复（仅后端） | K-063：auth/wencai/watchlist/diary/portfolio/nationaltm 跨方言集成、写路由权限矩阵、race 与覆盖率阈值；前端 P1-6 按用户要求不处理 |
+> | P1-7 安全响应头 / pprof 暴露面 | 不处理 | 按用户要求保持原样（登记为边界） |
+> | P1-8 报告 Markdown 无消毒 | 已修复 | K-064：`reportMarkdown.ts`（Marked 原始 HTML 转义 + DOMPurify + 外链 `noopener noreferrer`）与 Vitest/jsdom 断言 |
+> | P2-1 API 契约与文档漂移 | 已修复 | K-065：自动生成 `docs/api/openapi.yaml`、契约测试、权限/请求体建模；清理过时 README/状态文档 |
+> | P2-2 动态类型与巨型文件 | 不处理 | 按用户要求保持原样 |
+> | P2-3 / P2-4 / P2-5 | 不处理 | 按用户要求保持原样；P2-4 的单实例约束已在 `deployment.md`/K-013 中如实记录，不新增实现 |
+> | P2-6 弹窗键盘/焦点、`aria-label`、API 错误提示 | 已修复 | K-066 / D-044：`useDialog` 弹窗栈与焦点圈定、全弹窗接入、`describeApiError` 前端兜底；HotRank 第三方外链按用户要求不改 HTTPS/代理 |
+
+
 ## 一、总体结论
 
 整体架构基础是好的：`internal/bootstrap` 作为唯一装配入口、模块端口化、Echo v5 分层、静态依赖守卫 `archtest`、三方言迁移与集成测试、请求 Context 传递、缓存 singleflight、任务池上限与优雅关闭都已具备，`go vet ./...`、`go test ./...`、`npm run build` 均通过。

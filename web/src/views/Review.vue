@@ -10,6 +10,7 @@ import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { useDialog } from '../composables/useDialog'
 import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
 import { curveSlope, slopeFalling } from '../alerts/slope'
 
@@ -427,6 +428,7 @@ const sortKey = ref<SortKey | ''>('')
 const sortDir = ref<'asc' | 'desc'>('desc')
 const industryFilter = ref('')
 const industryDetail = ref<{ name: string; stocks: any[] } | null>(null)
+const { dialogRef: industryDialogRef } = useDialog(() => !!industryDetail.value, { onClose: () => { industryDetail.value = null } })
 
 const industryOptions = computed(() => {
   const rows = overview.value?.limit_up || []
@@ -715,10 +717,10 @@ const sortedLimitUp = computed(() => {
     </template>
 
     <div v-if="industryDetail" class="ind-mask" @click.self="industryDetail = null">
-      <div class="ind-card">
+      <div ref="industryDialogRef" class="ind-card" role="dialog" aria-modal="true" :aria-label="`${industryDetail.name} 涨停明细`" tabindex="-1">
         <div class="ind-header">
           <h3>{{ industryDetail.name }} · 涨停明细</h3>
-          <button class="ghost" style="padding: 4px 10px" @click="industryDetail = null">✕</button>
+          <button class="ghost" style="padding: 4px 10px" aria-label="关闭行业涨停明细" @click="industryDetail = null">✕</button>
         </div>
         <div class="table-wrap" style="max-height: 60vh">
           <table>

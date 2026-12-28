@@ -4,6 +4,8 @@
 
 单个 Go 二进制 + 内嵌前端，可选容器镜像（内置 Redis）。
 
+应用内 Cron、任务池、登录限流均为进程内状态，SQLite 为单写者；当前按**单实例**部署设计，不支持直接多副本水平扩展（见 K-013）。
+
 ## 本地构建
 
 ```bash
@@ -26,8 +28,9 @@ STOCK_DATA_DIR=./data ./bin/server
 ```
 
 - 前端由二进制托管：非 `/api` 路径回退 `index.html`。
-- 未登录访问任何业务接口返回 401；登录页与 `/api/health`、`/api/auth/me` 例外。
+- 未登录访问业务接口返回 401；仅 `/api/health`、`/api/ready`、`/api/docs`、`/api/openapi.json`、`/api/auth/{login,logout,me}` 与登录页等静态资源公开。
 - Redis 可选：不可用时缓存与任务相关能力自动降级。
+- 登录态使用 HttpOnly Cookie（`ffs_session`）+ Origin/Referer CSRF 校验；HTTPS 部署时自动带 `Secure`（可配 `cookie_secure`）。
 
 ## 容器镜像
 
@@ -64,9 +67,10 @@ docker run -p 8080:8080 -v "$PWD/data:/app/data" oneday-go
 
 | 工作流 | 触发 | 作用 |
 |---|---|---|
-| `ci.yml` | push main / PR | `go vet`、`go test`、前端构建 |
-| `release.yml` | tag `v*` / 手动 | 构建 linux/darwin/windows（amd64/arm64）二进制并发布 Release |
-| `docker.yml` | push main / tag `v*` / 手动 | 构建并推送 `ghcr.io/fireinrain/oneday-go` |
+| `ci.yml` | push main / PR | 后端 `go vet`、`go test`、`go test -race`、覆盖率门禁（store ≥40%、写路由 handler ≥25%）；前端 Vitest 与构建 |
+| `db-matrix.yml` | push main / PR / 手动 | SQLite 全量测试 + PostgreSQL 16 / MySQL 8 数据库层与关键 store/auth 集成测试（`-p 1`） |
+| `release.yml` | tag `v*` / 手动 | 前端产物 + linux/darwin/windows（amd64/arm64）二进制并发布 Release |
+| `docker.yml` | tag `v*` / 手动 | 构建并推送 `ghcr.io/fireinrain/oneday-go` 等镜像 |
 
 - 发布 tag 示例：`git tag v1.0.0 && git push origin v1.0.0`。
 - 镜像标签：分支名、语义化版本、`latest`（默认分支）。

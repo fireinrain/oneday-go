@@ -34,7 +34,7 @@ func TestAPIDocsEndpoints(t *testing.T) {
 		DB:     db,
 		Auth:   newTestAuthService(t, db),
 		Mounts: []RouteMount{func(api *echo.Group) {
-			api.GET("/things/:id", func(c *echo.Context) error {
+			api.GET("/review/things/:id", func(c *echo.Context) error {
 				return httpx.Success(c, map[string]any{"id": c.Param("id")})
 			})
 		}},
@@ -62,7 +62,7 @@ func TestAPIDocsEndpoints(t *testing.T) {
 	if !strings.HasPrefix(doc.OpenAPI, "3.") || doc.Info["title"] == "" {
 		t.Fatalf("doc header = %+v", doc.OpenAPI)
 	}
-	for _, p := range []string{"/api/health", "/api/auth/login", "/api/docs", "/api/openapi.json", "/api/things/{id}"} {
+	for _, p := range []string{"/api/health", "/api/auth/login", "/api/docs", "/api/openapi.json", "/api/review/things/{id}"} {
 		if _, ok := doc.Paths[p]; !ok {
 			t.Fatalf("缺少路径 %s", p)
 		}
@@ -70,9 +70,9 @@ func TestAPIDocsEndpoints(t *testing.T) {
 	if _, ok := doc.Paths["/*"]; ok {
 		t.Fatal("不应把 SPA 兜底路径写入文档")
 	}
-	op := doc.Paths["/api/things/{id}"]["get"]
+	op := doc.Paths["/api/review/things/{id}"]["get"]
 	if op == nil {
-		t.Fatalf("缺少 GET /api/things/{id}: %+v", doc.Paths["/api/things/{id}"])
+		t.Fatalf("缺少 GET /api/things/{id}: %+v", doc.Paths["/api/review/things/{id}"])
 	}
 	params, _ := op["parameters"].([]any)
 	if len(params) != 1 || params[0].(map[string]any)["name"] != "id" ||
@@ -82,16 +82,52 @@ func TestAPIDocsEndpoints(t *testing.T) {
 	if op["security"] == nil {
 		t.Fatal("受保护接口应带 security")
 	}
+	security, _ := op["security"].([]any)
+	if len(security) != 2 {
+		t.Fatalf("受保护接口应声明 cookieAuth / bearerAuth 两种认证: %+v", op["security"])
+	}
+	if op["x-required-permission"] != "data:read" {
+		t.Fatalf("x-required-permission = %v", op["x-required-permission"])
+	}
 	health := doc.Paths["/api/health"]["get"]
 	if health["security"] != nil {
 		t.Fatalf("公开接口不应带 security: %+v", health)
+	}
+	if health["x-required-permission"] != "public" {
+		t.Fatalf("公开接口权限声明 = %v", health["x-required-permission"])
 	}
 	docsOp := doc.Paths["/api/docs"]["get"]
 	if docsOp["security"] != nil {
 		t.Fatalf("文档接口应公开: %+v", docsOp)
 	}
-	if doc.Components.SecuritySchemes["bearerAuth"] == nil || doc.Components.Schemas["Envelope"] == nil {
-		t.Fatalf("components = %+v", doc.Components)
+	if doc.Components.SecuritySchemes["bearerAuth"] == nil || doc.Components.SecuritySchemes["cookieAuth"] == nil {
+		t.Fatalf("应声明 cookieAuth 与 bearerAuth: %+v", doc.Components.SecuritySchemes)
+	}
+	if doc.Components.Schemas["Envelope"] == nil || doc.Components.Schemas["ErrorEnvelope"] == nil {
+		t.Fatalf("应声明成功/失败信封 schema: %+v", doc.Components.Schemas)
+	}
+	login := doc.Paths["/api/auth/login"]["post"]
+	if login["requestBody"] == nil {
+		t.Fatal("登录接口应带 requestBody")
+	}
+	reqBody, _ := login["requestBody"].(map[string]any)
+	content, _ := reqBody["content"].(map[string]any)
+	media, _ := content["application/json"].(map[string]any)
+	schema, _ := media["schema"].(map[string]any)
+	if schema["$ref"] != "#/components/schemas/LoginRequest" {
+		t.Fatalf("登录请求体 schema = %+v", schema)
+	}
+	responses := op["responses"].(map[string]any)
+	unauthorized, _ := responses["401"].(map[string]any)
+	unauthContent, _ := unauthorized["content"].(map[string]any)
+	unauthMedia, _ := unauthContent["application/json"].(map[string]any)
+	unauthSchema, _ := unauthMedia["schema"].(map[string]any)
+	if unauthSchema["$ref"] != "#/components/schemas/ErrorEnvelope" {
+		t.Fatalf("401 响应 schema = %+v", unauthSchema)
+	}
+	users := doc.Paths["/api/users"]["get"]
+	if users["x-required-permission"] != "user:manage" {
+		t.Fatalf("用户管理权限声明 = %v", users["x-required-permission"])
 	}
 
 	// /api/docs 返回 Swagger UI 页面（指向 /api/openapi.json）。

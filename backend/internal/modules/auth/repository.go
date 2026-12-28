@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrUserNotFound 表示用户不存在。
@@ -238,8 +240,19 @@ func isUniqueViolation(err error) bool {
 	if err == nil {
 		return false
 	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return true
+	}
+	var myErr *mysql.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == 1062 {
+		return true
+	}
+	// 兜底：兼容包装后的驱动错误与测试内存实现。
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique constraint") || strings.Contains(msg, "constraint failed")
+	return strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "constraint failed") ||
+		strings.Contains(msg, "duplicate entry")
 }
 
 // ensure interface compliance.

@@ -1,4 +1,4 @@
-.PHONY: run build all web test race vet fmt tidy clean
+.PHONY: run build all web test race vet fmt tidy clean openapi
 
 BIN := bin/server
 
@@ -34,3 +34,7 @@ tidy:
 
 clean:
 	rm -rf bin
+
+# 从完整路由装配重新生成 docs/api/openapi.yaml；需与路由/权限契约同步提交。
+openapi:
+	UPDATE_OPENAPI=1 go test ./internal/bootstrap -run '^TestOpenAPIContract$$' -count=1

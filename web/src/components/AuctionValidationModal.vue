@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, type AuctionValidationGroup, type AuctionValidationResult } from '../api'
+import { useDialog } from '../composables/useDialog'
 
 /**
  * 历史验证弹窗：AQS v2 得分与严格 T+1 成本后收益的横截面关系。
  * 只做方向性检查：历史竞价快照天数有限，小样本必须明确警告，不能当收益承诺。
  */
 const emit = defineEmits<{ close: [] }>()
+const { dialogRef } = useDialog(true, { onClose: () => emit('close') })
 
 const data = ref<AuctionValidationResult | null>(null)
 const loading = ref(false)
@@ -69,7 +71,7 @@ const excludedText = computed(() => {
 
 <template>
   <div class="kline-modal" @click.self="emit('close')">
-    <div class="av-box">
+    <div ref="dialogRef" class="av-box" role="dialog" aria-modal="true" aria-label="AQS 历史验证" tabindex="-1">
       <div class="flex between center mb12">
         <h3 style="margin: 0">
           AQS 历史验证

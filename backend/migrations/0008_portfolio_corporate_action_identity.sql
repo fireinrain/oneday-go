@@ -1,0 +1,3 @@
+-- 008: 修正 PostgreSQL 上 portfolio_corporate_action.id 未绑定自增序列的问题。
+-- SQLite 的 INTEGER PRIMARY KEY 会自动分配 rowid；MySQL 0005 已使用 AUTO_INCREMENT。
+-- 本迁移在 SQLite 保持空操作，仅记录版本，使三方言迁移版本保持一致。

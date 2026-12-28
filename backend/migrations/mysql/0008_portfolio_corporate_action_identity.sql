@@ -1,0 +1,1 @@
+-- 008: SQLite/PostgreSQL 侧的自增修正；MySQL 0005 中 id 已是 AUTO_INCREMENT，本迁移为空操作。

@@ -19,6 +19,9 @@ var diaryColumns = map[string]bool{
 
 // SaveDiary 按 date 唯一键插入或更新日记，返回行 id。
 // 只写入白名单列；已有记录时更新其余字段并刷新 updated_at。
+//
+// 使用单条原子 UPSERT，避免“事务内先查再写”在 SQLite 并发下升级写锁触发
+// SQLITE_BUSY，也避免 MySQL/PostgreSQL 上两个并发首次保存同一日期出现唯一键冲突或重复行。
 func (s *Store) SaveDiary(ctx context.Context, row map[string]any) (int64, error) {
 	date, _ := row["date"].(string)
 	if date == "" {
@@ -26,62 +29,56 @@ func (s *Store) SaveDiary(ctx context.Context, row map[string]any) (int64, error
 	}
 	now := s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")
 
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer rollbackTx(tx)
-
-	var existingID int64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM diary WHERE date = ?`, date).Scan(&existingID)
-	switch {
-	case err == nil:
-		sets := make([]string, 0, len(row))
-		args := make([]any, 0, len(row)+1)
-		for k, v := range row {
-			if k == "date" || !diaryColumns[k] {
-				continue
-			}
-			sets = append(sets, k+" = ?")
-			args = append(args, v)
-		}
-		sets = append(sets, "updated_at = ?")
-		args = append(args, now, existingID)
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE diary SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
-			return 0, err
-		}
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
-		return existingID, nil
-	case isNotFound(err):
-		// 继续插入
-	default:
-		return 0, err
-	}
-
-	cols := make([]string, 0, len(row)+2)
-	placeholders := make([]string, 0, len(row)+2)
-	args := make([]any, 0, len(row)+2)
+	cols := []string{"date"}
+	placeholders := []string{"?"}
+	args := []any{date}
+	updateCols := make([]string, 0, len(row)+1)
 	for k, v := range row {
-		if !diaryColumns[k] {
+		if k == "date" || k == "created_at" || k == "updated_at" || !diaryColumns[k] {
 			continue
 		}
 		cols = append(cols, k)
 		placeholders = append(placeholders, "?")
 		args = append(args, v)
+		updateCols = append(updateCols, k)
 	}
 	cols = append(cols, "created_at", "updated_at")
 	placeholders = append(placeholders, "?", "?")
 	args = append(args, now, now)
 
-	id, err := s.insertID(ctx, tx,
-		`INSERT INTO diary(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(placeholders, ", ")+`)`, args...)
-	if err != nil {
-		return 0, err
+	d := s.Dialect()
+	if d.Name() == "mysql" {
+		// MySQL 的 ON DUPLICATE KEY UPDATE 不支持 RETURNING；用 LAST_INSERT_ID(id)
+		// 让冲突更新时 LastInsertId 返回已有行 id。
+		sets := make([]string, 0, len(updateCols)+2)
+		for _, c := range updateCols {
+			sets = append(sets, c+" = VALUES("+c+")")
+		}
+		sets = append(sets, "updated_at = VALUES(updated_at)", "id = LAST_INSERT_ID(id)")
+		res, err := s.db.ExecContext(ctx,
+			`INSERT INTO diary(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(placeholders, ", ")+`) ON DUPLICATE KEY UPDATE `+strings.Join(sets, ", "),
+			args...)
+		if err != nil {
+			return 0, err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
+		return id, nil
 	}
-	if err := tx.Commit(); err != nil {
+
+	sets := make([]string, 0, len(updateCols)+1)
+	for _, c := range updateCols {
+		sets = append(sets, c+" = excluded."+c)
+	}
+	sets = append(sets, "updated_at = excluded.updated_at")
+	var id int64
+	err := s.db.QueryRowContext(ctx,
+		`INSERT INTO diary(`+strings.Join(cols, ", ")+`) VALUES(`+strings.Join(placeholders, ", ")+`) `+
+			`ON CONFLICT(date) DO UPDATE SET `+strings.Join(sets, ", ")+` RETURNING id`,
+		args...).Scan(&id)
+	if err != nil {
 		return 0, err
 	}
 	return id, nil

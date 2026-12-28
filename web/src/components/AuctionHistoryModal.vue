@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, type AuctionHistoryPoint } from '../api'
 import EChart from './EChart.vue'
 import { usePalette } from '../theme'
+import { useDialog } from '../composables/useDialog'
 
 /**
  * 集合竞价历史走势：平均高开（%）与竞价总额（亿元）双轴曲线。
@@ -11,6 +12,7 @@ import { usePalette } from '../theme'
  * EChart + usePalette() + 同一套 grid/tooltip。
  */
 const emit = defineEmits<{ close: [] }>()
+const { dialogRef } = useDialog(true, { onClose: () => emit('close') })
 
 const rows = ref<AuctionHistoryPoint[]>([])
 const limit = ref(120)
@@ -117,11 +119,11 @@ const option = computed(() => {
 
 <template>
   <div class="kline-modal" @click.self="emit('close')">
-    <div class="ah-box">
+    <div ref="dialogRef" class="ah-box" role="dialog" aria-modal="true" aria-label="竞价历史走势" tabindex="-1">
       <div class="flex between center mb16">
         <h3 style="margin: 0">竞价历史走势 <span class="muted">平均高开 · 竞价总额</span></h3>
         <div class="header-actions">
-          <select v-model.number="limit" class="ghost sm" title="显示最近 N 个有快照的交易日" @change="load">
+          <select v-model.number="limit" class="ghost sm" aria-label="显示最近有快照的交易日数量" title="显示最近 N 个有快照的交易日" @change="load">
             <option :value="30">近 30 日</option>
             <option :value="60">近 60 日</option>
             <option :value="120">近 120 日</option>

@@ -7,6 +7,8 @@ import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import { startAlertEngine, stopAlertEngine } from './alerts/localAlerts'
 import { http } from './api'
+import { useDialog } from './composables/useDialog'
+import { cnDateKey, msUntilNextCnMidnight, readCachedTradingDay, writeCachedTradingDay } from './utils/tradingDay'
 
 const route = useRoute()
 const router = useRouter()
@@ -99,6 +101,10 @@ function closeLogin() {
   pwd.value = ''
   loginErr.value = ''
 }
+
+const { dialogRef: loginDialogRef } = useDialog(loginOpen, { onClose: closeLogin })
+const mobileDialogOpen = computed(() => isMobile.value && mobileMenuOpen.value)
+const { dialogRef: mobileDialogRef } = useDialog(mobileDialogOpen, { onClose: closeMobileMenu })
 
 async function submitLogin() {
   if (!loginEmail.value.trim() || !pwd.value) {
@@ -193,36 +199,73 @@ function updateClock() {
   nowTime.value = `${y}-${mo}-${d} ${h}:${m}:${s}`
 }
 
-async function fetchTradingDay() {
-  try {
-    const res = await http.get('/api/trading-day')
-    const data = res.data
-    if (typeof data?.is_trading_day === 'boolean') {
-      isTradingDay.value = data.is_trading_day
-    }
-  } catch {}
-}
+// 交易日状态每天只请求一次：成功结果（含服务端日期）缓存在 localStorage，
+// 当天刷新/重开页面直接复用，等到东八区零点后再强制刷新。
+// 网络失败不写缓存，5 分钟后重试，避免一次失败让状态空一整天。
+const TRADING_RETRY_MS = 300_000
+let tradingTimer: ReturnType<typeof setTimeout> | null = null
+let tradingGeneration = 0
 
-let tradingTimer: ReturnType<typeof setInterval> | null = null
-
-function stopTradingDayPoll() {
-  if (tradingTimer) clearInterval(tradingTimer)
+function clearTradingTimer() {
+  if (tradingTimer) clearTimeout(tradingTimer)
   tradingTimer = null
 }
 
-function startTradingDayPoll() {
-  if (tradingTimer) return
-  fetchTradingDay()
-  tradingTimer = setInterval(fetchTradingDay, 300_000)
+function scheduleTradingRefresh(delay: number, generation: number) {
+  clearTradingTimer()
+  tradingTimer = setTimeout(() => {
+    tradingTimer = null
+    if (generation !== tradingGeneration || !isAdmin.value) return
+    void refreshTradingDay(generation)
+  }, delay)
 }
 
-// 交易日历需登录才能访问：仅在已登录时拉取并轮询，游客不发请求；退出登录立刻停止并清空角标。
+async function refreshTradingDay(generation: number) {
+  // 跨日或失败重试时先清掉上一轮状态，避免把昨天的「交易/休市」显示到今天。
+  isTradingDay.value = null
+  try {
+    const res = await http.get('/api/trading-day')
+    if (generation !== tradingGeneration || !isAdmin.value) return
+    const data = res.data
+    if (typeof data?.is_trading_day !== 'boolean') throw new Error('invalid trading-day payload')
+    isTradingDay.value = data.is_trading_day
+    const serverDate = typeof data?.date === 'string' && /^\d{8}$/.test(data.date)
+      ? data.date
+      : cnDateKey(new Date())
+    writeCachedTradingDay(localStorage, { date: serverDate, isTradingDay: data.is_trading_day })
+    scheduleTradingRefresh(msUntilNextCnMidnight(new Date()) + 1000, generation)
+  } catch {
+    if (generation !== tradingGeneration || !isAdmin.value) return
+    // 失败只做重试，不落缓存；最多睡到次日零点附近，避免越过自然日。
+    const delay = Math.min(TRADING_RETRY_MS, msUntilNextCnMidnight(new Date()) + 1000)
+    scheduleTradingRefresh(delay, generation)
+  }
+}
+
+function startTradingDayWatch() {
+  stopTradingDayWatch()
+  const generation = tradingGeneration
+  const cached = readCachedTradingDay(localStorage, cnDateKey(new Date()))
+  if (cached) {
+    isTradingDay.value = cached.isTradingDay
+    scheduleTradingRefresh(msUntilNextCnMidnight(new Date()) + 1000, generation)
+    return
+  }
+  void refreshTradingDay(generation)
+}
+
+function stopTradingDayWatch() {
+  tradingGeneration += 1
+  clearTradingTimer()
+}
+
+// 交易日历需登录才能访问：仅在已登录时检查/拉取，游客不发请求；退出登录立刻停止并清空角标。
 watch(
   isAdmin,
   (v) => {
-    if (v) startTradingDayPoll()
+    if (v) startTradingDayWatch()
     else {
-      stopTradingDayPoll()
+      stopTradingDayWatch()
       isTradingDay.value = null
     }
   },
@@ -243,7 +286,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
-  stopTradingDayPoll()
+  stopTradingDayWatch()
   stopAlertEngine()
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('resize', checkMobile)
@@ -268,7 +311,12 @@ onUnmounted(() => {
           :key="n.path"
           class="nav-item"
           :class="{ active: active === n.path }"
+          role="button"
+          tabindex="0"
+          :aria-current="active === n.path ? 'page' : undefined"
           @click="go(n)"
+          @keydown.enter.prevent="go(n)"
+          @keydown.space.prevent="go(n)"
           :title="collapsed ? n.label : undefined"
         >
           <span>{{ n.icon }}</span>
@@ -292,6 +340,7 @@ onUnmounted(() => {
           class="ghost fs-btn"
           @click="toggleFullscreen"
           :title="isFullscreen ? '退出全屏' : '全屏'"
+          :aria-label="isFullscreen ? '退出全屏' : '全屏'"
         >
           <svg v-if="!isFullscreen" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/>
@@ -305,6 +354,8 @@ onUnmounted(() => {
           class="fold-btn ghost"
           @click="toggleCollapse"
           :title="isMobile ? '菜单' : (collapsed ? '展开侧边栏' : '收起侧边栏')"
+          :aria-label="isMobile ? '菜单' : (collapsed ? '展开侧边栏' : '收起侧边栏')"
+          :aria-expanded="isMobile ? mobileMenuOpen : !collapsed"
         >
           {{ isMobile ? '☰' : (collapsed ? '»' : '«') }}
         </button>
@@ -327,8 +378,8 @@ onUnmounted(() => {
     </main>
 
     <div v-if="loginOpen" class="login-mask" @click.self="closeLogin">
-      <div class="login-card">
-        <h3>用户/管理员登录</h3>
+      <div ref="loginDialogRef" class="login-card" role="dialog" aria-modal="true" aria-labelledby="app-login-title" tabindex="-1">
+        <h3 id="app-login-title">用户/管理员登录</h3>
         <div class="muted" style="font-size: 12px; margin-bottom: 12px">
           使用管理员分配的用户名或邮箱登录；游客可直接浏览其它页面。
         </div>
@@ -336,6 +387,7 @@ onUnmounted(() => {
           v-model="loginEmail"
           type="email"
           placeholder="用户或管理员邮箱/用户名"
+          aria-label="账号"
           autocomplete="username"
           autofocus
           @keyup.enter="submitLogin"
@@ -344,11 +396,12 @@ onUnmounted(() => {
           v-model="pwd"
           type="password"
           placeholder="用户或管理员密码"
+          aria-label="密码"
           autocomplete="current-password"
           style="margin-top: 8px"
           @keyup.enter="submitLogin"
         />
-        <div v-if="loginErr" class="down" style="font-size: 12px; margin-top: 8px">{{ loginErr }}</div>
+        <div v-if="loginErr" class="down" role="alert" style="font-size: 12px; margin-top: 8px">{{ loginErr }}</div>
         <div class="flex gap8" style="justify-content: flex-end; margin-top: 16px">
           <button class="ghost" @click="closeLogin">取消</button>
           <button :disabled="loggingIn" @click="submitLogin">
@@ -359,11 +412,11 @@ onUnmounted(() => {
     </div>
 
     <div v-if="isMobile && mobileMenuOpen" class="mobile-overlay" @click="closeMobileMenu">
-      <div class="mobile-menu" @click.stop>
+      <div ref="mobileDialogRef" class="mobile-menu" role="dialog" aria-modal="true" aria-label="导航菜单" tabindex="-1" @click.stop>
         <div class="mobile-menu-header">
           <span class="dot" style="width:9px;height:9px;border-radius:50%;background:var(--up);box-shadow:0 0 10px var(--up);display:inline-block"></span>
           <span style="font-weight:700;margin-left:8px">日盈一个点</span>
-          <button class="ghost" style="margin-left:auto;padding:4px 10px" @click="closeMobileMenu">✕</button>
+          <button class="ghost" style="margin-left:auto;padding:4px 10px" aria-label="关闭菜单" @click="closeMobileMenu">✕</button>
         </div>
         <nav class="mobile-nav">
           <div
@@ -371,7 +424,12 @@ onUnmounted(() => {
             :key="n.path"
             class="nav-item"
             :class="{ active: active === n.path }"
+            role="button"
+            tabindex="0"
+            :aria-current="active === n.path ? 'page' : undefined"
             @click="go(n)"
+            @keydown.enter.prevent="go(n)"
+            @keydown.space.prevent="go(n)"
           >
             <span>{{ n.icon }}</span>
             <span>{{ n.label }}</span>

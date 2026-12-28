@@ -20,6 +20,12 @@ jobs:
       - name: test
         run: go test ./...
         working-directory: backend
+      - name: race
+        run: go test -race ./...
+        working-directory: backend
+      - name: coverage thresholds
+        run: bash scripts/check_backend_coverage.sh
+        working-directory: backend
 
   frontend:
     runs-on: ubuntu-latest
@@ -31,6 +37,9 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --no-audit --no-fund
+        working-directory: web
+      - name: 报告 Markdown 消毒测试
+        run: npm test
         working-directory: web
       - run: npm run build
         working-directory: web

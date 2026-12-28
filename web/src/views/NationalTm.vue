@@ -10,6 +10,7 @@ import EChart from '../components/EChart.vue'
 import { can } from '../auth'
 import { usePalette } from '../theme'
 import { pollTask } from '../composables/useTaskPoll'
+import { useDialog } from '../composables/useDialog'
 import { limitUpOf, plainCode } from '../utils/limitUp'
 
 // ── 状态 ──────────────────────────────────────────────────────────────────────
@@ -31,6 +32,7 @@ const rankSortBy = ref<'total_profit' | 'avg_profit_pct'>('total_profit')
 
 // 选中票
 const selectedStock = ref<NtDetail | null>(null)
+const { dialogRef: stockDialogRef } = useDialog(() => !!selectedStock.value, { onClose: () => { selectedStock.value = null } })
 const detailLoading = ref(false)
 const selectedHistoryCosts = ref<NtHistoryCost[]>([])
 
@@ -946,10 +948,10 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
 
     <!-- 详情弹窗 -->
     <div v-if="selectedStock" class="modal-mask" @click.self="selectedStock = null">
-      <div class="modal">
+      <div ref="stockDialogRef" class="modal" role="dialog" aria-modal="true" aria-labelledby="nt-stock-title" tabindex="-1">
         <div class="modal-header">
-          <strong>{{ selectedStock.fundamentals?.ts_code || '' }} · 国家队持仓详情</strong>
-          <button class="ghost" @click="selectedStock = null">✕</button>
+          <strong id="nt-stock-title">{{ selectedStock.fundamentals?.ts_code || '' }} · 国家队持仓详情</strong>
+          <button class="ghost" aria-label="关闭持仓详情" @click="selectedStock = null">✕</button>
         </div>
         <div class="modal-body">
           <!-- 基本面 -->

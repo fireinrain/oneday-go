@@ -166,10 +166,13 @@ Service → Handler → 路由 → 测试 → 行为对照。
 
 - 单元测试：Service 业务规则、纯函数。
 - HTTP 测试：`httptest` + `echo.ServeHTTP` 验证状态码、信封、参数绑定。
-- Repository：使用临时 SQLite 文件/内存库。
+- Repository：使用临时 SQLite 文件/内存库；`internal/store/critical_paths_integration_test.go` 的 `TestCriticalStoresIntegration` 覆盖 auth（SQL 仓储）、wencai、watchlist、diary、portfolio、nationaltm 的读写路径与并发边界：SQLite 每次运行；设置 `PG_TEST_DSN` / `MYSQL_TEST_DSN` 后在 PostgreSQL 16 / MySQL 8 上运行。**测试会清空目标库业务表，只能指向专用测试库**；同库多包测试时必须 `-p 1` 串行（`db-matrix` 已配置）。
+- 路由权限：`bootstrap/route_permissions_test.go` 的 `TestWriteRoutePermissionMatrix` 对全部写路由断言匿名 401、viewer 403、`user:manage` 路由普通 admin 403；权限中间件在 handler 前拦截，不产生副作用。
+- 并发边界：任务池上限/队列满/关闭排空（`platform/tasks`）、国家队任务 single-flight、登录限流并发累计、store 并发幂等写入与公司行动单次入账。
 - 数据源：Fake 实现或 `httptest` 服务器，不依赖外网。
 - 集成测试：`PG_TEST_DSN` / `MYSQL_TEST_DSN` 开启，需 `-p 1` 串行。
-- 并发：`go test -race ./...`。
+- 并发：`go test -race ./...`（CI 必跑）。
+- 覆盖率门禁：`backend/scripts/check_backend_coverage.sh`，当前最低阈值 `internal/store >= 40%`、写操作路由所属 handler 包合计 `>= 25%`；不追求全仓库数字，阈值通过脚本顶部默认值/环境变量维护。
 
 ## 应用装配（Composition Root）
 
@@ -182,7 +185,7 @@ cmd/server/main.go
         ├── auth.NewService + Init
         ├── wire_infra.go      cache / tasks / jobs.CronScheduler / tdx / 各行情源 / klinefill
         ├── wire_modules.go   全部模块 Service/Handler → []http.RouteMount
-        ├── wire_jobs.go      nt-sync / hot-rank / cb-rescan / daily / backfill
+        ├── wire_jobs.go      8 个 Cron Job：nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill / wencai-subscriptions
         └── wire_http.go      NewRouter + NewServer
 ```
 
@@ -226,7 +229,7 @@ cmd/server/main.go
   和 `MarketAmount`。
 - `modules/review/storeadapter` 用共享 `store.Store` 实现该接口；
   `review.Service` 不再依赖 `*store.Store`，单测可用 Fake Repository。
-- 其余 20 个业务模块也在各自的 `ports.go` 定义了消费方 `Store` 接口
+- 当前 22 个业务模块在各自的 `ports.go` 定义了消费方 `Store` 接口
   （由 `*store.Store` 天然满足，运行时零变化），模块内不再声明 `*store.Store` 字段或参数。
 - `LadderLevel.Stocks` 已类型化为 `LadderStock`；可空字段保留 `any` 以保持 JSON 原样。
 
@@ -267,11 +270,20 @@ cmd/server/main.go
   （`AUTH_ALLOW_LEGACY_TOKEN=1`）且管理员密码不是默认 `admin123` 时才接受。
 - **全网热度代理**：`/api/hot-rank/heat-list` 与 `/api/hot-rank/heat-proxy/*` 已停用并保留 410 墓碑响应，不再列为匿名白名单，也不再装配第三方 HTTP 客户端。
 
-## API 文档
+## API 文档与契约
 
-- `GET /api/docs`：Swagger UI（公开）。
-- `GET /api/openapi.json`：OpenAPI 3.0.3（公开），由已注册的 `/api/*` 路由动态生成，
-  包含 tags、路径参数、Bearer 安全方案与统一信封 schema。
+- 签入契约：`docs/api/openapi.yaml`（权威来源，自动生成，不手工编辑）。
+- 生成器：`backend/internal/transport/http/docs.go` + `apidocs_contract.go`。
+  - 路由、路径参数、tags 从 Echo 实际注册路由提取；
+  - `apidocs_contract.go` 提供逐路由权限分类（`x-required-permission`）、写路由请求体模型
+    或无请求体声明；未分类路由/未建模写路由会被契约测试拦截；
+  - `components` 含 `cookieAuth`（`ffs_session` HttpOnly Cookie）、`bearerAuth`、
+    `Envelope`/`ErrorEnvelope` 与请求体 schema；响应按统一信封引用错误模型。
+- `GET /api/docs`：Swagger UI（公开，资源经 CDN 加载）。
+- `GET /api/openapi.json`：OpenAPI 3.0.3（公开），与签入 YAML 由同一生成器输出。
+- 更新/校验：`cd backend && make openapi`；`TestOpenAPIContract`（bootstrap）做完整路由
+  装配后的 YAML/JSON 语义比对；`TestWriteRoutePermissionMatrix` 同步校验写路由权限声明与
+  实际中间件权限一致。详见 `docs/api/README.md`。
 
 ## 日更任务（`bootstrap/wire_daily.go`）
 

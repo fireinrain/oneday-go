@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useTheme } from '../theme'
 import { eastmoneyMarket, type KlineKind } from '../utils/emMarket'
 import { openLocalKline } from '../klineSwitch'
+import { useDialog } from '../composables/useDialog'
 
 const props = withDefaults(defineProps<{
   code: string
@@ -92,17 +93,12 @@ watch(() => [props.code, props.market, props.name, props.show] as const, () => {
 
 const active = computed(() => cache.value.find((e) => e.key === activeKey.value))
 const visible = computed(() => props.show && !!active.value)
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape' && visible.value) emit('close')
-}
-onMounted(() => window.addEventListener('keydown', onKey))
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+const { dialogRef } = useDialog(visible, { onClose: () => emit('close') })
 </script>
 
 <template>
   <div class="kline-modal" v-show="visible" @click.self="emit('close')">
-    <div class="kline-box em-chart-box" :class="{ wide }">
+    <div ref="dialogRef" class="kline-box em-chart-box" :class="{ wide }" role="dialog" aria-modal="true" :aria-label="`${active?.name || active?.code || code} 东方财富行情`" tabindex="-1">
       <div class="em-chart-head">
         <h3>
           {{ active?.name || active?.code || code }} <span class="muted">{{ active?.code || code }}</span>

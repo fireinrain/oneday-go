@@ -746,7 +746,7 @@ function onSubscriptionsCount(n: number) {
             @input="topNNote = ''"
             @keydown.enter.prevent="runSearch()"
           />
-          <button v-if="question" type="button" class="wc-clear" title="清空问句" @click="question = ''; err = ''; inputEl?.focus()">×</button>
+          <button v-if="question" type="button" class="wc-clear" title="清空问句" aria-label="清空问句" @click="question = ''; err = ''; inputEl?.focus()">×</button>
           <span class="wc-counter" :class="{ over: question.length > MAX_Q }">{{ question.length }}/{{ MAX_Q }}</span>
         </div>
         <button class="wc-go" :disabled="loading" @click="runSearch()">

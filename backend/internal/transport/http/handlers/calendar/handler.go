@@ -43,20 +43,37 @@ func (h *Handler) WithCalendarFetcher(f func(ctx context.Context) ([]string, err
 	return h
 }
 
-// ensureYear 在日历年缺失时抓取并写入一次。
+// ensureYear 在日历年缺失时抓取并写入一次；返回该年日历是否已可用。
 // 抓取失败不阻断接口：沿用原有的工作日近似行为。
-func (h *Handler) ensureYear(ctx context.Context, year int) {
+func (h *Handler) ensureYear(ctx context.Context, year int) bool {
 	exists, err := h.cal.CalendarYearExists(ctx, year)
-	if err != nil || exists || h.fetch == nil {
-		return
+	if err != nil {
+		return false
+	}
+	if exists {
+		return true
+	}
+	if h.fetch == nil {
+		return false
 	}
 	dates, err := h.fetch(ctx)
 	if err != nil || len(dates) == 0 {
-		return
+		return false
 	}
 	if _, err := h.cal.SaveTradeCalendar(ctx, dates); err != nil {
 		slog.Warn("交易日历写入失败，本次沿用工作日近似", "year", year, "error", err)
+		return false
 	}
+	return true
+}
+
+// untilEndOfDayCN 返回到东八区当日 24:00 的时长。
+// trading-day 的结果在当天内不会变化，缓存到自然日结束即可。
+func untilEndOfDayCN(now time.Time) time.Duration {
+	n := now.In(timeutil.CN)
+	y, m, d := n.Date()
+	end := time.Date(y, m, d+1, 0, 0, 0, 0, timeutil.CN)
+	return end.Sub(n)
 }
 
 // TradingDay 处理 GET /api/trading-day?date=YYYYMMDD。
@@ -75,11 +92,28 @@ func (h *Handler) TradingDay(c *echo.Context) error {
 	if err != nil {
 		return apperr.BadRequest("日期格式应为 YYYYMMDD")
 	}
-	h.ensureYear(c.Request().Context(), dt.Year())
+	ctx := c.Request().Context()
+	key := cache.Key("api", "main/trading_day", map[string]any{"date": date})
+	// 当天缓存命中时直接返回，不再查询日历或触发缺口抓取。
+	if h.cache != nil {
+		var cached struct {
+			Date         string `json:"date"`
+			IsTradingDay bool   `json:"is_trading_day"`
+		}
+		if h.cache.GetJSON(ctx, key, &cached) && cached.Date == date {
+			return httpx.Success(c, cached)
+		}
+	}
 
-	payload, err := h.cached(c.Request().Context(),
-		cache.Key("api", "main/trading_day", map[string]any{"date": date}),
-		time.Hour,
+	yearReady := h.ensureYear(ctx, dt.Year())
+	// 日历完整时缓存到当天结束：当天内交易日结论不会变化，首个请求之后不再回源；
+	// 日历缺失/抓取失败时仍按工作日近似，保留原 1 小时缓存以便恢复后尽快纠正。
+	ttl := untilEndOfDayCN(timeutil.Now())
+	if !yearReady {
+		ttl = time.Hour
+	}
+
+	payload, err := h.cached(ctx, key, ttl,
 		func(ctx context.Context) (any, error) {
 			open, err := h.cal.IsTradingDay(ctx, date)
 			if err != nil {

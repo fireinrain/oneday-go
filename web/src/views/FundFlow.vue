@@ -19,6 +19,7 @@ import { can } from '../auth'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
+import { useDialog } from '../composables/useDialog'
 import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
 import { curveSlope, slopeFalling, slopeStrength } from '../alerts/slope'
 
@@ -169,6 +170,8 @@ const winLabel = (w: number) => (w === 1 ? '当日' : `${w}日累计`)
 // 这个回答「那天榜上都有谁」。数据同源（ff_amount_top / ff_cyb_weight），
 // 所以只能看到日更落库过的交易日，且只有当天真的进榜的票。
 const rankHist = ref<{ board: 'amount' | 'cyb' } | null>(null)
+const { dialogRef: histRankDialogRef } = useDialog(() => !!histRank.value, { onClose: () => { histRank.value = null } })
+const { dialogRef: rankHistDialogRef } = useDialog(() => !!rankHist.value, { onClose: () => { rankHist.value = null } })
 const rankHistDays = ref<string[]>([])
 const rankHistDate = ref('')
 const rankHistRows = ref<FfRankPoint[]>([])
@@ -1070,7 +1073,7 @@ yAxis: [
   <EmChartModal v-if="emModal" :code="emModal.code" :name="emModal.name" @close="emModal = null" />
 
   <div v-if="histRank" class="kline-modal" @click.self="histRank = null">
-    <div class="kline-box" style="width: min(880px, 94vw)">
+    <div ref="histRankDialogRef" class="kline-box" role="dialog" aria-modal="true" aria-label="个股历史名次" tabindex="-1" style="width: min(880px, 94vw)">
       <div class="flex between center mb16">
         <h3 style="margin: 0">
           {{ histRank.name }} <span class="muted">{{ histRank.code }}</span> · 历史名次
@@ -1097,7 +1100,7 @@ yAxis: [
   </div>
 
   <div v-if="rankHist" class="kline-modal" @click.self="rankHist = null">
-    <div class="kline-box" style="width: min(720px, 94vw)">
+    <div ref="rankHistDialogRef" class="kline-box" role="dialog" aria-modal="true" aria-label="历史榜单" tabindex="-1" style="width: min(720px, 94vw)">
       <div class="flex between center mb16">
         <h3 style="margin: 0">
           {{ rankHist.board === 'cyb' ? '创业板权重 TOP12' : '全市场成交额 TOP20' }} · 历史榜单

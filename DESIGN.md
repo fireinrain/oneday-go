@@ -1,5 +1,9 @@
 # Python → Golang Echo v5 + Vue3 + TypeScript 项目重构提示词手册
 
+> **历史资料**：本手册是重构启动阶段的提示词与通用约束，不是当前实现状态。
+> 当前现状以 [`README.md`](README.md)、[`docs/architecture/overview.md`](docs/architecture/overview.md)、
+> [`docs/migration/status.md`](docs/migration/status.md) 与 [`docs/api/openapi.yaml`](docs/api/openapi.yaml) 为准。
+
 版本：1.1
 
 ## 一、项目重构目标

@@ -188,13 +188,22 @@ function onClickOutside(e: MouseEvent) {
   }
 }
 
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && showCal.value) {
+    e.preventDefault()
+    showCal.value = false
+  }
+}
+
 onMounted(() => {
   document.addEventListener('click', onClickOutside, true)
+  document.addEventListener('keydown', onDocKeydown)
 })
 
 onUnmounted(() => {
   if (blurTimer) { clearTimeout(blurTimer); blurTimer = null }
   document.removeEventListener('click', onClickOutside, true)
+  document.removeEventListener('keydown', onDocKeydown)
 })
 </script>
 
@@ -207,16 +216,23 @@ onUnmounted(() => {
         @keydown="onInputKeydown"
         @blur="onBlur"
         class="dp-field"
+        aria-label="交易日期，格式 YYYY-MM-DD"
         @click.stop
       />
       <button v-if="latest && latestDate" type="button" class="dp-latest-btn" @click.stop="goLatest">最新</button>
-      <span class="dp-icon" @click.stop="showCal = !showCal">📅</span>
+      <button
+        type="button"
+        class="dp-icon"
+        aria-label="打开交易日历"
+        :aria-expanded="showCal"
+        @click.stop="showCal = !showCal"
+      >📅</button>
     </div>
     <div v-if="showCal" class="dp-popup" :class="{ right: props.align === 'right' }" @click.stop>
       <div class="dp-nav">
-        <button type="button" class="dp-nav-btn" @click="prevMonth">◀</button>
-        <span class="dp-title">{{ viewYear }}-{{ String(viewMonth+1).padStart(2,'0') }}</span>
-        <button type="button" class="dp-nav-btn" @click="nextMonth">▶</button>
+        <button type="button" class="dp-nav-btn" aria-label="上个月" @click="prevMonth">◀</button>
+        <span class="dp-title" aria-live="polite">{{ viewYear }}-{{ String(viewMonth+1).padStart(2,'0') }}</span>
+        <button type="button" class="dp-nav-btn" aria-label="下个月" @click="nextMonth">▶</button>
       </div>
       <div class="dp-week">
         <span v-for="w in ['一','二','三','四','五','六','日']" :key="w">{{ w }}</span>
@@ -226,6 +242,11 @@ onUnmounted(() => {
           v-for="(c, i) in calGrid"
           :key="i"
           class="dp-cell"
+          role="button"
+          :tabindex="c.inMonth && isTrading(c.date) ? 0 : -1"
+          :aria-label="c.date"
+          :aria-current="c.date === modelValue ? 'date' : undefined"
+          :aria-disabled="!isTrading(c.date) ? 'true' : undefined"
           :class="{
             off: !c.inMonth,
             trading: isTrading(c.date),
@@ -233,6 +254,8 @@ onUnmounted(() => {
             sel: c.date === modelValue,
           }"
           @click="selectDate(c.date)"
+          @keydown.enter.prevent="selectDate(c.date)"
+          @keydown.space.prevent="selectDate(c.date)"
         >
           {{ c.day }}
         </div>
@@ -278,6 +301,12 @@ onUnmounted(() => {
   font-size: 13px;
   user-select: none;
   opacity: 0.8;
+  background: transparent;
+  border: none;
+  color: var(--text);
+}
+.dp-icon:hover {
+  opacity: 1;
 }
 
 button.dp-latest-btn {

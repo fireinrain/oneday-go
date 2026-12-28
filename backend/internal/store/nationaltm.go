@@ -565,7 +565,8 @@ func (s *Store) UpsertNTStockBasic(ctx context.Context, code, name string) error
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT OR REPLACE INTO nt_stock_basic(ts_code, name) VALUES(?, ?)`, code, name)
+		`INSERT INTO nt_stock_basic(ts_code, name) VALUES(?, ?) `+
+			s.Dialect().UpsertSuffix([]string{"ts_code"}, []string{"name"}), code, name)
 	return err
 }
 

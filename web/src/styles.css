@@ -952,3 +952,14 @@ tr:hover td {
     padding: 10px;
   }
 }
+/* 键盘可达性：所有可交互控件保留清晰的焦点环（鼠标点击不显示，键盘 Tab 显示）。 */
+:where(a, button, input, select, textarea, [tabindex], [role="button"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}

@@ -83,7 +83,7 @@ function run(f: WencaiFavorite) {
 
     <div v-if="notice" class="panel wf-note" :class="notice.kind" role="alert">
       <span>{{ notice.text }}</span>
-      <button class="wf-x" title="关闭" @click="notice = null">×</button>
+      <button class="wf-x" title="关闭" aria-label="关闭提示" @click="notice = null">×</button>
     </div>
 
     <div v-if="props.error" class="panel wf-note err" role="alert">

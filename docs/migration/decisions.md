@@ -390,3 +390,58 @@
 - **约束**：新页面禁止裸 `setInterval` 轮询任务；统一 `usePoll` / `pollTask` + `AbortController`，全局事件监听必须成对注册移除。
 - **替代方案**：只在 `NationalTm`/`Portfolio` 打补丁（其余同类防抖定时器与全局监听仍会泄漏）；把轮询封装进全局 store（页面级轮询无需跨页面共享，增加耦合）。
 - **影响**：离开国家队、组合、自选、热榜、选股等页面后不再有后台请求或延迟回调；前端构建通过。
+
+
+## D-041 后端关键数据路径集成矩阵、写路由权限矩阵与覆盖率门禁
+
+- **背景**：2026-12-28 全局审查 P1-6 指出 `internal/store` 覆盖率仅 12.5%，`db-matrix` 只覆盖 `platform/database` 而未覆盖 auth/wencai/watchlist/diary/portfolio/nationaltm 的方言读写路径；缺少写路由权限矩阵、并发边界测试以及 CI `go test -race` 与覆盖率下限。
+- **选择**：
+  - 新增 `backend/internal/store/critical_paths_integration_test.go`：`TestCriticalStoresIntegration` 在 SQLite 常跑，设置 `PG_TEST_DSN` / `MYSQL_TEST_DSN` 后在 PostgreSQL 16、MySQL 8 上覆盖 auth SQL 仓储会话/用户管理、问财收藏订阅与运行快照、自选/分组/导入/均线、日记筛选与导入导出、组合持仓/成交/净值/公司行动、国家队持仓/历史成本/修复统计等读写路径，以及并发写入幂等边界。每个子用例前清空业务表，保留迁移记录。
+  - 新增 `backend/internal/bootstrap/route_permissions_test.go`：覆盖全部写路由的匿名 401、viewer 403、`user:manage` 路由 admin 403；请求在权限中间件被拒绝，不进入业务 handler。
+  - 并发边界补测：`nationaltm` 任务管理器并发 `Start` 只启动一个任务并复用 job_id；登录限流并发失败累计；store 并发收藏、同日日记、公司行动入账、成交追加。
+  - CI：`ci.yml` 增加 `go test -race ./...` 与 `backend/scripts/check_backend_coverage.sh`；`db-matrix.yml` 的 PG/MySQL 步骤同时运行 `platform/database` 与 `internal/store`（`-p 1` 串行，避免两个包同时重置同一测试库 schema）。
+  - 覆盖率最低阈值：`internal/store >= 40%`（实测 47.2%）、写操作路由所属 handler 包合计 `>= 25%`（实测 29.8%）。只给关键风险面设地板，不追求全仓数字。
+  - 集成测试发现并修复的真实方言缺陷：`0008` 补 PostgreSQL `portfolio_corporate_action.id` 自增序列；`UpsertNTStockBasic` 改用 `Dialect.UpsertSuffix`；auth 唯一冲突识别 MySQL 1062 / PG 23505；`SaveDiary` 改单条原子 UPSERT；`ApplyPortfolioCorporateAction` 改先抢占账本唯一键，解决并发 `SQLITE_BUSY` 与重复入账窗口。
+- **替代方案**：给 `internal/store` 写大量 mock 单测（无法发现方言 SQL 与真实并发约束问题）；仅跑 SQLite（遗漏 PostgreSQL/MySQL 真实差异）；全仓覆盖率硬阈值（噪音大、维护成本高，不符合当前阶段）。
+- **风险/约束**：集成测试会清空目标库业务表，只允许连接专用测试库；同一 PG/MySQL 测试库上运行多个包时须 `-p 1`；前端 ESLint/Vitest/Playwright 与依赖漏洞扫描不属于本决策范围（本次按用户要求不处理前端 P1-6）。
+- **影响**：关键 store/auth 查询在三种方言上都有可执行回归；CI 新增 race 与覆盖率门禁后可阻止方言回归和权限漏挂。
+
+
+## D-042 报告页 Markdown 渲染消毒与测试门禁
+
+- **背景**：2026-12-28 全局审查 P1-8 指出 `Reports.vue` 以“只渲染本仓库报告”为假设直接 `marked.parse` + `v-html`，但报告内容也可能来自 GitHub API 仓库写入，仓库被写入原始 HTML/脚本后会进入页面。
+- **选择**：
+  - 新增 `web/src/utils/reportMarkdown.ts`：独立 `Marked` 实例覆盖 `renderer.html`，把原始 HTML 转义为文本显示；再经 DOMPurify（`USE_PROFILES: { html: true }`）白名单消毒。
+  - DOMPurify 禁止 `style/form/input/button/textarea/select/option/iframe/object/embed/link/meta/base/svg/math` 标签，禁止 `style`/`srcset` 属性与 `data-*` 属性；保留常规报告所需的标题、表格、代码、列表、引用等标签。
+  - `afterSanitizeAttributes` 钩子统一处理链接：非页内锚点强制 `target="_blank"` 与 `rel="noopener noreferrer"`；`#` 页内锚点保持当前页跳转。`Reports.vue` 的 `buildToc` 保留同样的外链兜底逻辑（跳过 `#` 锚点）。
+  - 新增 `web/src/utils/reportMarkdown.test.ts`（Vitest + jsdom），断言脚本/iframe/style/事件处理器/危险协议被剥离、原始 HTML 被转义、外链全部带 `noopener noreferrer`、页内锚点不被强制新窗口、常规 Markdown 结构正常保留。
+  - `web/package.json` 新增 `test: vitest run`（devDependencies 增 `vitest`、`jsdom`，依赖增 `dompurify`）；`ci.yml` 前端流程增加 `npm test`。
+- **替代方案**：只配置 marked renderer 禁用 HTML（缺少对生成的链接/属性的兜底）；只加 DOMPurify 而不禁用原始 HTML（仍会保留无害但可能误导的原始标签）；依赖“仓库内容可信”（不符合审查要求）。
+- **影响**：报告页首次加载增加 DOMPurify（约 20KB gzip 级别）；原始 HTML 在报告中显示为文本而非渲染；外链点击行为保持新窗口打开且无 opener 泄露。
+
+
+## D-043 OpenAPI 契约自动生成、逐路由权限与文档漂移清理
+
+- **背景**：2026-12-28 全局审查 P2-1 指出 `AGENTS.md` 约定的 `docs/api/openapi.yaml` 不存在；运行时 `/api/openapi.json` 虽由 Echo 路由动态生成，但请求体统一是泛化 `{type: object}`，权限与响应未逐接口描述；`docs/api/api-inventory.md` 仍写“Go 端只实现 `/api/health` 与 `/api/ready`”，README 的测试包数量、`config.go` 方言注释和 `status.md` 快照也已过时。
+- **选择**：
+  - 新增 `backend/internal/transport/http/apidocs_contract.go`：维护路由权限分类（`routeAccessFor`）、写路由请求体模型映射（`requestSchemaRefs`）与无请求体声明（`noRequestBody`）；未分类路由 / 未建模写路由在契约中暴露为 `unclassified` / `JsonObject`，由契约测试拦截。
+  - 增强 `docs.go`：逐 operation 输出 `x-required-permission`（`public` / `authenticated` / 9 个权限点之一）、可选 `x-optional-permission`（日 K 补抓的 `data:write`）；受保护接口 security 改为 `cookieAuth`（`ffs_session` HttpOnly Cookie）或 `bearerAuth` 二选一；请求体引用具体 schema（登录、用户、数据抓取/回补、组合、游戏、策略、回测、问财、自选、日记、跟踪等）；响应增加 `ErrorEnvelope`（含 `request_id`）与 400/401/403/422/429/503 错误模型；`components` 新增 `cookieAuth`、`ErrorEnvelope` 与请求体 schema。
+  - 新增 `backend/internal/bootstrap/openapi_contract_test.go`：完整装配路由后请求 `/api/openapi.json`，与签入 `docs/api/openapi.yaml` 做 YAML/JSON 语义比较；同时校验全路由覆盖、权限已分类、写路由已建模或声明无请求体。`backend/Makefile` 增加 `make openapi`（`UPDATE_OPENAPI=1`）用于重新生成。
+  - `route_permissions_test.go` 读取运行时 OpenAPI，把每个写路由的具体路径匹配到路径模板，断言 `x-required-permission` 与测试中的实际权限矩阵一致。
+  - 文档清理：重写 `docs/api/api-inventory.md` 为 Go 现状索引，新增 `docs/api/README.md` 说明生成/校验/新增路由流程；README 删除“56 个测试包”等硬编码与重复信封描述，补充三方言、契约入口与当前门禁；`config.go` 的 `SQLitePath` 注释/错误文案改为“仅解析 SQLite，MySQL/PostgreSQL 由方言层处理”；旧 `status.md` 改名为 `status-2026-12-24.md` 作为历史快照，新建 2026-12-28 当前状态页。
+- **替代方案**：只补一个静态 YAML 不与路由联动（容易再漂移）；运行时只返回 OpenAPI 而不落盘（不满足 `docs/api/openapi.yaml` 契约来源要求）；为每个 handler 做反射生成 schema（改动面大、与现有 `map[string]any` 返回风格冲突）。
+- **影响/边界**：新增 `gopkg.in/yaml.v3` 为直接依赖（此前已在依赖图中）；`go test ./...` 会自动校验契约，路由变更需同步 `make openapi`。当前查询参数与成功响应 `data` 内部字段尚未逐接口建模，已在 `docs/api/README.md` 明确登记；`/api/docs` 仍通过 CDN 加载 Swagger UI。
+
+
+## D-044 前端弹窗键盘/焦点统一管理与 API 错误提示脱敏
+
+- **背景**：2026-12-28 全局审查 P2-6 指出 24 个页面的自定义弹窗/抽屉缺少统一键盘与焦点管理（仅 Portfolio 手写 Esc）、多个 symbol-only 按钮缺少 `aria-label`、全局无 `:focus-visible` 焦点环；同时页面直接展示 `err.message`，可能绕过 P1-2 的后端脱敏把内部信息（SQL、路径、堆栈、上游地址、5xx 原文）透给最终用户。
+- **选择**：
+  - 新增 `web/src/composables/useDialog.ts`：以弹窗栈管理所有弹窗/抽屉，只有栈顶响应 Esc / Tab；Tab/Shift+Tab 在弹窗内可聚焦元素间循环；打开时记住触发元素并聚焦 `initialFocus`/首个可聚焦元素/弹窗自身，关闭或卸载归还焦点；嵌套关闭时回到下层弹窗；卸载自动解绑 `document` 捕获监听。支持 `[data-esc-local]` 让局部输入框（如组合抽屉内改名）自行处理 Esc，避免误关抽屉。
+  - `[role="dialog"][aria-modal="true"]` + `tabindex="-1"` 接入全部自定义弹窗/抽屉：`App` 登录弹窗与移动菜单、`AlertCenter`、`KlineModal`、`EmChartModal`、`AuctionHistoryModal`、`AuctionValidationModal`、`UserManage` 两个弹窗、`HotRank` 趋势弹窗、`FundFlow` 两个历史弹窗、`Watchlist` 搜索与预警弹窗、`NationalTm` 持仓详情、`Track` 详情、`Portfolio` 详情/新建抽屉、`Review` 行业明细、`Diary` 盈利曲线与清空确认。
+  - 可访问性细节：关闭/清空/重命名/删除/月份切换等 symbol-only 按钮补 `aria-label`；`TradeDatePicker` 图标改 `<button>`、输入/前后月补标签、日历格支持 Enter/Space 并标记 `aria-current`/`aria-disabled`、弹层支持 Esc；`ThemePicker` 增 `aria-expanded`/`role="menu"` 与 Esc 关闭；`App` 桌面与移动导航、移动顶栏与折叠按钮补键盘/标签；`styles.css` 增加统一 `:focus-visible` 焦点环。
+  - 新增 `web/src/api/error.ts`：`describeApiError` / `safeServerMessage`。5xx 一律丢弃后端 message，按 502/503/504 与其它 5xx 给稳定文案，可附经校验的 `request_id`；4xx 只接受清洗后的短（≤160 字）业务提示，命中 URL、DSN、SQL、panic/goroutine/`.go` 栈、服务器或 Windows 路径、password/secret/token/密钥、Axios/底层异常、网络内部错误、HTML 错误页等模式即丢弃并按状态码兜底；网络取消/超时/无响应分别给固定文案。
+  - `web/src/api/index.ts` 错误拦截器改用 `describeApiError`，不再把原始 `err.response` 挂到错误对象；`DataManage.vue` 两处直接读 `e.response.data.message` 改为只使用已脱敏的 `e.message`。
+  - 按用户要求：不对 `HotRank.vue` 的 `wzslinker.top` 外链做 HTTPS/本站代理改造（P0 阶段已按北交所规则停用第三方入口，本次保持不变）；P2-2、P2-3/4/5 不处理，保持原样。
+- **替代方案**：每个页面重复写 `document.addEventListener('keydown')`（容易遗漏和双监听）；引入 UI 组件库统一 Dialog（改动面大且与现有轻量自定义样式冲突）；只在 `api/index.ts` 拦截器藏掉 5xx（页面仍可能直接读 `error.response` 或拼接 `err.message`）。
+- **影响/边界**：新增 `useDialog.test.ts`（6 项：初始聚焦/焦点归还、嵌套 Esc、Tab 循环、`data-esc-local`、卸载清理、`getFocusable` 过滤）与 `error.test.ts`（20 项：4xx 安全提示、5xx 固定文案与 request_id 校验、危险模式、取消/超时/网络错误）；`npm run build` 后产物文件名变化属预期。未引入 Playwright/E2E，交互测试基于 Vitest + jsdom。

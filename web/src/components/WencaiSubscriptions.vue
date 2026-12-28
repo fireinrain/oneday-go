@@ -560,7 +560,7 @@ function openEastmoneyKline(p: WencaiSubscriptionPick) {
 
           <div v-if="notice" class="panel ws-alert-panel" :class="notice.kind" role="status">
             <span>{{ notice.text }}</span>
-            <button class="ws-x" title="关闭" @click="notice = null">×</button>
+            <button class="ws-x" title="关闭" aria-label="关闭提示" @click="notice = null">×</button>
           </div>
           <div v-if="detailErr" class="panel ws-alert-panel err" role="alert">
             <span>{{ detailErr }}</span>

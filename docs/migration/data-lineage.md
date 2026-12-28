@@ -11,27 +11,27 @@
 |---|---|---|---|---|
 | 1 | 东方财富 push2ex 涨停/炸板/跌停池 | 三类行情池 | `data/fetcher.py`（经 akshare） | ✅ `platform/marketdata/eastmoney/pool.go`（`getTopicZTPool` / `getTopicZBPool` / `getTopicDTPool`） |
 | 2 | 东方财富 push2his 指数日线 | 两市成交额降级、指数成交额 | `data/fetcher.py::_em_index_amount` | ✅ `eastmoney/eastmoney.go::IndexAmount` |
-| 3 | 东方财富 clist | 板块资金流、成交额榜、可转债映射 | `fundflow.py`、`cb_fetcher.py` | ✅ 板块资金快照 `eastmoney/sectorflow.go`；成交额榜/可转债未迁移 |
+| 3 | 东方财富 clist | 板块资金流、成交额榜、可转债映射 | `fundflow.py`、`cb_fetcher.py` | ✅ 板块资金快照 `eastmoney/sectorflow.go`；成交额榜 `eastmoney.AmountTop`；可转债列表 `eastmoney.CBUniverse`（datacenter 兜底） |
 | 4 | 东方财富 datacenter | 十大股东、自由流通股本、可转债列表兜底 | `nationaltm/fetch.py`、`data/fetcher.py`、`cb_fetcher.py` | ✅ 股东历史 `nationaltm/historytrace.go`；自由流通股本 `eastmoney/freefloat.go`；可转债列表 `eastmoney.CBUniverseFromDatacenter` |
 | 5 | 东方财富 push2ex 异动/昨涨停 | 盘口异动、昨日涨停表现 | `data/market_live.py` | ✅ `modules/live`（changes / yesterday-zt） |
 | 6 | 腾讯 `qt.gtimg.cn` | 实时行情、批量报价、成交额、竞价快照 | `data/rank_fetcher.py::_tx_raw` | ✅ `marketdata/tencent`（`Snapshots` / `MarketAmount`） |
 | 7 | 腾讯 `web.ifzq.gtimg.cn` | 指数分时/日K、个股分时兜底 | `routers/indices.py`、`data/fetcher.py` | ✅ `modules/indices`、`marketdata/tencent::Intraday` |
-| 8 | 腾讯 `proxy.finance.qq.com` | 可转债日K | `cb_fetcher.py` | ❌ 未迁移 |
+| 8 | 腾讯 `proxy.finance.qq.com` | 可转债日K | `cb_fetcher.py` | ✅ `marketdata/tencent.CBKline`，由 `modules/cbvolume` 调用并落 `cb_kline` |
 | 9 | 腾讯 `smartbox.gtimg.cn` | 标的搜索补全 | `routers/portfolio.py` | ✅ `modules/portfolio/smartbox.go` |
 | 10 | 新浪 | 交易日历、成交额榜降级 | `fetcher.py`、`fundflow.py` | ✅ 成交额榜 `marketdata/sina`；交易日历 `sina/calendar.go`（原生移植 klc_td_sh 解码） |
-| 11 | 同花顺（原生 thsdk / 网页接口） | 历史涨停事件、龙虎榜异动、人气榜、行业映射、日线第三源、可转债列表 | `data/thsdsource.py`、`cb_fetcher.py` | ◐ 原生 SDK 不可用；可转债列表网页端点已用 Go 实现（`marketdata/thsweb`）；其余独有端点维持 503（D-018） |
-| 12 | 财联社 | 电报、板块资金降级、涨停原因 | `market_live.py`、`fundflow.py`、`fetcher.py` | ✅ 电报 `modules/live/telegraph.go`；板块资金/涨停原因未迁移 |
+| 11 | 同花顺（原生 thsdk / 网页接口 / 官方 hithink） | 历史涨停事件、龙虎榜异动、人气榜、行业映射、日线第三源、可转债列表 | `data/thsdsource.py`、`cb_fetcher.py` | ◐ 原生 SDK 不可用（D-018）；盘面 changes/人气榜改走官方 hithink（未配置 Key 时 503）；可转债列表网页端点 `marketdata/thsweb`；历史涨停事件、龙虎榜异动等独有端点仍不可得 |
+| 12 | 财联社 | 电报、板块资金降级、涨停原因 | `market_live.py`、`fundflow.py`、`fetcher.py` | ✅ 电报 `modules/live/telegraph.go`；板块资金降级 `marketdata/cls.SectorFlow`（写 `sector_fund_flow_cls`）；当日涨停原因 `cls.UpReasons`（`dataadmin.EnrichLimitUpReasons`） |
 | 13 | 中证指数网 | 创业板指数成分权重 | `fundflow.py` | ✅ `marketdata/cnindex`（`sample-detail`） |
 | 14 | 淘股吧 | 热榜 | `rank_fetcher.py` | ✅ `modules/hotrank/sources.go` |
 | 15 | 同花顺 / 东财热榜 | 热榜 | `rank_fetcher.py` | ✅ `modules/hotrank` |
-| 16 | CoinLore + Gate.io | 加密观察 | `crypto.py` | ❌ 未迁移 |
-| 17 | GitHub 代理列表 | socks5 代理池 | `proxy_pool.py` | ❌ 未迁移 |
+| 16 | CoinLore + Gate.io | 加密观察 | `crypto.py` | ✅ `modules/crypto`（CoinLore 行情/全球数据 + Gate.io 兜底，Redis 缓存） |
+| 17 | GitHub 代理列表 | socks5 代理池 | `proxy_pool.py` | ✅ `platform/marketdata/proxypool`（Redis 缓存 + `proxy` 定时刷新；仅东财实时资金流直连失败时降级） |
 | 18 | AShareHub 公开页 | 市场情绪指数 | `routers/sentiment.py` | ✅ `modules/sentiment` |
 | 19 | 通达信协议（本项目新增） | 日线/分时/盘口/指数/板块/行业/除权/F10/资金统计 | 无（Python 未用） | ✅ `platform/marketdata/tdx` |
 | 20 | 6tail 农历（lunar-go / lunar-python） | 玄学日历 | `xuanxue/calendar.py` | ✅ `modules/xuanxue`（`lunar-go v1.4.8`） |
 | 21 | GitHub API | 每日报告回退 | `routers/report.py` | ✅ `modules/report/github.go` |
 | 22 | 上交所 query.sse.com.cn / 深交所 ShowReport xlsx | 两市成交额官方口径 | `data/fetcher.py`（经 akshare） | ✅ `marketdata/exchange`（SSE JSON + SZSE xlsx 解析，作成交额最后降级） |
-| 23 | 东方财富 fflow 分时（emdatah5 镜像 / push2） | 大盘实时资金流 | `fundflow.py` | ✅ `eastmoney.RealtimeCapitalFlow` + `modules/fundflow`（代理池未迁移，K-028） |
+| 23 | 东方财富 fflow 分时（emdatah5 镜像 / push2） | 大盘实时资金流 | `fundflow.py` | ✅ `eastmoney.RealtimeCapitalFlow` + `modules/fundflow`；直连失败时按 `proxypool` 降级（D-026 修订） |
 
 ## 2. 数据库表 → 写入来源
 
@@ -96,7 +96,7 @@
 | `nt_stock_fundamentals` | 行情快照（价格/市值/PE/PB 等；Go 仅价格与市值，K-027） |
 | `nt_history_cost` | 持仓考古/自动回填（东财历史股东或本地披露 + `nt_market_data` 90 日 VWAP + `adjust_factor` 公司行动；v2 口径 `calc_version=2`：`total_shares` 为最新实际披露股数（万股）、`total_invest` 为名义净成本投入（万元）、`basis_date` 为成本对应报告期；`calc_version=1` 为旧 `first_buy_date` 基准口径） |
 | `nt_positions_analysis` | 分析引擎（VWAP 成本、置信度、盈亏率；按披露序列重建每期实际股数/名义净成本，剥离送转/配股被动增减，现金分红按机构类型简化税后冲减，`curr_price` 保留原始最新价；`RunAnalysis` 会自动升级旧 `nt_history_cost`/重建旧分析结果） |
-| `nt_corporate_actions` | 分红送转数据（待确认来源） |
+| `nt_corporate_actions` | 基线遗留表，当前 Go 代码无写入路径（国家队复权改由 `adjust_factor` 与披露仓合作计算） |
 
 ## 3. HTTP API → 数据来源（按模块）
 
@@ -108,9 +108,11 @@
 | `sentiment` | 读（外部） | AShareHub 公开页 |
 | `hot-rank` | 读/写 | 同花顺 / 东财 / 淘股吧；快照落 `hot_rank_snapshot` |
 | `fundflow` | 读/写 | `sector_fund_flow(_cls)`、`ff_*`；外部：东财 / 财联社 / 中证 / 腾讯 |
-| `live` | 读 | 东财异动 / 昨日涨停、财联社电报、同花顺（503） |
+| `live` | 读 | 东财异动 / 昨日涨停、财联社电报、同花顺官方 hithink（未配置 Key 时 503） |
 | `watchlist` | 读写 | `watchlist*` + 腾讯行情 + `daily_kline` |
-| `zengzt` / `cb-volume` | 读 | `break_pool` / `cb_volume_pool` |
+| `zengzt` / `cb-volume` | 读 | `break_pool` / `cb_volume_pool`、`cb_kline`；可转债列表东财/同花顺网页兜底、日K 腾讯 |
+| `auction` | 读写 | `call_auction_daily` 等竞价表；东财/腾讯竞价快照与自由流通股本 |
+| `wencai` | 读写 | 上游问财查询（`wencai-go`）；收藏/订阅/运行结果/入选表现落本地表（全局共享，无 user_id） |
 | `track` | 读写 | `track_pool` / `track_daily` + `daily_kline` |
 | `pick` / `backtest` / `pick-perf` | 读写 | 策略 + `daily_kline` → `strategy_pick_perf` / `backtest_runs` |
 | `portfolio` / `game` / `diary` / `report` | 读写 | 用户输入、行情、日线、本地报告文件 |
@@ -124,18 +126,17 @@
 | 数据 | Python 首选 | Go 首选 | 差异 |
 |---|---|---|---|
 | 日线 | 腾讯 akshare → 腾讯 fqkline → 同花顺 | **tdx** | 已记录（D-004） |
-| 两市成交额 | 交易所官方 → 腾讯 → 东财 | 腾讯 → 东财 → tdx | 官方源未迁移，约 0.1% 差异（K-018） |
+| 两市成交额 | 交易所官方 → 腾讯 → 东财 | 腾讯 → 东财 → tdx → 交易所官方 | 官方源已迁为最后降级；与 Python 约 0.1% 差异已确认（K-018） |
 | 涨停池 | 东财（akshare） | 东财 push2ex | 字段已核对 |
 | 股东历史 | 东财 datacenter | 东财 datacenter | 一致（并修复大写字段缺陷 K-025） |
 | 农历 | lunar-python | lunar-go（同版本） | 锚点一致 |
 
-## 5. 待确认 / 阻塞
+## 5. 当前边界与仍不可得的数据
 
-- `market_snapshot` 的具体抓取函数与字段来源（待确认）。
-- `nt_corporate_actions` 的上游来源（待确认）。
-- 同花顺独有数据（盘面事件、人气榜、历史涨停事件）在 Go 端不可得（D-018 / K-024）。
-- 财联社板块资金与涨停原因尚未迁移（K-026）。
-- 腾讯快照不提供 PE/PB/ROE 等基本面衍生字段（K-027）。
+- `market_snapshot` 由 `bootstrap/wire_modules.go` 的 `snapshotSource` 写入：用腾讯 `RawBatch` 批量抓全市场现价/市值等，经 `dataadmin.SpotRowsFromRaw` 标准化并过滤北交所后落 `market_snapshot`；`today` 补齐当日快照与财联社涨停原因（K-026）。
+- `nt_corporate_actions` 是基线遗留表，当前 Go 代码不写入；国家队复权与公司行动处理使用 `adjust_factor`。
+- 同花顺历史涨停事件、龙虎榜异动等独有原生能力仍不可得（D-018 / K-024）；盘面 changes/人气榜已改走官方 hithink。
+- 腾讯快照不提供 PE/PB/ROE 等基本面衍生字段（K-027，用户已确认接受）。
 
 
 ## 6. 北交所 / 北证 / 新三板排除（硬性数据边界，2026-12-28）

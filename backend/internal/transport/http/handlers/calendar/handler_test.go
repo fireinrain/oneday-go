@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/labstack/echo/v5"
@@ -17,6 +18,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	"github.com/fireinrain/oneday-go/backend/migrations"
 )
@@ -172,5 +174,57 @@ func TestEnsureYearFetchesOnce(t *testing.T) {
 	h2.ensureYear(ctx, 2027)
 	if exists, _ := st.CalendarYearExists(ctx, 2027); exists {
 		t.Fatal("失败时不应写入")
+	}
+}
+
+func TestUntilEndOfDayCN(t *testing.T) {
+	cases := []struct {
+		now  time.Time
+		want time.Duration
+	}{
+		{time.Date(2026, 12, 28, 23, 30, 0, 0, timeutil.CN), 30 * time.Minute},
+		{time.Date(2026, 12, 28, 0, 0, 0, 0, timeutil.CN), 24 * time.Hour},
+		{time.Date(2026, 12, 28, 12, 15, 30, 0, timeutil.CN), 11*time.Hour + 44*time.Minute + 30*time.Second},
+	}
+	for _, tc := range cases {
+		if got := untilEndOfDayCN(tc.now); got != tc.want {
+			t.Errorf("untilEndOfDayCN(%s) = %s, want %s", tc.now, got, tc.want)
+		}
+	}
+}
+
+func TestTradingDayCachedWithinDay(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	seed(t, db)
+
+	mr := miniredis.RunT(t)
+	cfg := cache.DefaultConfig()
+	cfg.Addr = mr.Addr()
+	c := cache.New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { c.Close() })
+
+	e := echo.New()
+	e.HTTPErrorHandler = (&httpx.ErrorHandler{}).Handle
+	Register(e.Group("/api"), NewHandler(store.New(db), c))
+
+	code, body := get(t, e, "/api/trading-day?date=20260105")
+	if code != http.StatusOK || body["data"].(map[string]any)["is_trading_day"] != true {
+		t.Fatalf("first response = %d %v", code, body)
+	}
+
+	// 当天缓存应命中：即使底层日历随后变化，也不再回源。
+	if _, err := db.Exec(`UPDATE trade_calendar SET is_open = 0 WHERE cal_date = '20260105'`); err != nil {
+		t.Fatal(err)
+	}
+	code, body = get(t, e, "/api/trading-day?date=20260105")
+	if code != http.StatusOK || body["data"].(map[string]any)["is_trading_day"] != true {
+		t.Fatalf("cached response = %d %v", code, body)
 	}
 }

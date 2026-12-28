@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, type Pagination, type RoleOption, type UserItem } from '../api'
 import { email, role as myRole } from '../auth'
+import { useDialog } from '../composables/useDialog'
 
 const users = ref<UserItem[]>([])
 const pagination = ref<Pagination>({ page: 1, page_size: 20, total: 0, pages: 1 })
@@ -117,6 +118,8 @@ const pwdOpen = ref(false)
 const pwdUser = ref<UserItem | null>(null)
 const newPwd = ref('')
 const pwdMsg = ref('')
+const { dialogRef: editDialogRef } = useDialog(editOpen, { onClose: () => { editOpen.value = false } })
+const { dialogRef: pwdDialogRef } = useDialog(pwdOpen, { onClose: () => { pwdOpen.value = false } })
 
 function openPwd(u: UserItem) {
   pwdUser.value = u
@@ -238,8 +241,8 @@ onMounted(load)
 
     <!-- 新增/编辑弹窗 -->
     <div v-if="editOpen" class="um-mask" @click.self="editOpen = false">
-      <div class="um-modal">
-        <h3>{{ editingId == null ? '新增用户' : '编辑用户' }}</h3>
+      <div ref="editDialogRef" class="um-modal" role="dialog" aria-modal="true" aria-labelledby="um-edit-title" tabindex="-1">
+        <h3 id="um-edit-title">{{ editingId == null ? '新增用户' : '编辑用户' }}</h3>
         <label class="um-field">
           <span>用户名</span>
           <input v-model="form.username" :disabled="editingId != null" placeholder="登录用户名" />
@@ -272,8 +275,8 @@ onMounted(load)
 
     <!-- 重置密码弹窗 -->
     <div v-if="pwdOpen" class="um-mask" @click.self="pwdOpen = false">
-      <div class="um-modal">
-        <h3>重置密码</h3>
+      <div ref="pwdDialogRef" class="um-modal" role="dialog" aria-modal="true" aria-labelledby="um-pwd-title" tabindex="-1">
+        <h3 id="um-pwd-title">重置密码</h3>
         <div class="muted" style="font-size: 12px; margin-bottom: 10px">
           为「{{ pwdUser?.display_name || pwdUser?.username }}」设置新密码，设置后该用户需重新登录。
         </div>

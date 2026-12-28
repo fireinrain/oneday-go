@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { useLatest } from '../composables/useLatest'
+import { useDialog } from '../composables/useDialog'
 import EChart from '../components/EChart.vue'
 
 interface DiaryRow {
@@ -78,6 +79,8 @@ const formTags = ref('')
 const formProfitPct = ref<number | null>(null)
 
 const showProfitChart = ref(false)
+const { dialogRef: profitDialogRef } = useDialog(showProfitChart, { onClose: () => { showProfitChart.value = false } })
+const { dialogRef: clearDialogRef } = useDialog(confirmingClear, { onClose: () => { confirmingClear.value = false } })
 const profitChartLoading = ref(false)
 const profitChartOption = ref<any>(null)
 
@@ -568,10 +571,10 @@ onMounted(() => loadList(1))
 
     <!-- 盈利曲线弹窗 -->
     <div v-if="showProfitChart" class="clear-mask" @click.self="showProfitChart = false">
-      <div class="profit-chart-card">
+      <div ref="profitDialogRef" class="profit-chart-card" role="dialog" aria-modal="true" aria-labelledby="diary-profit-title" tabindex="-1">
         <div class="profit-chart-header">
-          <h3>盈利曲线</h3>
-          <button class="ghost" style="padding: 2px 8px; font-size: 12px" @click="showProfitChart = false">✕</button>
+          <h3 id="diary-profit-title">盈利曲线</h3>
+          <button class="ghost" style="padding: 2px 8px; font-size: 12px" aria-label="关闭盈利曲线" @click="showProfitChart = false">✕</button>
         </div>
         <div v-if="profitChartLoading" style="padding: 40px 0; text-align: center; color: var(--text-dim)">
           <span class="spin" />加载中…
@@ -585,8 +588,8 @@ onMounted(() => loadList(1))
 
     <!-- 清空确认弹窗 -->
     <div v-if="confirmingClear" class="clear-mask" @click.self="confirmingClear = false">
-      <div class="clear-card">
-        <h3>确认清空所有日记？</h3>
+      <div ref="clearDialogRef" class="clear-card" role="dialog" aria-modal="true" aria-labelledby="diary-clear-title" tabindex="-1">
+        <h3 id="diary-clear-title">确认清空所有日记？</h3>
         <p class="muted" style="font-size: 13px; margin: 8px 0 16px">此操作不可撤销，建议先导出备份。</p>
         <div class="flex gap8" style="justify-content: flex-end">
           <button class="ghost" @click="confirmingClear = false">取消</button>

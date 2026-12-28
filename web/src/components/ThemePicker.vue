@@ -32,8 +32,17 @@ function briefOf(t: ThemeMeta) {
 function onDocClick(e: MouseEvent) {
   if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = false
 }
-onMounted(() => document.addEventListener('click', onDocClick))
-onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && open.value) open.value = false
+}
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKeydown)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKeydown)
+})
 </script>
 
 <template>
@@ -44,6 +53,8 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
       @click.stop="open = !open"
       :title="'切换配色 · 当前：' + current.label"
       :aria-label="'切换配色，当前：' + current.label"
+      :aria-expanded="open"
+      aria-haspopup="menu"
     >
       <span class="theme-dot" :class="{ 'dot-lg': compact }" :style="{ background: current.swatch[0] }" />
       <template v-if="!compact">
@@ -51,7 +62,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocClick))
         <span class="theme-caret">{{ up ? '▴' : '▾' }}</span>
       </template>
     </button>
-    <div v-if="open" class="theme-menu" :class="{ down: !up }" @click.stop>
+    <div v-if="open" class="theme-menu" :class="{ down: !up }" role="menu" @click.stop>
       <div class="theme-menu-title">切换配色</div>
       <button
         v-for="t in themes"

@@ -8,7 +8,7 @@
 
 | 项 | 现状 | 原因 / 计划 |
 |---|---|---|
-| 多数模块的 Store 接口含 `store.*` 类型 | 20 个模块通过 `ports.go` 定义自己的 `Store` 小接口，但部分方法签名仍引用 `store.*` 类型（如 `store.PoolKind`、`store.KlineLite`） | 这些是迁移期的数据契约类型，接口本身已由消费方定义且不再持有 `*store.Store`；后续可按需把这些类型也迁到模块内 |
+| 多数模块的 Store 接口含 `store.*` 类型 | 22 个模块通过 `ports.go` 定义自己的 `Store` 小接口，但部分方法签名仍引用 `store.*` 类型（如 `store.PoolKind`、`store.KlineLite`） | 这些是迁移期的数据契约类型，接口本身已由消费方定义且不再持有 `*store.Store`；后续可按需把这些类型也迁到模块内 |
 | `map[string]any` 透传 | Review 的池记录用命名类型 `PoolStock`（保留原列透传），Backtest 的交易/指标仍为 map | 原 Python `dict(row)` 透传语义和动态字段要求；类型化须逐个字段核对 JSON 兼容性（AGENTS 规则 15） |
 | 模块内具体外部行情抓取器 | 部分模块自带抓取器（如 `live/sources.go`、`nationaltm` 的东财股东抓取器），由 bootstrap 注入 | 已在 bootstrap 统一装配；后续可继续抽到 `platform/marketdata` |
 | 已接受的行为差异 | K-010、K-013、K-019、K-022、K-027 | 已有决策记录，不再改动（K-023 已按 D-023 修订修正；K-028 已按 D-026 修订实现 socks5 代理池） |
@@ -71,7 +71,7 @@
 | 12 | 巨型文件与 `map[string]any` 泛滥 | `game` 880、`fundflow` 872、`track` 821、`portfolio` 785、`hotrank` 677、`report` 671 行；约 120 处 `map` 切片 | 先按模块把返回契约固化为命名 DTO，逐字段核对 JSON 兼容后替换 |
 | 13 | HTTP 抓取重试逻辑重复 | `hotrank/sources.go`、`live/sources.go`、`indices/source.go`、`report/github.go` 各自实现 | 抽到 `platform/marketdata` 的共享 HTTP 客户端（超时/重试/退避/UA） |
 | 14 | 错误吞掉偏多 | ~~非测试代码 `_ =` / `, _ :=` 约 185 处~~ → 61 处（均为可忽略类别） | **已处理（2026-12-27）**，详见 4.3 |
-| 15 | 日更步骤全串行 | `bootstrap/wire_daily.go` 轻量 9 步 / 重活 10 步 | 先梳理步骤间数据依赖，再按依赖分层并发；风险最高，放最后 |
+| 15 | 日更步骤全串行 | `bootstrap/wire_daily.go` 轻量 9 步 / 重活 11 步 | 先梳理步骤间数据依赖，再按依赖分层并发；风险最高，放最后 |
 
 ### 4.3 第 14 条落地（2026-12-27）
 

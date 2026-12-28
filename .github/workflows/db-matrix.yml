@@ -39,10 +39,16 @@ jobs:
         working-directory: backend
         run: go test ./...
 
-      - name: PostgreSQL 集成测试
+      - name: PostgreSQL 集成测试（数据库层 + 关键 store/auth 读写路径）
         working-directory: backend
-        run: PG_TEST_DSN='postgres://postgres:pass@127.0.0.1:5432/ffs?sslmode=disable' go test ./internal/platform/database -run TestPostgresIntegration -v
+        run: >-
+          PG_TEST_DSN='postgres://postgres:pass@127.0.0.1:5432/ffs?sslmode=disable'
+          go test -p 1 ./internal/platform/database ./internal/store
+          -run 'TestPostgresIntegration|TestCriticalStoresIntegration/postgres' -v
 
-      - name: MySQL 集成测试
+      - name: MySQL 集成测试（数据库层 + 关键 store/auth 读写路径）
         working-directory: backend
-        run: MYSQL_TEST_DSN='mysql://root:pass@127.0.0.1:3306/ffs' go test ./internal/platform/database -run TestMySQLIntegration -v
+        run: >-
+          MYSQL_TEST_DSN='mysql://root:pass@127.0.0.1:3306/ffs'
+          go test -p 1 ./internal/platform/database ./internal/store
+          -run 'TestMySQLIntegration|TestCriticalStoresIntegration/mysql' -v

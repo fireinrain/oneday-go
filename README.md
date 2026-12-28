@@ -5,8 +5,8 @@ A 股复盘与选股回测系统。本项目是把既有 Python 系统逐步重�
 
 - 事实来源：原 Python 项目（业务规则、数据库语义、接口契约）
 - 目标：前后端分离、单二进制可部署、可测试、可长期维护
-- 迁移状态：见 [`docs/migration/feature-matrix.md`](docs/migration/feature-matrix.md) 与
-  [`docs/migration/progress.md`](docs/migration/progress.md)
+- 迁移状态：见 [`docs/migration/status.md`](docs/migration/status.md)、
+  [`docs/migration/feature-matrix.md`](docs/migration/feature-matrix.md) 与 [`docs/README.md`](docs/README.md)
 
 ## 功能
 
@@ -35,7 +35,7 @@ A 股复盘与选股回测系统。本项目是把既有 Python 系统逐步重�
 |---|---|
 | 后端语言 | Go 1.27 |
 | Web 框架 | Echo v5（`github.com/labstack/echo/v5`） |
-| 数据库 | SQLite（默认，纯 Go 驱动）；`database/sql` |
+| 数据库 | SQLite（默认，纯 Go 驱动）/ PostgreSQL / MySQL；`database/sql` + 方言适配层 |
 | 缓存/任务 | Redis（可选）、进程内任务池 |
 | 行情数据 | 通达信 tdx、东方财富、腾讯、新浪、财联社、中证指数、同花顺官方 hithink、CoinLore、Gate.io |
 | 前端 | Vue 3 + TypeScript + Vite + Vue Router |
@@ -66,7 +66,7 @@ oneday-go/
 ├── docs/                    # 架构、API、迁移文档
 ├── Dockerfile               # 全栈镜像
 ├── AGENTS.md                # 项目级 Agent 工作规范
-└── DESIGN.md                # 重构提示词手册
+└── DESIGN.md                # 历史重构提示词手册（现状以 docs/ 为准）
 ```
 
 ## 快速开始
@@ -94,10 +94,10 @@ npm ci
 npm run dev                  # http://localhost:5173
 ```
 
-Vite 把 `/api` 代理到 `http://127.0.0.1:8000`，因此联调时后端请监听 8000：
+Vite 把 `/api` 代理到 `http://127.0.0.1:8080`，后端按默认端口启动即可：
 
 ```bash
-cd backend && SERVER_ADDR=:8000 go run ./cmd/server
+cd backend && go run ./cmd/server
 ```
 
 ### 单二进制（前端内嵌）
@@ -129,7 +129,7 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 |---|---|---|
 | `server.addr` | `SERVER_ADDR` | `:8080` |
 | `data.dir` | `STOCK_DATA_DIR` | `data` |
-| `database.url` | `STOCK_DATABASE_URL` | 空（`<data>/stock.db`） |
+| `database.url` | `STOCK_DATABASE_URL` | 空（`<data>/stock.db`，SQLite）；支持 `sqlite:///...`、`mysql://...`、`postgres://...` |
 | `admin.email` / `admin.password` | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@admin.com` / `admin123` |
 | `network.fetch_retry` / `fetch_timeout` | `STOCK_FETCH_RETRY` | `2` / `20s` |
 | `cors.allow_origins` | `CORS_ALLOW_ORIGINS` | 空（不启用跨域；前端同源托管时无需配置） |
@@ -146,19 +146,24 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 
 ## 认证与权限
 
-- 全站默认要求登录：`/api/*` 除 `/api/health`、`/api/ready`、`/api/auth/*` 外都需鉴权；
-  前端未登录时进入 `/login`。
+- 全站默认要求登录：`/api/*` 仅 `/api/health`、`/api/ready`、`/api/docs`、`/api/openapi.json`
+  与 `/api/auth/{login,logout,me}` 公开，其余接口需鉴权；前端未登录时进入 `/login`。
 - 角色：`super_admin`、`admin`、`viewer`；权限点：`user:manage`、`data:read`、`data:write`、
   `pick:run`、`game:play`、`portfolio:write`、`watchlist:write`、`diary:write`、`reports:read`。
 - 密码 PBKDF2-SHA256（20 万轮，兼容原系统哈希）；会话 token 只存 SHA-256，7 天过期。
+- 会话使用 HttpOnly/SameSite=Lax Cookie（`ffs_session`，HTTPS 自动 `Secure`）+ Origin/Referer CSRF 校验；登录响应不下发 token，前端不把令牌写入 localStorage。
 
 ## API
 
-- 统一信封：`{"code": 0, "message": "ok", "data": ...}`；分页为
-  `{"items": [...], "pagination": {page, page_size, total, pages}}`。
-- 统一响应信封：`{"code": 0, "message": "ok", "data": ...}`
-- 规范：[`docs/api/response-standard.md`](docs/api/response-standard.md)
-- 端点清单：[`docs/api/api-inventory.md`](docs/api/api-inventory.md)
+- 统一成功信封：`{"code": 0, "message": "ok", "data": ...}`；分页 `data` 为
+  `{"items": [...], "pagination": {page, page_size, total, pages}}`；失败信封额外带
+  `request_id`，`data` 恒为 `null`。
+- 契约：[`docs/api/openapi.yaml`](docs/api/openapi.yaml)（权威来源，自动生成；运行时
+  `GET /api/openapi.json`，Swagger UI `GET /api/docs`）。修改路由后执行
+  `cd backend && make openapi` 并提交契约；`go test ./...` 会校验契约与路由同步。
+- 响应规范：[`docs/api/response-standard.md`](docs/api/response-standard.md)
+- 模块与权限索引：[`docs/api/api-inventory.md`](docs/api/api-inventory.md)
+- 契约维护说明：[`docs/api/README.md`](docs/api/README.md)
 - 架构与装配：[`docs/architecture/backend.md`](docs/architecture/backend.md)
 
 ## 数据来源
@@ -172,22 +177,26 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 cd backend
 gofmt -l .
 go vet ./...
-go test ./...
-go test -race ./...          # 涉及并发时
+go test ./...                # 含 OpenAPI 契约校验、写路由权限矩阵、关键 store 集成测试
+go test -race ./...          # CI 必跑；本地涉及并发/共享状态时必跑
+bash scripts/check_backend_coverage.sh   # store >= 40%，写路由 handler >= 25%
 
 cd ../web
-npm run build                # vue-tsc --noEmit + vite build
+npm test                     # Vitest：报告 Markdown 消毒、弹窗焦点管理、API 错误脱敏
+npm run build                # vue-tsc -b + vite build
 ```
 
-当前：`go test ./...` 56 个测试包全部通过。
+当前（2026-12-28）：上述检查全部通过。`go test ./...` 的测试包数量随模块增删变化，
+以命令实际输出为准，不再写死在文档中。
 
 ## CI/CD
 
 | 工作流 | 触发 | 作用 |
 |---|---|---|
-| `ci.yml` | push main / PR | 后端 vet/test + 前端构建 |
+| `ci.yml` | push main / PR | 后端 vet/test/race + 覆盖率门禁（含 OpenAPI 契约与路由权限测试）；前端 Vitest 与构建 |
+| `db-matrix.yml` | push main / PR / 手动 | SQLite 全量测试 + PostgreSQL 16 / MySQL 8 数据库层与关键 store 集成测试（`-p 1` 串行） |
 | `release.yml` | tag `v*` / 手动 | 前端产物 + 5 个平台二进制 + GitHub Release |
-| `docker.yml` | push main / tag / 手动 | 推送 `ghcr.io/fireinrain/oneday-go` |
+| `docker.yml` | tag `v*` / 手动 | 推送 `ghcr.io/fireinrain/oneday-go` 等镜像 |
 
 ## 文档索引
 

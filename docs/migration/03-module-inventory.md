@@ -1,5 +1,9 @@
 # 模块清单（原 Python 后端）
 
+> **历史分析快照（2026-12-21，仅描述原 Python 系统）**：用于迁移对照，不代表 Go 端当前状态；
+> 迁移后现状见 [`status.md`](status.md) 与 [`feature-matrix.md`](feature-matrix.md)。
+
+
 > 路由前缀与端点数量来自 `app/routers/*.py` 的装饰器盘点；括号内为端点数量。
 > 状态：结构性盘点完成，业务细节待逐模块分析。
 

@@ -6,7 +6,8 @@
 ## 技术栈
 
 - Go 1.27，Echo v5（`github.com/labstack/echo/v5`）
-- 标准库 `database/sql` + SQLite（纯 Go 驱动，无 cgo）
+- 标准库 `database/sql` + 方言层：SQLite（默认，纯 Go 驱动，无 cgo）/ PostgreSQL / MySQL
+- 三套迁移脚本（`migrations/`、`migrations/postgres/`、`migrations/mysql/`）与 `cmd/migrate-db` 数据迁移工具
 - 行情数据源：首选 `github.com/injoyai/tdx`（通达信协议）；另有东方财富、腾讯、新浪、
   财联社、中证指数、同花顺官方 hithink、CoinLore、Gate.io 等适配器
 - 配置：TOML + 环境变量覆盖
@@ -52,7 +53,7 @@ backend/
 │   ├── platform/            # 基础设施适配（database / cache / tasks / logger / marketdata）
 │   ├── shared/              # 跨模块共享类型（apperr / httpx / timeutil ...）
 │   ├── strategy/            # 策略公共因子与成交假设
-│   ├── jobs/                # 后台调度任务
+│   ├── jobs/                # 后台调度任务（当前 8 个 Cron Job）
 │   ├── transport/http/      # Echo 服务、路由、中间件、通用 handler
 │   └── modules/             # 业务模块（按领域一个目录）
 ├── configs/config.toml
@@ -77,10 +78,15 @@ modules/<domain>/
 ```bash
 gofmt -w .
 go vet ./...
-go test ./...          # 56 个测试包
+go test ./...                # 含 OpenAPI 契约与写路由权限矩阵测试
 go test -race ./...
 go build ./...
+bash scripts/check_backend_coverage.sh   # store >= 40%，写路由 handler >= 25%
 
-# 真实数据库集成测试（默认跳过，需串行）
-PG_TEST_DSN='postgres://...' MYSQL_TEST_DSN='mysql://...' go test -p 1 ./...
+# 重新生成/校验 API 契约
+make openapi                # 同步 docs/api/openapi.yaml
+
+# 真实数据库集成测试（默认跳过；同库多包必须串行）
+PG_TEST_DSN='postgres://...' MYSQL_TEST_DSN='mysql://...' \
+  go test -p 1 ./internal/platform/database ./internal/store
 ```

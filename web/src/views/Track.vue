@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { api, http, type KellyResult, type TrackRow, type TrackSummary, type TrackDailyRow } from '../api'
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
+import { useDialog } from '../composables/useDialog'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import { can } from '../auth'
 import KlineModal from '../components/KlineModal.vue'
@@ -143,6 +144,7 @@ const klineEnd = ref('')
 const detailId = ref<number | null>(null)
 const detailTrack = ref<TrackRow | null>(null)
 const detailDaily = ref<TrackDailyRow[]>([])
+const { dialogRef: detailDialogRef } = useDialog(() => !!(detailId.value && detailTrack.value), { onClose: () => closeDetail() })
 
 const backtestStats = ref<{ total: number; win_rate: number | null; avg_pnl_pct: number | null; exit_reasons: Record<string, number> } | null>(null)
 
@@ -668,10 +670,10 @@ onMounted(() => {
     </div>
 
     <div v-if="detailId && detailTrack" class="detail-overlay" @click.self="closeDetail">
-      <div class="detail-panel">
+      <div ref="detailDialogRef" class="detail-panel" role="dialog" aria-modal="true" :aria-label="`${detailTrack.code} ${detailTrack.name} 跟踪详情`" tabindex="-1">
         <div class="detail-head">
           <h3>{{ detailTrack.code }} {{ detailTrack.name }}</h3>
-          <button class="ghost sm" @click="closeDetail">✕</button>
+          <button class="ghost sm" aria-label="关闭跟踪详情" @click="closeDetail">✕</button>
         </div>
         <div class="detail-info">
           <div class="info-row">

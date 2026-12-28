@@ -16,9 +16,11 @@
 - 为方言引入 ORM；继续使用 `database/sql` + 手写 SQL。
 - 现在就改变生产库。
 
-## 2. 现状与障碍（已核查）
+## 2. 立项基线与已解决障碍（2026-12-23 快照）
 
-| 障碍 | 现状 |
+> 下表是设计时核查到的起点，不是当前状态；各项已在第 7 节 P1~P5 中解决或以方言接口/生成脚本替代。当前三方言运行时均可用，SQLite 仍是默认。
+
+| 初始障碍 | 立项时现状 |
 |---|---|
 | 驱动 | 只有 `glebarez/go-sqlite`（纯 Go） |
 | 配置 | `config.SQLitePath()` 对 `mysql://` / `postgresql://` 直接报错 |
@@ -92,18 +94,24 @@ type Dialect interface {
 **原则**：Go 代码维护一份「逻辑 schema」，每种方言各有一份 DDL 迁移集。
 
 ```
-migrations/
-├── sqlite/0001_baseline.sql …
-├── mysql/0001_baseline.sql …
-└── postgres/0001_baseline.sql …
+migrations/                    # SQLite 基线（根目录）
+├── 0001_baseline.sql
+├── 0002_call_auction_daily_stat.sql
+├── …
+├── 0008_portfolio_corporate_action_identity.sql
+├── mysql/                     # 与根目录同名的 MySQL DDL
+│   └── 0001_baseline.sql … 0008_…
+└── postgres/                  # 与根目录同名的 PostgreSQL DDL
+    └── 0001_baseline.sql … 0008_…
 ```
 
-- SQLite 迁移集 = 现有文件（移动，不改内容）。
-- MySQL / PostgreSQL 迁移集由基线**一次性转换**生成：类型映射（`TEXT`/`VARCHAR`/`DOUBLE`/`INTEGER`），
-  去掉 `AUTOINCREMENT`，主键与索引保留同名。
-- 转换脚本入库（`scripts/gen_schema.py`），并用「两种方言建库后逐表比较列/索引」作为校验。
+- SQLite 迁移集为根目录文件（`go:embed` 直接加载），按顺序执行。
+- MySQL / PostgreSQL 迁移集由根目录 SQLite 迁移转换生成：类型映射（`TEXT`/`VARCHAR`/`DOUBLE`/`INTEGER`），
+  去掉 `AUTOINCREMENT`，主键与索引保留同名；生成脚本为
+  `backend/scripts/gen_mysql_schema.py` 与 `backend/scripts/gen_pg_schema.py`。
+- 生成后的 DDL 仍必须人工检查并提交；PostgreSQL 自增列需确认序列默认值（见 `0008`）。
 - `schema_migrations` 表按方言独立。
-- 以后新增迁移必须同时提供三份 SQL（CI 校验文件齐全）。
+- 以后新增迁移必须同时提供三份 SQL（CI 与集成测试校验文件齐全）。
 
 ## 5. 数据迁移
 
@@ -137,10 +145,10 @@ migrate-db --from sqlite:///data/stock.db --to postgres://…
 
 | 阶段 | 内容 | 验收 |
 |---|---|---|
-| P1 | `Dialect` 接口 + PG 占位符重写器 + `upsertGrouped` 方言分支 + `InsertReturningID` | ✅ 已完成（2026-12-23）：方言接口与三种实现、引号/注释感知的 `?`→`$n`、Upsert 子句、`QuoteIdent`、`TableExistsQuery`、`ReturningID`、Store 注入；6 组单测 + 45 个测试包通过。`Open` 的驱动切换仍留待 P2。 |
-| P2 | 三份迁移集 + `migrate.go` 方言化 + schema 转换脚本 | ✅ 已完成：PostgreSQL（pgx + 重写驱动）与 MySQL（原生 `?`）均建库 49 表并通过集成测试 |
+| P1 | `Dialect` 接口 + PG 占位符重写器 + `upsertGrouped` 方言分支 + `InsertReturningID` | ✅ 已完成（2026-12-23）：方言接口与三种实现、引号/注释感知的 `?`→`$n`、Upsert 子句、`QuoteIdent`、`TableExistsQuery`、`ReturningID`、Store 注入；6 组单测通过；当时 `Open` 的驱动切换留待 P2。 |
+| P2 | 三份迁移集 + `migrate.go` 方言化 + schema 转换脚本 | ✅ 已完成：PostgreSQL（pgx + 重写驱动）与 MySQL（原生 `?`）均建库并完成基线 49 表集成测试（此后新增 0003~0008） |
 | P3 | 标识符引用审查 + 方言差异 SQL | ✅ 完成：驱动层统一改写（PG `$n`、MySQL 冲突语法/`REPLACE`/保留字）；`Dialect.Concat`/`ILike`；`LastInsertId` 方言化。已在 **PostgreSQL 16 与 MySQL 8 上真实启动服务**（登录、自选读写）。剩余仅完整页面级回归 |
-| P4 | `cmd/migrate-db` 数据迁移与校验 | ✅ 已完成：SQLite→PostgreSQL 与 SQLite→MySQL 8 均验证（49 表扫描、行数校验通过、重复执行幂等、中文 utf8mb4 正确） |
+| P4 | `cmd/migrate-db` 数据迁移与校验 | ✅ 已完成：SQLite→PostgreSQL 与 SQLite→MySQL 8 均验证（基线 49 表扫描、行数校验通过、重复执行幂等、中文 utf8mb4 正确） |
 | P5 | 备份/恢复、文档、CI 矩阵 | ✅ `db-matrix.yml` CI 矩阵；应用内备份支持三方言（非 SQLite 为逻辑导出，可恢复到空库） |
 
 ## 8. 风险
@@ -149,3 +157,11 @@ migrate-db --from sqlite:///data/stock.db --to postgres://…
 - **保留字/大小写**：MySQL 与 PG 更严格，需逐条审查存量 SQL。
 - **并发语义**：SQLite 单写者与 MySQL/PG 的隔离级别不同，事务用例要重新验证。
 - **驱动差异**：pgx 不支持 `LastInsertId`、参数风格不同、时间类型更严格。
+
+
+## 9. 2026-12-28 关键数据路径集成测试补充
+
+- 业务 SQL 不要直接写 SQLite 专属的 `INSERT OR REPLACE` / `INSERT OR IGNORE` 并依赖驱动统一改写；统一使用 `Dialect.UpsertSuffix` 或显式方言分支（`UpsertNTStockBasic` 已修正，PostgreSQL 上不再报 `syntax error at or near "OR"`）。
+- 自增主键：SQLite `INTEGER PRIMARY KEY` 自动分配、MySQL 生成脚本使用 `AUTO_INCREMENT`，PostgreSQL 生成脚本可能遗漏序列；`0008_portfolio_corporate_action_identity.sql` 补上 `portfolio_corporate_action.id` 序列默认值。新增自增表须在三方言迁移测试中实际插入验证。
+- 唯一键错误映射：认证仓储的唯一冲突不能只匹配 SQLite 文案，需识别 PostgreSQL `23505` 与 MySQL `1062`（`modules/auth/repository.go` 已按驱动错误类型判断）。
+- 并发写入：SQLite 下避免“事务内先 SELECT 再写入”的升级写锁模式；`SaveDiary` 改为单条原子 UPSERT（MySQL 用 `LAST_INSERT_ID(id)`，SQLite/PG 用 `RETURNING id`），`ApplyPortfolioCorporateAction` 改为先抢占账本唯一键再更新关联行，避免 `SQLITE_BUSY` 与重复入账。

@@ -1,5 +1,9 @@
 # 项目总览（原 Python 系统）
 
+> **历史分析快照（2026-12-21，仅描述原 Python 系统）**：用于迁移对照，不代表 Go 端当前状态；
+> 迁移后现状见 [`status.md`](status.md) 与 [`feature-matrix.md`](feature-matrix.md)。
+
+
 > 来源：`/Users/sunrise/CodeGround/WebstormProjects/fight-for-stock`
 > 分析日期：2026-12-21
 > 状态：结构性盘点完成，业务规则逐模块分析中。

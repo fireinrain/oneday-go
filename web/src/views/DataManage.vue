@@ -106,7 +106,7 @@ async function downloadBackup(tid: string, stamp?: string, zipSize?: number) {
     dlEta.value = 0
     backupMsg.value = '备份已下载（服务端产物已清理）'
   } catch (e: any) {
-    backupMsg.value = '下载失败：' + (e?.response?.data?.message || e?.message || '请重试（需重新备份，服务端产物已删除）')
+    backupMsg.value = '下载失败：' + (e?.message || '请重试（需重新备份，服务端产物已删除）')
   } finally {
     backupPhase.value = 'idle'
   }
@@ -190,7 +190,7 @@ async function purgeBeijingData() {
       : '未发现需要清理的北交所数据') + (r.warnings?.length ? `；警告：${r.warnings.join('；')}` : '')
     await loadStatus()
   } catch (e: any) {
-    purgeMsg.value = '清理失败：' + (e?.response?.data?.message || e?.message || '请稍后重试')
+    purgeMsg.value = '清理失败：' + (e?.message || '请稍后重试')
   } finally {
     purgeBusy.value = false
   }

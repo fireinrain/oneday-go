@@ -4,6 +4,7 @@ import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../u
 import { useRoute, useRouter } from 'vue-router'
 import { api, type StockSearchHit, type WatchlistGroup, type WatchlistItem } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { useDialog } from '../composables/useDialog'
 import { can } from '../auth'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
@@ -153,6 +154,7 @@ const klineModal = ref<{ code: string; name: string } | null>(null)
 
 // ---- 添加自选 ----
 const wlSearchOpen = ref(false)
+const { dialogRef: wlSearchDialogRef } = useDialog(() => wlSearchOpen.value, { onClose: () => { wlSearchOpen.value = false } })
 const wlSearchQ = ref('')
 const wlSearchItems = ref<StockSearchHit[]>([])
 const wlSearchLoading = ref(false)
@@ -185,6 +187,7 @@ const wlImportTotalCount = computed(() =>
 // 每只票可以挂多条条件；判定口径、重复策略、存储都在 src/alerts/localAlerts.ts。
 // 触发记录与未读红点在右下角「预警中心」（App.vue 的 AlertCenter）。
 const wlAlertModal = ref<WatchlistItem | null>(null)
+const { dialogRef: wlAlertDialogRef } = useDialog(() => !!wlAlertModal.value, { onClose: () => { wlAlertModal.value = null } })
 const wlRuleErr = ref('')
 const wlRuleSaving = ref(false)
 const wlScanNote = ref('')
@@ -943,8 +946,8 @@ onMounted(() => {
                 </template>
               </div>
               <div class="wl-group-actions" @click.stop>
-                <button class="wl-icon-btn" title="重命名" @click="startEditGroup(g)">✎</button>
-                <button class="wl-icon-btn wl-rm" title="删除" @click="deleteGroup(g.id)">×</button>
+                <button class="wl-icon-btn" title="重命名" :aria-label="`重命名分组 ${g.name}`" @click="startEditGroup(g)">✎</button>
+                <button class="wl-icon-btn wl-rm" title="删除" :aria-label="`删除分组 ${g.name}`" @click="deleteGroup(g.id)">×</button>
               </div>
             </div>
           </div>
@@ -1109,7 +1112,7 @@ onMounted(() => {
     <EmChartModal :show="!!modal" :code="modal?.code ?? ''" :name="modal?.name" wide @close="modal = null" />
 
     <div v-if="wlSearchOpen" class="kline-modal" @click.self="wlSearchOpen = false">
-      <div class="kline-box wl-box wl-add-box">
+      <div ref="wlSearchDialogRef" class="kline-box wl-box wl-add-box" role="dialog" aria-modal="true" aria-label="添加自选" tabindex="-1">
         <div class="flex between center mb16">
           <h3 style="margin: 0">添加自选</h3>
           <button class="ghost" @click="wlSearchOpen = false">关闭</button>
@@ -1226,7 +1229,7 @@ onMounted(() => {
     </div>
 
     <div v-if="wlAlertModal" class="kline-modal" @click.self="wlAlertModal = null">
-      <div class="kline-box wl-box wl-alert-box">
+      <div ref="wlAlertDialogRef" class="kline-box wl-box wl-alert-box" role="dialog" aria-modal="true" aria-label="自选预警条件" tabindex="-1">
         <div class="flex between center mb16">
           <h3 style="margin: 0">
             {{ wlAlertModal.name || wlAlertModal.code }}

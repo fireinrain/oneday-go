@@ -8,6 +8,7 @@ import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette } from '../theme'
 import { useLatest } from '../composables/useLatest'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { useDialog } from '../composables/useDialog'
 
 const loading = ref(false)
 const err = ref('')
@@ -37,6 +38,8 @@ const newCapital = ref(200000)
 
 // 抽屉
 const drawerOpen = ref(false)
+const drawerVisible = computed(() => drawerOpen.value || (!!detail.value && !drawerOpen.value))
+const { dialogRef: drawerDialogRef } = useDialog(drawerVisible, { onClose: () => closeDrawer() })
 
 // 交易
 const side = ref<'buy' | 'sell'>('buy')
@@ -454,37 +457,8 @@ const pieOption = computed(() => {
   }
 })
 
-// 监听 ESC 关闭抽屉
-function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && drawerOpen.value) {
-    closeDrawer()
-  }
-}
-let drawerKeyBound = false
-
-function bindDrawerKey() {
-  if (disposed || drawerKeyBound || !drawerOpen.value) return
-  window.addEventListener('keydown', onKeydown)
-  drawerKeyBound = true
-}
-
-function unbindDrawerKey() {
-  if (!drawerKeyBound) return
-  window.removeEventListener('keydown', onKeydown)
-  drawerKeyBound = false
-}
-
-watch(drawerOpen, (val) => {
-  if (val) {
-    nextTick(bindDrawerKey)
-  } else {
-    unbindDrawerKey()
-  }
-})
-
 onBeforeUnmount(() => {
   disposed = true
-  unbindDrawerKey()
   if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
   if (searchBlurTimer) { clearTimeout(searchBlurTimer); searchBlurTimer = null }
   if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null }
@@ -600,8 +574,8 @@ const pageNumbers = computed(() => {
 
     <!-- ======================== 右侧抽屉 ======================== -->
     <Teleport to="body">
-      <div v-if="drawerOpen || (detail && !drawerOpen)" class="drawer-overlay" :class="{ show: drawerOpen }" @click.self="closeDrawer">
-        <div class="drawer-panel" :class="{ show: drawerOpen }">
+      <div v-if="drawerVisible" class="drawer-overlay" :class="{ show: drawerOpen }" @click.self="closeDrawer">
+        <div ref="drawerDialogRef" class="drawer-panel" :class="{ show: drawerOpen }" role="dialog" aria-modal="true" aria-labelledby="portfolio-drawer-title" tabindex="-1">
           <!-- 抽屉头部 -->
           <div class="drawer-header">
             <div style="min-width: 0">
@@ -611,6 +585,7 @@ const pageNumbers = computed(() => {
                   :maxlength="NAME_MAX"
                   :disabled="renameSaving"
                   placeholder="组合名称"
+                  data-esc-local
                   style="width: min(260px, 100%)"
                   @keyup.enter="saveRename()"
                   @keyup.esc="cancelRename"
@@ -622,12 +597,13 @@ const pageNumbers = computed(() => {
                   <button class="ghost" style="padding: 2px 10px" :disabled="renameSaving" @click="cancelRename">取消</button>
                 </div>
               </template>
-              <h2 v-else style="margin: 0">
+              <h2 v-else id="portfolio-drawer-title" style="margin: 0">
                 {{ p?.name ?? '组合详情' }}
                 <button
                   v-if="p"
                   class="ghost"
                   title="修改组合名称"
+                  aria-label="修改组合名称"
                   style="font-size: 13px; padding: 0 6px; margin-left: 6px; vertical-align: middle"
                   @click="startRename(p.name)"
                 >
@@ -641,7 +617,7 @@ const pageNumbers = computed(() => {
                 <span v-if="loading" class="spin" />
                 刷新
               </button>
-              <button class="ghost" style="font-size: 20px; line-height: 1; padding: 0 8px" @click="closeDrawer">
+              <button class="ghost" style="font-size: 20px; line-height: 1; padding: 0 8px" aria-label="关闭组合详情" @click="closeDrawer">
                 ✕
               </button>
             </div>
