@@ -31,6 +31,7 @@ STOCK_DATA_DIR=./data ./bin/server
 - 未登录访问业务接口返回 401；仅 `/api/health`、`/api/ready`、`/api/docs`、`/api/openapi.json`、`/api/auth/{login,logout,me}` 与登录页等静态资源公开。
 - Redis 可选：不可用时缓存与任务相关能力自动降级。
 - 登录态使用 HttpOnly Cookie（`ffs_session`）+ Origin/Referer CSRF 校验；HTTPS 部署时自动带 `Secure`（可配 `cookie_secure`）。
+- 反向代理部署（如 Cloudflare / 宿主机 Nginx 终止 TLS 后再转到容器 8000 端口）必须向后端传递浏览器侧协议：`deploy/nginx.conf` 会优先透传外层 `X-Forwarded-Proto`，应用也识别 Cloudflare 的 `CF-Visitor`；若外层代理无法透传，可将公网来源显式配置到 `CORS_ALLOW_ORIGINS`（如 `https://oneday2.furina.in`）作为 CSRF 白名单兜底。否则 HTTPS 页面上的 Cookie 写请求会被同源校验误判为 403。
 
 ## 容器镜像
 

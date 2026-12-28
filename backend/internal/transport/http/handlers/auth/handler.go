@@ -54,16 +54,9 @@ func TokenFromRequest(c *echo.Context) string {
 	return ""
 }
 
-// requestIsHTTPS 判断原始请求是否经 HTTPS 到达（直连 TLS 或反向代理头）。
+// requestIsHTTPS 判断浏览器侧请求是否经 HTTPS 到达（直连 TLS 或反向代理头）。
 func requestIsHTTPS(req *http.Request) bool {
-	if req.TLS != nil {
-		return true
-	}
-	if proto := req.Header.Get("X-Forwarded-Proto"); proto != "" {
-		first := strings.TrimSpace(strings.Split(proto, ",")[0])
-		return strings.EqualFold(first, "https")
-	}
-	return false
+	return requestScheme(req) == "https"
 }
 
 func (h *Handler) cookieSecure(c *echo.Context) bool {

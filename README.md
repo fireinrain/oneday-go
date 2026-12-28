@@ -151,7 +151,7 @@ docker run --rm -p 8080:8080 -v oneday-go-data:/app/data oneday-go
 - 角色：`super_admin`、`admin`、`viewer`；权限点：`user:manage`、`data:read`、`data:write`、
   `pick:run`、`game:play`、`portfolio:write`、`watchlist:write`、`diary:write`、`reports:read`。
 - 密码 PBKDF2-SHA256（20 万轮，兼容原系统哈希）；会话 token 只存 SHA-256，7 天过期。
-- 会话使用 HttpOnly/SameSite=Lax Cookie（`ffs_session`，HTTPS 自动 `Secure`）+ Origin/Referer CSRF 校验；登录响应不下发 token，前端不把令牌写入 localStorage。
+- 会话使用 HttpOnly/SameSite=Lax Cookie（`ffs_session`，HTTPS 自动 `Secure`）+ Origin/Referer CSRF 校验；登录响应不下发 token，前端不把令牌写入 localStorage。HTTPS 反向代理（Cloudflare / 宿主机 Nginx）需透传浏览器侧协议头；内置 Nginx 已透传外层 `X-Forwarded-Proto`，应用也识别 `CF-Visitor`，必要时可用 `CORS_ALLOW_ORIGINS` 显式配置公网来源。
 
 ## API
 

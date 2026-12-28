@@ -116,6 +116,20 @@ func TestSessionCookieSecurity(t *testing.T) {
 	}
 }
 
+func TestSessionCookieSecureViaCloudflareVisitor(t *testing.T) {
+	e := newAuthTestEcho(t, auth.Config{})
+	rec := loginRecorder(t, e, map[string]string{
+		// 生产链路常见情况：内层代理把 X-Forwarded-Proto 覆盖成 http，
+		// 但 Cloudflare 的 CF-Visitor 仍记录浏览器侧为 https。
+		"X-Forwarded-Proto": "http",
+		"CF-Visitor":        `{"scheme":"https"}`,
+	})
+	ck := findSessionCookie(rec)
+	if ck == nil || !ck.Secure {
+		t.Fatalf("Cloudflare HTTPS 访问时应设置 Secure Cookie: %+v", ck)
+	}
+}
+
 func TestCSRFGuard(t *testing.T) {
 	e := echo.New()
 	e.HTTPErrorHandler = (&httpx.ErrorHandler{}).Handle
@@ -138,6 +152,9 @@ func TestCSRFGuard(t *testing.T) {
 		{"cookie same origin", http.MethodPost, "/write", "x", map[string]string{"Origin": "http://example.com"}, http.StatusOK},
 		{"cookie same origin referer", http.MethodPost, "/write", "x", map[string]string{"Referer": "http://example.com/watchlist"}, http.StatusOK},
 		{"cookie https proxy", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://example.com", "X-Forwarded-Proto": "https"}, http.StatusOK},
+		{"cookie cloudflare https over internal http", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://example.com", "X-Forwarded-Proto": "http", "CF-Visitor": `{"scheme":"https"}`}, http.StatusOK},
+		{"cookie cloudflare http mismatch", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://example.com", "CF-Visitor": `{"scheme":"http"}`}, http.StatusForbidden},
+		{"cookie cloudflare forged origin", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://evil.example", "CF-Visitor": `{"scheme":"https"}`}, http.StatusForbidden},
 		{"cookie allowed cors origin", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://allowed.example"}, http.StatusOK},
 		{"bearer bypass", http.MethodPost, "/write", "x", map[string]string{"Origin": "https://evil.example", "Authorization": "Bearer abc"}, http.StatusOK},
 		{"safe method cookie", http.MethodGet, "/get", "x", map[string]string{"Origin": "https://evil.example"}, http.StatusOK},

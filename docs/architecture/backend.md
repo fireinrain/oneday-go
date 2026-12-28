@@ -96,7 +96,7 @@ Service → Handler → 路由 → 测试 → 行为对照。
 2. `Recover`：兜住 panic。
 3. `AccessLog`：方法、路径、状态、耗时、请求 ID。
 4. `CORS`：仅在配置了 `cors.allow_origins` 时启用（显式来源 + `AllowCredentials`，预检尽早返回；禁止 `*` 与凭证混用）。
-5. `CSRFGuard`：Cookie 会话的写请求必须携带同源 `Origin`/`Referer`（或显式允许的 CORS 来源）；Bearer/未带 Cookie 的请求放行。
+5. `CSRFGuard`：Cookie 会话的写请求必须携带同源 `Origin`/`Referer`（或显式允许的 CORS 来源）；Bearer/未带 Cookie 的请求放行。同源协议按「直连 TLS → `CF-Visitor` → `X-Forwarded-Proto` → http」判定，避免多层 HTTPS 代理下把同源写请求误判为 403。
 6. `BodyLimit`：请求体大小限制。
 7. `RequireUser`：全站登录门禁，白名单为健康检查、就绪检查与 `/api/auth/*`（原第三方全网热度代理不再免登录）。
 
@@ -260,7 +260,7 @@ cmd/server/main.go
 ## 认证安全
 
 - **会话凭证**：浏览器登录后 token 只写入 `ffs_session` HttpOnly Cookie（`Path=/`、`SameSite=Lax`、`Max-Age=7d`；HTTPS 直连、`X-Forwarded-Proto: https` 或 `[auth].cookie_secure / AUTH_COOKIE_SECURE` 时带 `Secure`），JSON 响应不返回 token；前端不再读写 `localStorage` 令牌，启动时清理旧版本遗留键。API 客户端仍可用 `Authorization: Bearer <token>`，认证中间件优先使用显式请求头。
-- **CSRF**：`CSRFGuard` 对携带会话 Cookie 的写方法校验 `Origin`（缺省用 `Referer`）必须与请求同源或命中显式 CORS 白名单，否则 403；显式 Bearer 头与安全方法不受影响。
+- **CSRF**：`CSRFGuard` 对携带会话 Cookie 的写方法校验 `Origin`（缺省用 `Referer`）必须与请求同源或命中显式 CORS 白名单，否则 403；显式 Bearer 头与安全方法不受影响。同源协议推断顺序为直连 TLS → `CF-Visitor` → `X-Forwarded-Proto` → http，Cookie 的 `Secure` 判定共用该逻辑；反向代理必须透传外层 HTTPS 协议头（`deploy/nginx.conf` 已保留外层 `X-Forwarded-Proto`），或显式把公网来源配置到 `cors.allow_origins`。
 - **前端启动校验**：路由守卫首次导航与 `App.vue` 挂载均通过 `/api/auth/me` 以 Cookie 解析身份，共享同一次在途请求；不再依赖本地 `token` 判断登录态。暴露的 iframe 均添加 `sandbox="allow-scripts allow-same-origin"`（第三方图表/云图）。
 - **默认管理员密码启动告警**：启动时（`authSvc.Init` 之后）扫描启用中的 `super_admin`，用实际密码哈希校验是否仍使用默认密码 `admin123`；若是则输出一条 `WARN` 日志提示立即修改默认管理员账号密码，不拒绝启动；已改密或使用强密码初始化时不告警，日志不输出密码明文。检测失败也仅告警，不影响启动。
 - 登录失败限流（`modules/auth/loginguard.go`）：固定窗口，同一 `(IP, 账号)` 默认 5 次、

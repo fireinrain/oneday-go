@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
@@ -77,14 +78,48 @@ func originAllowed(req *http.Request, origin string, allowed map[string]bool) bo
 	if err != nil {
 		return false
 	}
-	scheme := "http"
+	return strings.EqualFold(u.Scheme, requestScheme(req)) && strings.EqualFold(u.Host, req.Host)
+}
+
+// requestScheme 推断浏览器侧实际使用的协议。
+// 优先级：直连 TLS → Cloudflare CF-Visitor → X-Forwarded-Proto → http。
+// 双层反向代理（例如 Cloudflare/宿主机终止 TLS 后再交给容器内 Nginx）中，
+// 内层若把 X-Forwarded-Proto 覆盖成自身的 http，会让 HTTPS 同源写请求被误判为跨站；
+// CF-Visitor 由 Cloudflare 按客户端实际协议写入，优先采用可避免该误判。
+func requestScheme(req *http.Request) string {
 	if req.TLS != nil {
-		scheme = "https"
-	} else if proto := req.Header.Get("X-Forwarded-Proto"); proto != "" {
-		first := strings.TrimSpace(strings.Split(proto, ",")[0])
-		if strings.EqualFold(first, "https") {
-			scheme = "https"
-		}
+		return "https"
 	}
-	return strings.EqualFold(u.Scheme, scheme) && strings.EqualFold(u.Host, req.Host)
+	if scheme := cfVisitorScheme(req.Header.Get("CF-Visitor")); scheme != "" {
+		return scheme
+	}
+	if proto := firstForwardedValue(req.Header.Get("X-Forwarded-Proto")); proto != "" {
+		return proto
+	}
+	return "http"
+}
+
+func firstForwardedValue(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(strings.Split(raw, ",")[0]))
+}
+
+func cfVisitorScheme(raw string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	var visitor struct {
+		Scheme string `json:"scheme"`
+	}
+	if err := json.Unmarshal([]byte(raw), &visitor); err != nil {
+		return ""
+	}
+	switch scheme := strings.ToLower(strings.TrimSpace(visitor.Scheme)); scheme {
+	case "http", "https":
+		return scheme
+	default:
+		return ""
+	}
 }
