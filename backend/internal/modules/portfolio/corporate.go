@@ -40,26 +40,49 @@ type positionState struct {
 //   - 交易/估值/涨跌停仍使用不复权原始价；
 //   - 同一 (portfolio_id, code, ex_date) 只入账一次，重复调用幂等。
 func (s *Service) applyCorporateActions(ctx context.Context, pid int64, upTo string) (int, error) {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
+	return s.applyCorporateActionsLocked(ctx, pid, upTo)
+}
+
+// applyCorporateActionsLocked 在已持有组合锁时入账；遇到并发 claim 冲突会重新读取最新状态重试。
+func (s *Service) applyCorporateActionsLocked(ctx context.Context, pid int64, upTo string) (int, error) {
+	const maxAttempts = 3
+	total := 0
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		applied, conflict, err := s.applyCorporateActionsOnce(ctx, pid, upTo)
+		total += applied
+		if err != nil {
+			return total, err
+		}
+		if !conflict {
+			return total, nil
+		}
+	}
+	return total, apperr.Conflict("公司行动入账发生并发冲突，请重试")
+}
+
+func (s *Service) applyCorporateActionsOnce(ctx context.Context, pid int64, upTo string) (int, bool, error) {
 	if upTo == "" {
-		return 0, nil
+		return 0, false, nil
 	}
 	p, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
-		return 0, apperr.Internal(err)
+		return 0, false, apperr.Internal(err)
 	}
 	if p == nil {
-		return 0, nil
+		return 0, false, nil
 	}
 	positions, err := s.store.PortfolioPositions(ctx, pid)
 	if err != nil {
-		return 0, apperr.Internal(err)
+		return 0, false, apperr.Internal(err)
 	}
 	if len(positions) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	actions, err := s.store.PortfolioCorporateActions(ctx, pid)
 	if err != nil {
-		return 0, apperr.Internal(err)
+		return 0, false, apperr.Internal(err)
 	}
 	processed := make(map[string]bool, len(actions))
 	for _, a := range actions {
@@ -77,7 +100,7 @@ func (s *Service) applyCorporateActions(ctx context.Context, pid int64, upTo str
 	}
 	eventsByCode, err := s.store.AdjustEventsMany(ctx, codes)
 	if err != nil {
-		return 0, apperr.Internal(err)
+		return 0, false, apperr.Internal(err)
 	}
 
 	states := make(map[string]positionState, len(positions))
@@ -110,7 +133,7 @@ func (s *Service) applyCorporateActions(ctx context.Context, pid int64, upTo str
 		}
 	}
 	if len(candidates) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].event.Date != candidates[j].event.Date {
@@ -229,17 +252,17 @@ func (s *Service) applyCorporateActions(ctx context.Context, pid int64, upTo str
 		}
 		ok, err := s.store.ApplyPortfolioCorporateAction(ctx, act)
 		if err != nil {
-			return applied, apperr.Internal(err)
+			return applied, false, apperr.Internal(err)
 		}
 		if !ok {
-			processed[key] = true
-			continue
+			// 其他请求已抢占该事件：不能继续用旧快照写后续事件，交由外层重读重算。
+			return applied, true, nil
 		}
 		processed[key] = true
 		applied++
 		states[cand.code] = positionState{shares: newShares, avg: avgAfter, name: st.name}
 	}
-	return applied, nil
+	return applied, false, nil
 }
 
 func roundShares(v float64) int {

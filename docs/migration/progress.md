@@ -466,3 +466,70 @@ cd web && npm run build              vue-tsc + vite build 通过
 ```
 
 未完成/说明：MySQL/PostgreSQL 真实库迁移仍依赖 CI `db-matrix`；本地无 PG/MySQL 实例未实跑。
+
+## 2026-12-28（后端整体扫描修复：日历语义、交易并发、小游戏双盲与问财串行化）
+
+### 已完成
+
+- 交易日历：`store.IsTradingDay` 按年度覆盖区间判定——精确行优先，区间内缺行返回休市，区间外/整年无数据返回未知；`NextOpenDays`/`NextOpenDaysMap` 改为直接查询开市日；日历抓取后复查年份覆盖；问财跨年无日历按“不跳过”处理。
+- 组合：新增 `store.PortfolioTradeRequest` 与单事务 `ExecutePortfolioTrade`；service 按组合加锁，`Trade`/`Refresh`/`RefreshAll`/`snapshot`/`Rename`/`Delete` 串行；公司行动 claim 冲突重读重算最多 3 次；卖出支持一次性零股清仓。
+- 小游戏：`Action` 按 session 串行；双盲脱敏 `session.code/name`；提前结束按可见最后一根 bar 结算并持久化持仓/现金/成本；已完成局使用已保存指标。
+- 问财：手动/定时运行按订阅串行，锁内复查当日运行记录与重试规则。
+- 其他：auth 用户更新/删除加锁保护最后超级管理员；watchlist/nationaltm 补 `rows.Err()`；dataadmin 日线任务记录股票列表读取失败；`dialect.go` 注释同步三方言。
+- 测试：新增组合事务回滚/并发买入/送转派息/零股卖出、小游戏提前结算与并发 Action、问财跨年无日历与并发手动运行、日历缺行与下一交易日测试；修正部分旧夹具以提供完整年度日历覆盖。
+
+### 验证
+
+- `go vet ./...`、`go build ./...` 通过。
+- `go test ./... -count=1` 通过。
+- `go test -race ./internal/store ./internal/transport/http/handlers/calendar ./internal/transport/http/handlers/wencai ./internal/jobs ./internal/modules/wencai ./internal/modules/portfolio ./internal/modules/game ./internal/modules/auth ./internal/modules/dataadmin ./internal/modules/xuanxue ./internal/platform/database -count=1` 通过。
+
+### 边界
+
+- 并发保护为单实例进程内锁，与 K-013 单实例部署一致；多副本需数据库锁/分布式锁。
+- 交易日历数据未覆盖的日期返回未知并沿用调用方降级逻辑，不臆造休市结论。
+- 文档已同步 K-067 / D-045。
+
+## 2026-12-28（集合竞价历史验证：收盘后预计算持久化与异步刷新）
+
+### 已完成
+
+- 后端服务：新增 `ValidationResult.generated_at/max_dates`；`Service.ComputeAndSaveValidation` 写入 meta（`auction:validation:v1:<max_dates>`）；`Service.ValidationCached` 只读缓存，未生成返回 `ErrValidationNotReady`。
+- 定时任务：新增 `jobs.AuctionValidationJob`（交易日 17:35 后，成功幂等、失败 15 分钟冷却最多 3 次），在 `wireJobs` 注册，预计算默认 120 日。
+- HTTP：`GET /api/auction/validation` 只读持久化结果；新增 `POST /api/auction/validation/refresh`（`data:write`，返回 task_id，同参数运行中复用）与 `GET /api/auction/validation/task/:tid`（data:read）；`force` 查询参数移除。
+- 性能：验证循环不再逐日重复查询 `CallAuctionDates` / `CallAuctionRowsForDates`，改为一次预取验证日 + 各日前 5 个快照日，并通过 `assembleItemsWithHistory` 复用；逐日检查 context 取消。
+- 前端：`AuctionValidationModal` 只读缓存；重新计算提交异步任务并每 2 秒轮询，完成自动加载；显示生成时间；无 `data:write` 权限隐藏按钮；组件卸载时停止轮询。
+- 契约/文档：OpenAPI 重新生成；路由权限矩阵、OpenAPI 契约测试更新；新增 K-068、D-046。
+
+### 验证
+
+- `go test ./internal/modules/auction ./internal/jobs ./internal/transport/http/handlers/auction ./internal/bootstrap -count=1` 通过。
+- `go test ./... -count=1` 通过。
+- `npm run build` 通过。
+
+### 边界
+
+- 首次部署后需等到下一个交易日 17:35 自动预计算，或由具备 `data:write` 的用户点击“重新计算”；未生成时接口返回 404 可读提示。
+- 任务状态为 queued/running/done/error，不提供百分比进度；完整日志记录在调度任务/任务池中。
+
+## 2026-12-28（集合竞价快照精简字段与缓存瘦身）
+
+### 已完成
+
+- 新增 `backend/internal/modules/auction/snapshot_fields.go`：50 字段白名单（截图 17 列及前端本地筛选、表头排序、悬停说明、AQS 候选标记依赖字段）；`buildSnapshot` 在 `assembleItems` 之后裁剪，历史验证仍使用完整字段计算。
+- 缓存：`auction:day:v2:<date>` 与 `auction:snap:v2:<date>:<sort>:<dir>:<limit>` 均保存精简条目；v2 key 直接旁路旧版完整字段缓存；60 秒响应缓存提前到当日快照读取之前，显式 `date` 时不再查询 `CallAuctionDates`；采集成功同时失效当日 day 与 snap 缓存。
+- 排序：`sortKeys` 收敛为白名单子集（移除 `amount_ffmv_pct/volume_ratio`，补充 `ret_3d/ret_10d/volatility_20d`），单测校验排序键均存在于白名单。
+- 前端：`web/src/api/index.ts` 的 `AuctionItem` 收窄为同一白名单；`Auction.vue` 本地筛选/排序逻辑保持不变。
+- 测试：`snapshot_fields_test.go` 覆盖排序键白名单约束、day/snap 缓存与响应均无未精简字段、采集后响应缓存失效；`service_test.go` 更新快照断言。
+- 文档：新增 D-047、K-069，更新本节进度。
+
+### 验证
+
+- `go test ./internal/modules/auction -count=1` 通过。
+- `go vet ./...`、`go build ./...`、`go test ./... -count=1` 通过。
+- `web npm run build`、`web npm run test`（35 项）通过。
+
+### 边界
+
+- 需部署后实测线上响应体积与 TTFB；`limit=300` 仍仅作为前端渲染条数上限，请求固定 `FULL_LIMIT=6000` 以保持本地筛选/排序。
+- 已随 2026-12-28 发布提交并入 v1.0.0。

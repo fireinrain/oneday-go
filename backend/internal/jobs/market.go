@@ -71,6 +71,59 @@ func AuctionJob(st *store.Store, capture JobFunc, now Clock) *Job {
 	}
 }
 
+// AuctionValidationJob 在交易日 17:35 后预计算集合竞价历史验证并持久化结果，
+// 让页面请求只读缓存、不在请求线程里跑完整回测。成功后写当日完成标记；
+// 失败最多重试 3 次（间隔 15 分钟），避免收盘后 CPU 被反复重算打满。
+func AuctionValidationJob(st *store.Store, run JobFunc, now Clock) *Job {
+	return &Job{
+		Name:  "auction-validation",
+		Every: 5 * time.Minute,
+		ShouldRun: func(t time.Time) bool {
+			if t.Weekday() == time.Saturday || t.Weekday() == time.Sunday {
+				return false
+			}
+			return t.Hour()*100+t.Minute() >= 1735
+		},
+		Run: func(ctx context.Context) error {
+			cur := clockOf(now).In(timeutil.CN)
+			today := cur.Format(timeutil.DateLayout)
+			if open, err := st.IsTradingDay(ctx, today); err == nil && open != nil && !*open {
+				return nil
+			}
+			if v, ok := getMetaLog(ctx, st, "auction:validation:daily:"+today); ok && v != "" {
+				return nil
+			}
+			if until, ok := getMetaLog(ctx, st, "auction:validation:retry:"+today); ok && until != "" {
+				if t, err := time.Parse(time.RFC3339, until); err == nil && cur.Before(t) {
+					return nil
+				}
+			}
+			attemptsKey := "auction:validation:attempts:" + today
+			retryKey := "auction:validation:retry:" + today
+			if metaInt(ctx, st, attemptsKey) >= 3 {
+				return nil
+			}
+			err := run(ctx)
+			if err == nil {
+				setMetaLog(ctx, st, retryKey, "")
+				setMetaLog(ctx, st, attemptsKey, "0")
+				return st.SetMeta(ctx, "auction:validation:daily:"+today, cur.Format(time.RFC3339))
+			}
+			attempts := metaInt(ctx, st, attemptsKey) + 1
+			setMetaLog(ctx, st, attemptsKey, strconv.Itoa(attempts))
+			if attempts >= 3 {
+				// 当天不再重试，次日重新开始。
+				tomorrow := cur.AddDate(0, 0, 1)
+				setMetaLog(ctx, st, retryKey,
+					time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, timeutil.CN).Format(time.RFC3339))
+			} else {
+				setMetaLog(ctx, st, retryKey, cur.Add(15*time.Minute).Format(time.RFC3339))
+			}
+			return err
+		},
+	}
+}
+
 // NTSyncJob 在每日 02:00~02:05 做一次国家队增量同步（meta 幂等）。
 func NTSyncJob(st *store.Store, syncFn JobFunc, now Clock) *Job {
 	return &Job{

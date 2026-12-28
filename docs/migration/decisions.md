@@ -445,3 +445,39 @@
   - 按用户要求：不对 `HotRank.vue` 的 `wzslinker.top` 外链做 HTTPS/本站代理改造（P0 阶段已按北交所规则停用第三方入口，本次保持不变）；P2-2、P2-3/4/5 不处理，保持原样。
 - **替代方案**：每个页面重复写 `document.addEventListener('keydown')`（容易遗漏和双监听）；引入 UI 组件库统一 Dialog（改动面大且与现有轻量自定义样式冲突）；只在 `api/index.ts` 拦截器藏掉 5xx（页面仍可能直接读 `error.response` 或拼接 `err.message`）。
 - **影响/边界**：新增 `useDialog.test.ts`（6 项：初始聚焦/焦点归还、嵌套 Esc、Tab 循环、`data-esc-local`、卸载清理、`getFocusable` 过滤）与 `error.test.ts`（20 项：4xx 安全提示、5xx 固定文案与 request_id 校验、危险模式、取消/超时/网络错误）；`npm run build` 后产物文件名变化属预期。未引入 Playwright/E2E，交互测试基于 Vitest + jsdom。
+
+
+## D-045 后端整体扫描后的交易与并发边界收敛
+
+- **背景**：2026-12-28 第二轮后端扫描发现交易日历“已收录年份缺行返回 nil”、组合交易多事务与公司行动旧快照覆盖、小游戏双盲返回 session 原值且提前结算未持久化、问财手动/定时运行竞争、以及少量错误被静默吞掉。
+- **选择**：
+  - 交易日历以年度 `min_cal_date..max_cal_date` 作为“已覆盖区间”：精确行存在返回真实值，区间内缺行返回 `false`（只落库开市日，缺行即休市），区间外或整年无数据返回 `nil` 交由调用方降级；下一交易日直接查询区间内 `is_open=1`。
+  - 组合交易在 store 单事务内完成校验与写入（`ExecutePortfolioTrade`），service 按组合加进程内锁；公司行动按组合串行并在 claim 冲突时重读重算，最多 3 次；零股仅允许一次性卖出全部持仓。
+  - 小游戏 `Action` 按 session 串行；双盲同时脱敏 `session.code/name`；提前结束按当前已展示的最后一根 bar 结算并保存持仓/现金/成本；已完成 session 优先使用已保存 `metrics_json`。
+  - 问财手动与定时运行按订阅串行，锁内复查当日运行状态；auth 用户更新/删除加锁保护最后一个超级管理员；查询遍历补 `rows.Err()`；后台日线任务显式记录读取股票列表失败。
+- **影响/边界**：以上并发保护为单实例进程内锁（与 K-013 单实例部署一致）；多副本需改为数据库锁/分布式锁。交易日历区间外返回 `nil` 的降级行为依赖调用方按工作日近似，若日历数据只覆盖到年中，年末日期不会被误判为休市。
+
+
+## D-046 集合竞价历史验证改为收盘后预计算 + 异步刷新任务
+
+- **背景**：历史验证需要跨多日快照、全市场日 K 与 AQS v2 计算，线上实测单日约 24 秒、全量 24 个快照日超过 Cloudflare 100 秒超时阈值；原实现把完整回测放在 GET 请求线程，用户每次打开弹窗或强制重算都要等待甚至 524。
+- **选择**：
+  - 验证结果持久化到 `meta` 表：`auction:validation:v1:<max_dates>`，包含 `generated_at`、`max_dates`；按 `max_dates` 分开存储。
+  - 交易日 17:35 后由 `auction-validation` Cron 任务预计算默认 120 日（成功写当日完成标记，失败 15 分钟冷却、最多 3 次）；非交易日跳过。
+  - `GET /api/auction/validation` 只读取持久化结果，不触发计算；未生成返回 404 及可读提示。
+  - 手动“重新计算”改为 `POST /api/auction/validation/refresh`（`data:write`）提交既有的进程内有界任务池，立即返回 `task_id`；`GET /api/auction/validation/task/:tid` 查询状态，前端每 2 秒轮询并在完成后重新读取结果。
+  - 同一参数的手动任务复用正在运行的任务；service 内 `validationMu` 串行化定时/手动重算，并在等待锁后发现已有不早于本次请求开始时间的结果时直接复用。
+  - 验证预取所有验证日及各自前 5 个快照日的快照行，`assembleItemsWithHistory` 复用预取结果，去掉循环内重复的全量查询；每个日期循环检查 `ctx.Err()` 以便任务取消/超时及时退出。
+- **影响/边界**：定时任务默认在收盘后运行，此时昨日快照的 T+1 日 K 已生成；当天快照因缺 T+1 数据按原口径剔除，次日收盘后结果自动补齐。持久化位于业务数据库 meta 表，不依赖 Redis；多实例部署时任务池/串行锁仍是单实例语义（与 D-014 一致）。
+
+## D-047 集合竞价快照精简返回字段并同步精简缓存
+
+- **背景**：线上 `GET /api/auction/snapshot?limit=6000` 原始响应约 8.9MB（5443 只 × 78 字段），TTFB 约 4.8 秒；前端为保留本地搜索/板块/高开/AQS 筛选与表头排序，无法直接让 `limit=300` 成为后端请求上限（`limit=300` 只控制最终渲染行数）。慢的主要来源是 `auction:day:<date>` 完整快照缓存体积与 JSON 反序列化。
+- **选择**：
+  - 在 `backend/internal/modules/auction/snapshot_fields.go` 定义 `snapshotItemFields` 白名单（50 个字段）：截图展示的 17 列 + 本地筛选/表头排序字段 + 表头悬停说明与 AQS 候选标记依赖字段。DB 原始列（`pre_close/open/float_mv/free_float_mv/captured_at` 等）及 `aqs_score_raw` 等中间/展示无关字段不再下发。
+  - `buildSnapshot` 在 `assembleItems` 之后调用 `slimSnapshotItems`，`auction:day` 与 `auction:snap` 缓存以及响应均只保存精简条目；历史验证走 `assembleItemsWithHistory`，完整字段计算口径不受影响。
+  - `auction:day` / `auction:snap` key 升级为 `v2`，部署后直接旁路旧版未精简缓存（旧 key 按原 TTL 自然过期），避免首次请求继续反序列化大对象。
+  - `Snapshot` 先查 60 秒排序响应缓存，再按需读取当日快照；显式传 `date` 时不再额外查询 `CallAuctionDates`。采集成功同时失效当日 `auction:day` 与 `auction:snap` 缓存，避免窗口内轮询读到旧排序结果。
+  - `sortKeys` 收敛为白名单子集，单测约束“排序键必须存在于白名单”；同步收窄前端 `AuctionItem` 类型，不改 `Auction.vue` 本地筛选/排序逻辑。
+- **替代方案**：把后端请求改成 `limit=300`（会破坏本地筛选/排序，用户明确否决）；直接改短字段名（收益有限、需全链路改键名，风险大）；保留旧缓存 key 仅在读取时裁剪（仍要反序列化 8.9MB 旧对象）。
+- **影响/边界**：`AuctionItem` 字段白名单是前后端契约，新增展示/排序/筛选字段时需同时改 `snapshot_fields.go`、`web/src/api/index.ts`、`Auction.vue` 及单测。已完成本地单测与构建，线上体积/耗时需部署后复测。

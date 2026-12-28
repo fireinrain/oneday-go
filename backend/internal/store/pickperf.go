@@ -251,7 +251,7 @@ func (s *Store) PendingPickPerfReasonCounts(ctx context.Context) (map[string]int
 }
 
 // NextOpenDays 返回 date 之后 n 个交易日（升序，以 trade_calendar 为准）。
-// 日历未覆盖时返回已找到的部分（与原实现一致）。
+// 直接按开市日查询，不依赖休市日是否有行；只向后看 40 个自然日。
 func (s *Store) NextOpenDays(ctx context.Context, date string, n int) ([]string, error) {
 	if date == "" || n <= 0 {
 		return nil, nil
@@ -260,24 +260,11 @@ func (s *Store) NextOpenDays(ctx context.Context, date string, n int) ([]string,
 	if err != nil {
 		return nil, nil
 	}
-	out := make([]string, 0, n)
-	for i := 1; i <= 40; i++ {
-		d := start.AddDate(0, 0, i)
-		open, err := s.IsTradingDay(ctx, d.Format(timeutil.DateLayout))
-		if err != nil {
-			return nil, err
-		}
-		if open == nil {
-			break
-		}
-		if *open {
-			out = append(out, d.Format(timeutil.DateLayout))
-			if len(out) == n {
-				break
-			}
-		}
-	}
-	return out, nil
+	end := start.AddDate(0, 0, 40).Format(timeutil.DateLayout)
+	return s.queryStrings(ctx,
+		`SELECT cal_date FROM trade_calendar
+		 WHERE cal_date > ? AND cal_date <= ? AND is_open = 1
+		 ORDER BY cal_date LIMIT ?`, date, end, n)
 }
 
 var pickPerfColumns = map[string]bool{

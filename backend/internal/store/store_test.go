@@ -30,7 +30,8 @@ func seed(t *testing.T, db *sql.DB) {
 		`INSERT INTO limit_up_pool(date, code) VALUES
 			('20260105','000001'), ('20260105','600000'), ('20260106','000001')`,
 		`INSERT INTO trade_calendar(cal_date, is_open) VALUES
-			('20260105',1), ('20260106',1), ('20260107',0), ('20260108',1)`,
+			('20260105',1), ('20260106',1), ('20260107',0), ('20260108',1),
+			('20260112',1), ('20260113',1)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {
@@ -63,8 +64,11 @@ func TestTradeCalendarQueries(t *testing.T) {
 	if v, err := s.IsTradingDay(ctx, "20260107"); err != nil || v == nil || *v {
 		t.Fatalf("20260107 closed = %v, %v", v, err)
 	}
-	if v, err := s.IsTradingDay(ctx, "20260109"); err != nil || v != nil {
-		t.Fatalf("未收录日期应返回 nil: %v, %v", v, err)
+	if v, err := s.IsTradingDay(ctx, "20260109"); err != nil || v == nil || *v {
+		t.Fatalf("已收录年份的缺失日期应返回休市 false: %v, %v", v, err)
+	}
+	if v, err := s.IsTradingDay(ctx, "20270104"); err != nil || v != nil {
+		t.Fatalf("整年未收录应返回 nil: %v, %v", v, err)
 	}
 
 	days, err := s.TradingDaysBetween(ctx, "20260104", "20260109")
@@ -85,6 +89,28 @@ func TestTradeCalendarQueries(t *testing.T) {
 	}
 	if len(recent) != 2 || recent[0] != "20260108" || recent[1] != "20260106" {
 		t.Fatalf("RecentTradingDays = %v", recent)
+	}
+
+	next, err := s.NextOpenDays(ctx, "20260108", 2)
+	if err != nil || len(next) != 2 || next[0] != "20260112" || next[1] != "20260113" {
+		t.Fatalf("NextOpenDays 应跨过缺失的休市日 = %v, %v", next, err)
+	}
+	nextMap, err := s.NextOpenDaysMap(ctx, []string{"20260108", "20260106"})
+	if err != nil || nextMap["20260108"] != "20260112" || nextMap["20260106"] != "20260108" {
+		t.Fatalf("NextOpenDaysMap = %v, %v", nextMap, err)
+	}
+}
+
+func TestHolidayLengthUsesCoveredYearClosedDays(t *testing.T) {
+	s, db := newTestStore(t)
+	seed(t, db)
+	ctx := context.Background()
+	n, err := s.HolidayLengthWithin(ctx, 5, "20260105")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("20260107 休市应识别为 1 天，实际 %d", n)
 	}
 }
 

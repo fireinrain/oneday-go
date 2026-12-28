@@ -365,26 +365,31 @@ func (s *Store) NTPositions(ctx context.Context, f NTPositionFilter) ([]map[stri
 				`SELECT holder_name, SUM(hold_amount * 10000 * curr_price) AS total_mv
 				 FROM nt_positions_analysis WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")+`
 				 AND holder_name IN (`+placeholders(len(holders))+`) GROUP BY holder_name`, hArgs...)
-			if err == nil {
-				totals := make(map[string]float64)
-				for hRows.Next() {
-					var name string
-					var mv sql.NullFloat64
-					if err := hRows.Scan(&name, &mv); err != nil {
-						hRows.Close()
-						return nil, 0, err
-					}
-					totals[name] = mv.Float64
+			if err != nil {
+				return nil, 0, err
+			}
+			totals := make(map[string]float64)
+			for hRows.Next() {
+				var name string
+				var mv sql.NullFloat64
+				if err := hRows.Scan(&name, &mv); err != nil {
+					hRows.Close()
+					return nil, 0, err
 				}
+				totals[name] = mv.Float64
+			}
+			if err := hRows.Err(); err != nil {
 				hRows.Close()
-				for _, r := range items {
-					mv := dbvalFloat(r["hold_amount"]) * 10000 * dbvalFloat(r["curr_price"])
-					denom := totals[dbvalString(r["holder_name"])]
-					if denom > 0 {
-						r["hold_weight"] = mv / denom
-					} else {
-						r["hold_weight"] = 0.0
-					}
+				return nil, 0, err
+			}
+			hRows.Close()
+			for _, r := range items {
+				mv := dbvalFloat(r["hold_amount"]) * 10000 * dbvalFloat(r["curr_price"])
+				denom := totals[dbvalString(r["holder_name"])]
+				if denom > 0 {
+					r["hold_weight"] = mv / denom
+				} else {
+					r["hold_weight"] = 0.0
 				}
 			}
 		}

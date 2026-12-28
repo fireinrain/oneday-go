@@ -76,6 +76,8 @@ type Service struct {
 	// 热路径缓存：每个 API 请求原本要做会话表 + 用户表两次查询，命中时零查询。
 	mu         sync.Mutex
 	principals map[string]cachedPrincipal
+	// adminMu 串行化会用“先计数再写入”的用户管理操作（最后一名启用超管保护）。
+	adminMu sync.Mutex
 }
 
 // NewService 创建认证服务。now 可在测试中替换。
@@ -408,6 +410,8 @@ func (s *Service) CreateUser(ctx context.Context, in CreateUserInput) (*UserView
 
 // UpdateUser 修改用户字段，并保护内置管理员与最后一个启用超级管理员。
 func (s *Service) UpdateUser(ctx context.Context, id int64, in UpdateUserInput) (*UserView, error) {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
 	u, err := s.repo.GetUser(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
@@ -484,6 +488,8 @@ func (s *Service) UpdateUser(ctx context.Context, id int64, in UpdateUserInput) 
 
 // DeleteUser 删除用户及其会话。
 func (s *Service) DeleteUser(ctx context.Context, id int64, actor *Principal) error {
+	s.adminMu.Lock()
+	defer s.adminMu.Unlock()
 	u, err := s.repo.GetUser(ctx, id)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {

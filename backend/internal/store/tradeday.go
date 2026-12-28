@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -23,19 +25,31 @@ func (s *Store) PoolDates(ctx context.Context) ([]string, error) {
 }
 
 // IsTradingDay 查询某日是否开市。
-// 返回 nil 表示日历尚未收录该日（调用方自行决定如何降级）。
+//
+// 返回 nil 表示日历未覆盖该日（整年未收录，或落在该年已知日历区间之外，调用方自行降级）；
+// 年份已有日历覆盖且日期落在 [min_cal_date, max_cal_date] 内，但当天无记录时返回 false——
+// 交易日历只落库开市日，区间内缺失即休市。
 func (s *Store) IsTradingDay(ctx context.Context, date string) (*bool, error) {
-	var isOpen int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT is_open FROM trade_calendar WHERE cal_date = ?`, date).Scan(&isOpen)
-	if err != nil {
-		if isNotFound(err) {
-			return nil, nil
-		}
+	yearPrefix := "%"
+	if len(date) >= 4 {
+		yearPrefix = date[:4] + "%"
+	}
+	var exact sql.NullInt64
+	var minDate, maxDate sql.NullString
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(CASE WHEN cal_date = ? THEN is_open ELSE NULL END), MIN(cal_date), MAX(cal_date)
+		 FROM trade_calendar WHERE cal_date LIKE ?`, date, yearPrefix).Scan(&exact, &minDate, &maxDate); err != nil {
 		return nil, err
 	}
-	v := isOpen == 1
-	return &v, nil
+	if exact.Valid {
+		v := exact.Int64 == 1
+		return &v, nil
+	}
+	if minDate.Valid && maxDate.Valid && date >= minDate.String && date <= maxDate.String {
+		v := false
+		return &v, nil
+	}
+	return nil, nil
 }
 
 // TradingDaysBetween 返回半开区间 (start, end) 内的交易日（升序）。
@@ -126,37 +140,20 @@ func (s *Store) NextOpenDaysMap(ctx context.Context, dates []string) (map[string
 	}
 	// NextOpenDays 最多向后看 40 个自然日，这里取覆盖所有查询日的最大区间。
 	rangeStart := minT.AddDate(0, 0, 1).Format(timeutil.DateLayout)
-	rangeEnd := maxT.AddDate(0, 0, 41).Format(timeutil.DateLayout)
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT cal_date, is_open FROM trade_calendar WHERE cal_date BETWEEN ? AND ?`,
-		rangeStart, rangeEnd)
+	rangeEnd := maxT.AddDate(0, 0, 40).Format(timeutil.DateLayout)
+	openDays, err := s.queryStrings(ctx,
+		`SELECT cal_date FROM trade_calendar
+		 WHERE cal_date BETWEEN ? AND ? AND is_open = 1
+		 ORDER BY cal_date`, rangeStart, rangeEnd)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	cal := make(map[string]int)
-	for rows.Next() {
-		var d string
-		var open int
-		if err := rows.Scan(&d, &open); err != nil {
-			return nil, err
-		}
-		cal[d] = open
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	for date, t := range parsed {
-		for i := 1; i <= 40; i++ {
-			day := t.AddDate(0, 0, i).Format(timeutil.DateLayout)
-			open, ok := cal[day]
-			if !ok {
-				break
-			}
-			if open == 1 {
-				out[date] = day
-				break
-			}
+		limit := t.AddDate(0, 0, 40).Format(timeutil.DateLayout)
+		next := t.AddDate(0, 0, 1).Format(timeutil.DateLayout)
+		idx := sort.SearchStrings(openDays, next)
+		if idx < len(openDays) && openDays[idx] <= limit {
+			out[date] = openDays[idx]
 		}
 	}
 	return out, nil
@@ -182,8 +179,8 @@ func (s *Store) queryStrings(ctx context.Context, query string, args ...any) ([]
 
 // HolidayLengthWithin 返回未来 days 个自然日内最近的连续休市天数（无则 0）。
 //
-// 从第一个「工作日休市」起连续统计 is_open=0 的自然日（自然包含周末），
-// 日历缺失视为开市并终止计数（与原实现一致）。
+// 从第一个「工作日休市」起连续统计休市的自然日（自然包含周末）；
+// 已收录年份里缺少记录即休市，整年未收录（nil）则终止计数。
 func (s *Store) HolidayLengthWithin(ctx context.Context, days int, fromDate string) (int, error) {
 	start, err := timeutil.ParseDate(fromDate)
 	if err != nil {

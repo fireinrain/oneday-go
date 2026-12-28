@@ -320,7 +320,7 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 			return nil, apperr.Internal(err)
 		}
 		if s.cache != nil {
-			for _, prefix := range []string{"api:auction", auctionDayKey(d)} {
+			for _, prefix := range []string{"api:auction", auctionDayKey(d), auctionSnapshotPrefix(d)} {
 				if _, err := s.cache.InvalidatePrefix(ctx, prefix); err != nil {
 					slog.Default().Warn("竞价缓存失效失败", "prefix", prefix, "error", err)
 				}

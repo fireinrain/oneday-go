@@ -531,7 +531,7 @@ func wireModules(in *infra) *moduleWiring {
 			WithSpotSource(auctionSpot).WithFreeFloatShares(emSource.FreeFloatShares)
 		w.auctionSvc = auctionSvc
 		w.mount(func(api *echo.Group) {
-			auctionh.Register(api, auctionh.NewHandler(auctionSvc).WithCache(in.cache),
+			auctionh.Register(api, auctionh.NewHandler(auctionSvc, in.tasks),
 				dataReadMW, dataTaskMW)
 		})
 

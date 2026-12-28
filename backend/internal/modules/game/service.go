@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
@@ -51,6 +52,16 @@ type Service struct {
 	now          func() time.Time
 	ensureKlines KlineEnsurer
 	intraday     IntradayFetcher
+
+	// 单实例进程内按会话串行化 Action，避免并发请求读到同一 day_index 重复推进。
+	sessionMu sync.Map // map[int64]*sync.Mutex
+}
+
+func (s *Service) lockSession(sid int64) func() {
+	v, _ := s.sessionMu.LoadOrStore(sid, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewService 创建服务。
@@ -337,6 +348,8 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 
 // Action 推进一轮游戏。
 func (s *Service) Action(ctx context.Context, sid int64, in ActionInput) (map[string]any, error) {
+	unlock := s.lockSession(sid)
+	defer unlock()
 	sess, err := s.store.GetGameSession(ctx, sid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -359,7 +372,9 @@ func (s *Service) Action(ctx context.Context, sid int64, in ActionInput) (map[st
 	ended := day >= len(bars)
 
 	if in.Action == "finish" || ended {
-		if err := s.finish(ctx, sid, sess, bars); err != nil {
+		// 提前结束只结算到当前可见交易日；正常走完则 settledLen == len(bars)。
+		settledLen := ClampInt(day, 1, len(bars))
+		if err := s.finish(ctx, sid, sess, bars[:settledLen], settledLen); err != nil {
 			return nil, err
 		}
 		s2, err := s.store.GetGameSession(ctx, sid)
@@ -437,7 +452,7 @@ func (s *Service) Action(ctx context.Context, sid int64, in ActionInput) (map[st
 		return nil, apperr.Internal(err)
 	}
 	if newDay >= len(bars) {
-		if err := s.finish(ctx, sid, sess, bars); err != nil {
+		if err := s.finish(ctx, sid, sess, bars, len(bars)); err != nil {
 			return nil, err
 		}
 	}
@@ -523,7 +538,7 @@ func (s *Service) Remove(ctx context.Context, sid int64) (int, error) {
 
 // ---- 结算与交易 ----
 
-func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, bars []map[string]any) error {
+func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, bars []map[string]any, settleStepDay int) error {
 	steps, err := s.store.GameSteps(ctx, sid)
 	if err != nil {
 		return apperr.Internal(err)
@@ -537,7 +552,9 @@ func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, ba
 
 	if style == "trade" && dbval.Int(sess, "position") > 0 && len(bars) > 0 {
 		last := bars[len(bars)-1]
-		if err := s.executeSell(ctx, sess, sid, dbval.OrZero(barClose(last)), len(bars)-1, dbval.String(last, "date")); err != nil {
+		// 结算步骤放在 settleStepDay（已展示根数）而非最后一根 bar 的索引，
+		// 避免覆盖用户最后一个交易/判断步骤。
+		if err := s.executeSell(ctx, sess, sid, dbval.OrZero(barClose(last)), settleStepDay, dbval.String(last, "date")); err != nil {
 			return err
 		}
 		steps, err = s.store.GameSteps(ctx, sid)
@@ -580,6 +597,8 @@ func (s *Service) finish(ctx context.Context, sid int64, sess map[string]any, ba
 	}
 	return s.store.UpdateGameSession(ctx, sid, map[string]any{
 		"status": "finished", "final_assets": finalAssets, "final_ret_pct": finalRet,
+		"position": dbval.Int(sess, "position"), "cash": dbval.OrZero(dbval.Float(sess, "cash")),
+		"cost_basis":   dbval.OrZero(dbval.Float(sess, "cost_basis")),
 		"metrics_json": string(raw), "finished_at": s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"),
 	})
 }
@@ -673,20 +692,29 @@ func (s *Service) snapshot(ctx context.Context, sess map[string]any, bars []map[
 	style := dbval.String(sess, "style")
 	capital := dbval.OrZero(dbval.Float(sess, "capital"))
 
+	finished := dbval.String(sess, "status") == "finished"
 	var stats map[string]any
-	if style == "trade" {
-		stats = tradeStats(steps, trades, capital)
-		if dbval.String(sess, "status") == "finished" {
-			bench := benchmarkRet(bars, ClampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
-			for k, v := range bench {
-				stats[k] = v
-			}
-			if stats["bench_ret_pct"] != nil && stats["ret_pct"] != nil {
-				stats["excess_pct"] = numutil.Round(stats["ret_pct"].(float64)-stats["bench_ret_pct"].(float64), 2)
-			}
+	if finished && dbval.String(sess, "metrics_json") != "" {
+		var stored map[string]any
+		if err := json.Unmarshal([]byte(dbval.String(sess, "metrics_json")), &stored); err == nil && len(stored) > 0 {
+			stats = stored
 		}
-	} else {
-		stats = verdictStats(steps)
+	}
+	if stats == nil {
+		if style == "trade" {
+			stats = tradeStats(steps, trades, capital)
+			if finished {
+				bench := benchmarkRet(bars, ClampInt(dbval.Int(sess, "warm_start"), 1, maxInt(1, len(bars))), capital)
+				for k, v := range bench {
+					stats[k] = v
+				}
+				if stats["bench_ret_pct"] != nil && stats["ret_pct"] != nil {
+					stats["excess_pct"] = numutil.Round(stats["ret_pct"].(float64)-stats["bench_ret_pct"].(float64), 2)
+				}
+			}
+		} else {
+			stats = verdictStats(steps)
+		}
 	}
 
 	cur := ClampInt(visible, 1, maxInt(1, len(bars)))
@@ -698,8 +726,15 @@ func (s *Service) snapshot(ctx context.Context, sess map[string]any, bars []map[
 	blind := dbval.Int(sess, "blind") != 0
 	live := dbval.String(sess, "status") == "active"
 	code, name := dbval.String(sess, "code"), dbval.String(sess, "name")
+	sessionView := make(map[string]any, len(sess))
+	for k, v := range sess {
+		sessionView[k] = v
+	}
 	if blind && live {
 		code, name = hidden, hidden
+		// session 原对象包含真实 code/name，双盲期间必须返回脱敏副本。
+		sessionView["code"] = hidden
+		sessionView["name"] = hidden
 	}
 
 	shownBars := bars
@@ -721,7 +756,7 @@ func (s *Service) snapshot(ctx context.Context, sess map[string]any, bars []map[
 	}
 
 	return map[string]any{
-		"session":       sess,
+		"session":       sessionView,
 		"bars":          shownBars,
 		"bar_count":     len(shownBars),
 		"visible":       cur,
@@ -829,10 +864,10 @@ func tradeStats(steps, trades []map[string]any, capital float64) map[string]any 
 }
 
 func benchmarkRet(bars []map[string]any, warmStart int, capital float64) map[string]any {
-	idx := ClampInt(warmStart, 1, maxInt(1, len(bars)-1))
-	if len(bars) == 0 {
+	if len(bars) < 2 || warmStart <= 0 || warmStart >= len(bars) {
 		return map[string]any{"bench_ret_pct": nil, "bench_pnl": nil}
 	}
+	idx := ClampInt(warmStart, 1, len(bars)-1)
 	ref := barClose(bars[idx])
 	last := barClose(bars[len(bars)-1])
 	if ref == nil || last == nil || *ref == 0 {

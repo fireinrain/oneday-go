@@ -502,23 +502,15 @@ func (s *Service) executeSubscription(ctx context.Context, sub store.WencaiSubsc
 	return runView(run), nil
 }
 
-// tradingDayStatus 判断 date 是否开市。交易日历通常只落库开市日（周末/节假日没有行），
-// 因此 IsTradingDay 返回 nil 时再结合「不晚于当天的最近开市日」推断：
-// 若最近开市日早于当天，说明当天不是交易日；若日历完全未覆盖，返回 nil 表示未知。
+// tradingDayStatus 判断 date 是否开市。
+// 已收录年份由 store.IsTradingDay 直接给出结论（无记录即休市）；
+// 整年未收录时返回 nil 表示未知，由调用方按“不跳过”处理，不能拿上一年最后开市日推断。
 func (s *Service) tradingDayStatus(ctx context.Context, date string) *bool {
 	open, err := s.store.IsTradingDay(ctx, date)
-	if err == nil && open != nil {
-		return open
-	}
 	if err != nil {
 		return nil
 	}
-	d, err := s.store.LatestOpenDayOnOrBefore(ctx, date)
-	if err != nil || strings.TrimSpace(d) == "" {
-		return nil
-	}
-	v := strings.TrimSpace(d) == date
-	return &v
+	return open
 }
 
 // manualTradeDate 给手动运行确定归属交易日：交易日用当天，非交易日回落最近交易日。
@@ -538,12 +530,39 @@ func (s *Service) RunSubscriptionNow(ctx context.Context, id int64) (Run, error)
 	if err != nil {
 		return Run{}, err
 	}
+	unlock := s.lockSubscription(id)
+	defer unlock()
 	tradeDate := s.manualTradeDate(ctx, s.now())
 	run, err := s.executeSubscription(ctx, *sub, tradeDate, true)
 	if err != nil {
 		return Run{}, err
 	}
 	return run, nil
+}
+
+// runDueSubscription 在订阅锁内复查当日运行记录并执行一次，避免与手动运行并发覆盖。
+func (s *Service) runDueSubscription(ctx context.Context, sub store.WencaiSubscription, today string, now time.Time) error {
+	unlock := s.lockSubscription(sub.ID)
+	defer unlock()
+	existing, err := s.store.GetWencaiSubscriptionRunByDate(ctx, sub.ID, today)
+	if err != nil {
+		return fmt.Errorf("读取运行记录失败: %w", err)
+	}
+	if existing != nil {
+		switch existing.Status {
+		case RunStatusSuccess, RunStatusEmpty, RunStatusTooLarge:
+			return nil
+		}
+		if existing.Attempts >= RunRetryLimit {
+			return nil
+		}
+		if t, err := time.ParseInLocation(timeutil.DateTimeLayout, existing.FinishedAt, timeutil.CN); err == nil &&
+			now.Sub(t) < RunRetryInterval {
+			return nil
+		}
+	}
+	_, err = s.executeSubscription(ctx, sub, today, false)
+	return err
 }
 
 // RunDueSubscriptions 供盘后定时任务调用：运行所有启用订阅。
@@ -569,25 +588,11 @@ func (s *Service) RunDueSubscriptions(ctx context.Context, now time.Time) error 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		existing, err := s.store.GetWencaiSubscriptionRunByDate(ctx, sub.ID, today)
+		err = s.runDueSubscription(ctx, sub, today, now)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("#%d 读取运行记录失败", sub.ID))
-			continue
-		}
-		if existing != nil {
-			switch existing.Status {
-			case RunStatusSuccess, RunStatusEmpty, RunStatusTooLarge:
-				continue
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
-			if existing.Attempts >= RunRetryLimit {
-				continue
-			}
-			if t, err := time.ParseInLocation(timeutil.DateTimeLayout, existing.FinishedAt, timeutil.CN); err == nil &&
-				now.Sub(t) < RunRetryInterval {
-				continue
-			}
-		}
-		if _, err := s.executeSubscription(ctx, sub, today, false); err != nil {
 			slog.Default().Warn("问财订阅: 运行失败", "subscription_id", sub.ID, "error", err)
 			errs = append(errs, fmt.Sprintf("#%d %s", sub.ID, friendlyErrMessage(err)))
 		}

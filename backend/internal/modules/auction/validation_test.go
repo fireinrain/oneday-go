@@ -3,8 +3,10 @@ package auction
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
@@ -244,5 +246,61 @@ func TestValidationUsesAdjustedReturn(t *testing.T) {
 	}
 	if res.Excluded["used"] != 3 || res.Excluded["limit_down_locked_t1"] != 0 {
 		t.Fatalf("excluded = %v", res.Excluded)
+	}
+}
+
+func TestValidationPersistAndRead(t *testing.T) {
+	db := seedValidationDB(t)
+	svc := NewService(store.New(db))
+	ctx := context.Background()
+
+	if _, err := svc.ValidationCached(ctx, 120); !errors.Is(err, ErrValidationNotReady) {
+		t.Fatalf("err = %v, want ErrValidationNotReady", err)
+	}
+	fixed := time.Date(2026, 1, 7, 17, 35, 0, 0, timeutil.CN)
+	svc.now = func() time.Time { return fixed }
+	computed, err := svc.ComputeAndSaveValidation(ctx, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if computed.GeneratedAt != "2026-01-07T17:35:00+08:00" || computed.MaxDates != 120 {
+		t.Fatalf("generated_at=%q max_dates=%d", computed.GeneratedAt, computed.MaxDates)
+	}
+	got, err := svc.ValidationCached(ctx, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GeneratedAt != computed.GeneratedAt || got.MaxDates != 120 ||
+		got.Days != computed.Days || got.Samples != computed.Samples ||
+		len(got.Dates) != len(computed.Dates) {
+		t.Fatalf("cached = %+v", got)
+	}
+
+	// 不同 max_dates 分开持久化，未生成的粒度仍返回尚未就绪。
+	if _, err := svc.ValidationCached(ctx, 1); !errors.Is(err, ErrValidationNotReady) {
+		t.Fatalf("err = %v, want ErrValidationNotReady", err)
+	}
+	if _, err := svc.ComputeAndSaveValidation(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	one, err := svc.ValidationCached(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.MaxDates != 1 || len(one.Dates) != 1 || one.Dates[0] != "20260106" {
+		t.Fatalf("one = %+v", one)
+	}
+}
+
+func TestValidationCancelledContext(t *testing.T) {
+	db := seedValidationDB(t)
+	svc := NewService(store.New(db))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := svc.ComputeAndSaveValidation(ctx, 120); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if _, err := svc.ValidationCached(context.Background(), 120); !errors.Is(err, ErrValidationNotReady) {
+		t.Fatalf("取消后不应写入结果: %v", err)
 	}
 }

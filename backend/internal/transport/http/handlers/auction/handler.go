@@ -2,14 +2,16 @@ package auction
 
 import (
 	"context"
+	"errors"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/auction"
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/tasks"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/httpx"
 )
@@ -17,16 +19,16 @@ import (
 // Handler 是竞价 HTTP 处理器。
 type Handler struct {
 	svc   *auction.Service
-	cache *cache.Cache
+	tasks *tasks.Manager
+
+	validationMu     sync.Mutex
+	validationTask   tasks.TaskID
+	validationMaxDay int
 }
 
-// NewHandler 创建处理器。
-func NewHandler(svc *auction.Service) *Handler { return &Handler{svc: svc} }
-
-// WithCache 注入缓存（历史验证结果缓存 900s，失效前缀 api:auction）。
-func (h *Handler) WithCache(c *cache.Cache) *Handler {
-	h.cache = c
-	return h
+// NewHandler 创建处理器。taskManager 用于历史验证的异步重算；只读结果不依赖它。
+func NewHandler(svc *auction.Service, taskManager *tasks.Manager) *Handler {
+	return &Handler{svc: svc, tasks: taskManager}
 }
 
 // Dates 处理 GET /api/auction/dates。
@@ -80,53 +82,85 @@ func (h *Handler) History(c *echo.Context) error {
 	return httpx.Success(c, data)
 }
 
-// validationTTL 是历史验证结果缓存时长。验证为纯计算、不落库，
-// 15 分钟内复用可避免重复跑完整回测；需要立即看到最新数据时传 force=1 强制重算。
-const validationTTL = 900 * time.Second
-
-// Validation 处理 GET /api/auction/validation?max_dates=&force=（缓存 900s，force 跳过缓存）。
-func (h *Handler) Validation(c *echo.Context) error {
-	maxDates := 120
-	if raw := c.QueryParam("max_dates"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil {
-			return apperr.Validation("max_dates: 必须是整数")
-		}
-		maxDates = n
+// validationMaxDates 解析并规范化 max_dates 查询参数（默认 120，范围 1..240）。
+func validationMaxDates(c *echo.Context) (int, error) {
+	raw := c.QueryParam("max_dates")
+	if raw == "" {
+		return auction.DefaultValidationMaxDates, nil
 	}
-	force := false
-	if raw := c.QueryParam("force"); raw != "" {
-		v, err := strconv.ParseBool(raw)
-		if err != nil {
-			return apperr.Validation("force: 必须是布尔值")
-		}
-		force = v
-	}
-	ctx := c.Request().Context()
-	load := func(ctx context.Context) (any, error) { return h.svc.Validation(ctx, maxDates) }
-	if h.cache != nil {
-		key := cache.Key("api", "auction/validation", map[string]any{"max_dates": maxDates})
-		if force {
-			// 跳过缓存直接重算，并把新结果覆盖写回，避免后续请求又读到旧值。
-			// 不用 InvalidatePrefix：它是 SCAN 前缀匹配，传完整 key 会匹配到以该哈希为前缀的其它键。
-			payload, err := load(ctx)
-			if err != nil {
-				return apperr.Internal(err)
-			}
-			h.cache.SetJSON(ctx, key, payload, validationTTL)
-			return httpx.Success(c, payload)
-		}
-		payload, err := h.cache.GetOrSetJSON(ctx, key, validationTTL, load)
-		if err != nil {
-			return apperr.Internal(err)
-		}
-		return httpx.Success(c, payload)
-	}
-	data, err := load(ctx)
+	n, err := strconv.Atoi(raw)
 	if err != nil {
+		return 0, apperr.Validation("max_dates: 必须是整数")
+	}
+	return auction.NormalizeValidationMaxDates(n), nil
+}
+
+// Validation 处理 GET /api/auction/validation?max_dates=。
+// 只读取持久化结果，不在 HTTP 请求线程里重算；未生成时返回 404，由前端提示
+// 等待收盘后定时任务或点击“重新计算”。旧 force 参数已移除，重算走 POST /validation/refresh。
+func (h *Handler) Validation(c *echo.Context) error {
+	maxDates, err := validationMaxDates(c)
+	if err != nil {
+		return err
+	}
+	data, err := h.svc.ValidationCached(c.Request().Context(), maxDates)
+	if err != nil {
+		if errors.Is(err, auction.ErrValidationNotReady) {
+			return apperr.NotFound("历史验证尚未生成，请等待收盘后自动计算或点击重新计算")
+		}
 		return apperr.Internal(err)
 	}
 	return httpx.Success(c, data)
+}
+
+// RefreshValidation 处理 POST /api/auction/validation/refresh?max_dates=。
+// 提交后台任务后立即返回 task_id；同一进程内重复点击会复用正在运行的同参数任务。
+func (h *Handler) RefreshValidation(c *echo.Context) error {
+	if h.tasks == nil {
+		return apperr.Unavailable("任务池未配置")
+	}
+	maxDates, err := validationMaxDates(c)
+	if err != nil {
+		return err
+	}
+
+	h.validationMu.Lock()
+	if h.validationTask != "" && h.validationMaxDay == maxDates {
+		if task, ok := h.tasks.Get(h.validationTask); ok &&
+			(task.Status == tasks.StatusQueued || task.Status == tasks.StatusRunning) {
+			tid, status := h.validationTask, task.Status
+			h.validationMu.Unlock()
+			return httpx.Success(c, map[string]any{
+				"task_id": tid, "status": string(status), "reused": true,
+			})
+		}
+	}
+	tid, err := h.tasks.Submit(c.Request().Context(), tasks.SubmitOptions{
+		Kind:    "auction-validation",
+		Timeout: 30 * time.Minute,
+	}, func(ctx context.Context) (any, error) {
+		return h.svc.ComputeAndSaveValidation(ctx, maxDates)
+	})
+	if err != nil {
+		h.validationMu.Unlock()
+		return tasks.SubmitError(err)
+	}
+	h.validationTask = tid
+	h.validationMaxDay = maxDates
+	h.validationMu.Unlock()
+	return httpx.Success(c, map[string]any{"task_id": tid, "status": "running"})
+}
+
+// ValidationTask 处理 GET /api/auction/validation/task/:tid。
+func (h *Handler) ValidationTask(c *echo.Context) error {
+	if h.tasks == nil {
+		return apperr.Unavailable("任务池未配置")
+	}
+	task, ok := h.tasks.Get(tasks.TaskID(c.Param("tid")))
+	if !ok {
+		return apperr.NotFound("任务不存在或已过期")
+	}
+	return httpx.Success(c, task)
 }
 
 // Capture 处理 POST /api/auction/capture?date=&force=。

@@ -1,7 +1,7 @@
 // Package calendar 提供交易日与交易日历的只读 HTTP 接口。
 //
 // 行为对齐原 Python 的 /api/trading-day 与 /api/trade-calendar：
-//   - trading-day：日历未收录时按工作日近似（周一至周五为交易日）；
+//   - trading-day：年份日历已收录时，开市日表无记录即休市；整年未收录时按工作日近似；
 //   - trade-calendar：返回某年所有开市日。
 //
 // 与原实现的差异：原系统在日历年缺失时会现场抓取 akshare 日历；
@@ -64,7 +64,11 @@ func (h *Handler) ensureYear(ctx context.Context, year int) bool {
 		slog.Warn("交易日历写入失败，本次沿用工作日近似", "year", year, "error", err)
 		return false
 	}
-	return true
+	ready, err := h.cal.CalendarYearExists(ctx, year)
+	if err != nil {
+		return false
+	}
+	return ready
 }
 
 // untilEndOfDayCN 返回到东八区当日 24:00 的时长。

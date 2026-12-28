@@ -31,7 +31,7 @@
 | 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 测试通过 | 2/2 端点；观察池、懒补全、手动 backfill、凌晨重扫均已迁移 |
 | 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
 | 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
-| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job） |
+| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job）；历史验证改为收盘后 17:35 后台预计算持久化（D-046），`GET /validation` 只读缓存，`POST /validation/refresh` 异步重算 + `GET /validation/task/:tid` 查询 |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
 | 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日；已按 D-034 落地公司行动账本：送转加股、配股扣款、现金分红入账，详情新增 `corporate_actions`/`dividend_income`，前端展示公司行动流水；复杂/历史边界见 K-052 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析；整组路由校验 `diary:write`（未登录 401 / viewer 403），已补 bootstrap 全端点权限测试 |

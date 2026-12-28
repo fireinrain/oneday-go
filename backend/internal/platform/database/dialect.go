@@ -1,7 +1,7 @@
 // Package database 的方言层：集中处理 SQLite / MySQL / PostgreSQL 的 SQL 差异。
 //
-// 设计见 docs/architecture/database-dialects.md。当前运行仍只支持 SQLite（P1），
-// 方言接口与 SQL 生成已就绪，驱动切换与迁移集在 P2 落地。
+// 设计见 docs/architecture/database-dialects.md。运行时已支持 SQLite / MySQL / PostgreSQL，
+// 方言接口与 SQL 生成覆盖三套迁移集。
 package database
 
 import (

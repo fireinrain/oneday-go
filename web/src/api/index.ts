@@ -1254,59 +1254,39 @@ export interface CryptoMarketResult {
 
 // ── 集合竞价快照 ────────────────────────────────────────────────────────────────
 export interface AuctionItem {
-  date: string
+  // 与后端 internal/modules/auction/snapshot_fields.go 的 snapshotItemFields 白名单一致：
+  // 仅包含表格展示列、本地筛选/排序、表头说明和 AQS 候选标记用到的字段。
   code: string
   name: string
-  price: number | null          // 竞价成交价（=今开）
-  pre_close: number | null
-  open: number | null
+  price: number | null          // 竞价成交价
   gap_pct: number | null        // 高开幅度 %
   vol: number | null            // 竞价成交量（手）
   amount: number | null         // 竞价成交额（元）
-  float_mv: number | null       // 流通市值（元），抓取时落库
-  free_float_mv: number | null  // 自由流通市值（元）= 自由流通股本 × 竞价价
-  amount_mv_pct: number | null  // 竞价额 / 流通市值（%）
-  amount_ffmv_pct: number | null // 竞价额 / 自由流通市值（%），AQS 第三维度口径
   turnover: number | null
-  captured_at: string | null
-  prev_date: string | null
+  amount_mv_pct: number | null  // 竞价额 / 流通市值（%）
   prev_gap_pct: number | null
-  prev_vol: number | null
-  prev_amount: number | null
   vol_chg_pct: number | null    // 量环比 %
   amount_chg_pct: number | null // 额环比 %
   gap_chg_pp: number | null     // 高开差（百分点）
   vol_vs5: number | null        // 今日量 / 过去5日均量（自建口径）
   vol_vs5_n: number             // 自建 5 日均量实际样本数（缺快照时 < 5）
+  vol_vs5_prior: number | null  // 同板中位量比先验
+  vol_vs5_shrunk: number | null // 按样本量向先验收缩后的量/5均
+  vol_vs5_low_conf: boolean     // 均量样本 < 3 天
+  gap_norm_pct: number | null   // 按板块涨跌停幅度归一化后的高开幅度
   board_gap_pct: number | null  // 同板块当日高开中位数（竞价环境）
   industry: string | null       // 持久行业表里的行业名
   industry_gap_pct: number | null // 同行业（样本≥3）当日高开中位数；否则用 board_gap_pct
-  ret_1d: number | null
   ret_3d: number | null
   ret_5d: number | null
   ret_10d: number | null
   ret_20d: number | null
-  close_vs_ma5: number | null
   dist_20d_high: number | null
   excess_ret_5d: number | null
-  limit_up_streak: number | null
-  volatility_10d: number | null
-  volatility_20d: number | null
-  kline_n: number
-  gap_norm_pct: number | null   // 按板块涨跌停幅度归一化后的高开幅度
-  vol_vs5_prior: number | null  // 同板中位量比先验
-  vol_vs5_shrunk: number | null // 按样本量向先验收缩后的量/5均
-  vol_vs5_low_conf: boolean     // 均量样本 < 3 天
+  volatility_20d: number | null // 仅保留排序兼容
   aqs_score: number | null      // AQS v2 固定 100 分制总分（0~100）
-  aqs_score_raw: number | null  // 扣风险后的原始分（与 aqs_score 同值，兼容旧字段）
   aqs_signal: number | null     // 竞价信号层已观测得分（满 60）
-  aqs_signal_max: number
-  aqs_signal_filled: number | null
-  aqs_signal_scored: number | null
   aqs_history: number | null    // 历史趋势层已观测得分（满 40）
-  aqs_history_max: number
-  aqs_history_filled: number | null
-  aqs_history_scored: number | null
   aqs_risk: number              // 风险惩罚合计（最多扣 40）
   aqs_risk_overheat: number
   aqs_risk_limitup: number
@@ -1315,15 +1295,9 @@ export interface AuctionItem {
   aqs_max: number               // 实际可观测的正向权重和（<100 表示其余用中性先验填充）
   aqs_coverage: number | null   // aqs_max / 100
   aqs_filled_weight: number | null
-  aqs_neutral_fill: number | null
   aqs_missing_dims: string[]
-  aqs_risk_coverage: number | null
   aqs_rankable: boolean         // 正向覆盖度≥80% 且风险覆盖度≥75%
   aqs_liquidity_ok: boolean     // 竞价额 >= 200 万
-  aqs_limit_pct: number
-  aqs_limit_price: number | null
-  aqs_open_limit_up: boolean    // 竞价开盘即涨停
-  aqs_st: boolean
   aqs_tradable: boolean         // 非 ST + 量额达标 + 非涨停开
   aqs_overheat_consensus: boolean // 历史强势且当日仍大幅高开（一致过热）
   aqs_overheat_reasons: string[]
@@ -1420,6 +1394,16 @@ export interface AuctionValidationResult {
   candidates: AuctionValidationGroup
   small_sample: boolean
   notes: string[]
+  /** 后端持久化结果的生成时间（RFC3339，北京时间）；旧缓存可能没有 */
+  generated_at?: string
+  max_dates?: number
+}
+
+/** 历史验证后台刷新任务（POST /api/auction/validation/refresh） */
+export interface AuctionValidationRefresh {
+  task_id: string
+  status: string
+  reused?: boolean
 }
 
 /** 历史走势：按已有竞价快照日聚合，缺快照的日子不会出现（不是补 0） */
@@ -2015,9 +1999,17 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   auctionHistory: (limit = 120) =>
     http.get('/api/auction/history', { params: { limit } })
       .then((r) => r.data as AuctionHistoryResult),
-  auctionValidation: (maxDates = 120, force = false) =>
-    http.get('/api/auction/validation', { params: { max_dates: maxDates, force } })
+  // 只读后端持久化结果（每日收盘后定时任务预计算）；未生成时接口返回 404。
+  auctionValidation: (maxDates = 120) =>
+    http.get('/api/auction/validation', { params: { max_dates: maxDates } })
       .then((r) => r.data as AuctionValidationResult),
+  // 手动重算：提交后台任务，立即返回 task_id；用 auctionValidationTask 轮询。
+  auctionValidationRefresh: (maxDates = 120) =>
+    http.post('/api/auction/validation/refresh', null, { params: { max_dates: maxDates } })
+      .then((r) => r.data as AuctionValidationRefresh),
+  auctionValidationTask: (tid: string) =>
+    http.get(`/api/auction/validation/task/${tid}`)
+      .then((r) => r.data as TaskResult<AuctionValidationResult>),
   auctionCapture: (date = '', force = false) =>
     http.post('/api/auction/capture', null, { params: { date, force } })
       .then((r) => r.data as AuctionCaptureResult),

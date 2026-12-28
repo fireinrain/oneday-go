@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -91,6 +92,16 @@ type Service struct {
 	cache   *cache.Cache
 	store   Store
 	now     func() time.Time
+
+	// 单实例进程内按订阅串行化手动/定时运行，避免同日记录与选股快照互相覆盖。
+	subMu sync.Map // map[int64]*sync.Mutex
+}
+
+func (s *Service) lockSubscription(id int64) func() {
+	v, _ := s.subMu.LoadOrStore(id, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewService 创建服务；q 为 nil 时查询返回 503，c 可为 nil（不缓存）。

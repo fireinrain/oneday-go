@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
@@ -52,6 +53,9 @@ func TestNewHidesCode(t *testing.T) {
 	if got["shown_code"] != hidden || got["shown_name"] != hidden {
 		t.Fatalf("双盲应隐藏代码/名称: %v / %v", got["shown_code"], got["shown_name"])
 	}
+	if sess := got["session"].(map[string]any); sess["code"] != hidden || sess["name"] != hidden {
+		t.Fatalf("双盲期间 session 也不应泄露真实代码/名称: %v / %v", sess["code"], sess["name"])
+	}
 	if got["bar_count"] != 2 || got["visible"] != 2 {
 		t.Fatalf("bars = %v visible = %v", got["bar_count"], got["visible"])
 	}
@@ -86,7 +90,8 @@ func TestNewValidation(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	// 缺 code → 随机选股（测试库只有 600000，且有本地日线）。
-	snap, err := svc.New(context.Background(), NewInput{Days: 8, WarmStart: 2})
+	blindFalse := false
+	snap, err := svc.New(context.Background(), NewInput{Days: 8, WarmStart: 2, Blind: &blindFalse})
 	if err != nil {
 		t.Fatalf("随机选股: %v", err)
 	}
@@ -257,5 +262,86 @@ func asI64(v any) int64 {
 		return int64(x)
 	default:
 		return 0
+	}
+}
+
+func TestEarlyFinishUsesVisibleBarAndPersistsPosition(t *testing.T) {
+	svc, db := newTestService(t)
+	ctx := context.Background()
+	snap, err := svc.New(ctx, NewInput{Code: "600000", Days: 10, WarmStart: 2, Style: "trade", Capital: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := asI64(dbvalOf(snap["session"], "id"))
+	buy := "buy"
+	snap, err = svc.Action(ctx, sid, ActionInput{Action: "trade", Trade: &buy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 当前已展示 3 根（day_index=3），提前结束应只在第 3 根（20260103, close=12）卖出；
+	// 不能用最后一根（20260110, close=19）结算。
+	fin := "finish"
+	snap, err = svc.Action(ctx, sid, ActionInput{Action: fin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trades := snap["trades"].([]map[string]any)
+	if len(trades) != 1 {
+		t.Fatalf("trades = %v", trades)
+	}
+	if trades[0]["sell_date"] != "20260103" || trades[0]["sell_price"] != 12.0 {
+		t.Fatalf("提前结束应按当前可见日结算: %v", trades[0])
+	}
+	sess := snap["session"].(map[string]any)
+	if sess["status"] != "finished" || sess["position"] != int64(0) || sess["cost_basis"] != 0.0 {
+		t.Fatalf("结算后 session 应持久化已平仓状态: %v", sess)
+	}
+	var pos int
+	var cash, cost float64
+	if err := db.QueryRow(`SELECT position, cash, cost_basis FROM game_session WHERE id = ?`, sid).Scan(&pos, &cash, &cost); err != nil {
+		t.Fatal(err)
+	}
+	if pos != 0 || cost != 0 || cash != sess["cash"].(float64) {
+		t.Fatalf("数据库中的结算状态不一致: pos=%d cash=%v cost=%v session=%v", pos, cash, cost, sess)
+	}
+	stats := snap["stats"].(map[string]any)
+	if stats["bench_ret_pct"] != 0.0 {
+		t.Fatalf("提前结束基准收益只能算到可见日（当日买入当日结算应为 0）: %v", stats["bench_ret_pct"])
+	}
+}
+
+func TestConcurrentActionsAdvanceOnceEach(t *testing.T) {
+	svc, _ := newTestService(t)
+	ctx := context.Background()
+	snap, err := svc.New(ctx, NewInput{Code: "600000", Days: 20, WarmStart: 1, Style: "verdict"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := asI64(dbvalOf(snap["session"], "id"))
+	up := "up"
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for n := 0; n < 5; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if _, err := svc.Action(ctx, sid, ActionInput{Action: "predict", Predict: &up}); err != nil {
+				t.Errorf("并发 Action 失败: %v", err)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	snap, err = svc.Detail(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := snap["session"].(map[string]any)
+	if sess["day_index"] != int64(6) {
+		t.Fatalf("并发 5 次 action 后 day_index 应为 1+5=6，实际 %v", sess["day_index"])
+	}
+	if steps := snap["steps"].([]map[string]any); len(steps) != 6 {
+		t.Fatalf("应有 init + 5 个决策步骤，实际 %d", len(steps))
 	}
 }

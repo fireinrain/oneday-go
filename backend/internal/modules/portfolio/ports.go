@@ -15,6 +15,7 @@ type Store interface {
 	CountPortfolios(ctx context.Context) (int, error)
 	CreatePortfolio(ctx context.Context, name string, capital float64) (int64, error)
 	DeletePortfolio(ctx context.Context, id int64) (int, error)
+	ExecutePortfolioTrade(ctx context.Context, req store.PortfolioTradeRequest) error
 	GetPortfolio(ctx context.Context, id int64) (map[string]any, error)
 	KlineOn(ctx context.Context, code string, date string) (map[string]any, error)
 	LatestKline(ctx context.Context, code string) (map[string]any, error)

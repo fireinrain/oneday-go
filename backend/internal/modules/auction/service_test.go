@@ -81,8 +81,17 @@ func TestSnapshot(t *testing.T) {
 	if a["prev_gap_pct"] != 1.0 || a["vol_chg_pct"] != 50.0 || a["amount_chg_pct"] != 50.0 {
 		t.Fatalf("A prev = %v", a)
 	}
-	if a["gap_chg_pp"] != 1.0 || a["amount_mv_pct"] != 150.0 || a["amount_ffmv_pct"] != 187.5 {
+	if a["gap_chg_pp"] != 1.0 || a["amount_mv_pct"] != 150.0 {
 		t.Fatalf("A ratios = %v", a)
+	}
+	// 快照只返回前端展示/筛选/排序/说明用到的字段，旧字段不应再下发。
+	for _, removed := range []string{
+		"amount_ffmv_pct", "free_float_mv", "float_mv", "pre_close", "open",
+		"captured_at", "date", "volume_ratio", "aqs_score_raw", "aqs_signal_max",
+	} {
+		if _, ok := a[removed]; ok {
+			t.Fatalf("精简快照不应包含字段 %q: %v", removed, a)
+		}
 	}
 	if a["vol_vs5"] != 1.5 || a["vol_vs5_n"] != 1 {
 		t.Fatalf("A vol_vs5 = %v / %v", a["vol_vs5"], a["vol_vs5_n"])

@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -121,7 +122,36 @@ func TestWiringEndToEnd(t *testing.T) {
 		t.Fatalf("review dates = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 竞价历史验证路由已挂载（空库返回 small_sample=true 的空汇总）。
+	// 竞价历史验证：GET 只读持久化结果；空库需先通过异步任务生成。
+	if rec := doJSON(t, e, http.MethodGet, "/api/auction/validation?max_dates=120", "", adminToken); rec.Code != http.StatusNotFound {
+		t.Fatalf("未生成时 auction validation = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, e, http.MethodPost, "/api/auction/validation/refresh?max_dates=120", "", adminToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auction validation refresh = %d %s", rec.Code, rec.Body.String())
+	}
+	var refreshEnv struct {
+		Data struct {
+			TaskID string `json:"task_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &refreshEnv); err != nil || refreshEnv.Data.TaskID == "" {
+		t.Fatalf("refresh 响应 = %s (%v)", rec.Body.String(), err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		rec = doJSON(t, e, http.MethodGet, "/api/auction/validation/task/"+refreshEnv.Data.TaskID, "", adminToken)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"status":"done"`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("历史验证任务未完成: %d %s", rec.Code, rec.Body.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("auction validation task = %d %s", rec.Code, rec.Body.String())
+	}
 	rec = doJSON(t, e, http.MethodGet, "/api/auction/validation?max_dates=120", "", adminToken)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"small_sample":true`) ||
 		!strings.Contains(rec.Body.String(), `"snapshots_total":0`) {
@@ -333,8 +363,8 @@ func TestJobsRegisteredBeforeStart(t *testing.T) {
 		t.Fatalf("启动前不应有任务: %d", in.scheduler.Len())
 	}
 	wireJobs(in, w)
-	if got := in.scheduler.Len(); got != 8 {
-		t.Fatalf("Cron 任务数 = %d, want 8", got)
+	if got := in.scheduler.Len(); got != 9 {
+		t.Fatalf("Cron 任务数 = %d, want 9", got)
 	}
 	// 未调用 Start，不需要停止；但确保没有启动 goroutine。
 	_ = in.tasks.Shutdown(context.Background())

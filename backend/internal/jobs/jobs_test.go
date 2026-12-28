@@ -343,6 +343,82 @@ func TestDailyJob(t *testing.T) {
 	}
 }
 
+func TestAuctionValidationJob(t *testing.T) {
+	st, db := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 5, 17, 35, 0, 0, timeutil.CN) // 周一
+	clock := func() time.Time { return now }
+
+	calls := 0
+	fail := false
+	job := AuctionValidationJob(st, func(context.Context) error {
+		calls++
+		if fail {
+			return errors.New("boom")
+		}
+		return nil
+	}, clock)
+
+	if job.ShouldRun(time.Date(2026, 1, 5, 17, 34, 0, 0, timeutil.CN)) {
+		t.Error("17:34 不应运行")
+	}
+	if !job.ShouldRun(now) {
+		t.Error("17:35 应运行")
+	}
+
+	// 非交易日跳过。
+	if _, err := db.Exec(`INSERT INTO trade_calendar(cal_date, is_open) VALUES('20260105', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("非交易日执行了 %d 次", calls)
+	}
+	if _, err := db.Exec(`UPDATE trade_calendar SET is_open=1 WHERE cal_date='20260105'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 成功后当天幂等。
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d", calls)
+	}
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("幂等失败: calls = %d", calls)
+	}
+
+	// 次日失败进入 15 分钟冷却，冷却结束后重试成功。
+	now = time.Date(2026, 1, 6, 17, 35, 0, 0, timeutil.CN)
+	fail = true
+	if err := job.Run(ctx); err == nil {
+		t.Fatal("应返回错误")
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d", calls)
+	}
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("冷却期内仍执行: calls = %d", calls)
+	}
+	now = now.Add(16 * time.Minute)
+	fail = false
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d", calls)
+	}
+}
+
 func TestBackfillWorker(t *testing.T) {
 	st, db := newTestStore(t)
 	ctx := context.Background()

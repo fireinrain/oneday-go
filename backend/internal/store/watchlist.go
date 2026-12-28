@@ -179,6 +179,10 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 		}
 		groupIDs[name] = id
 	}
+	if err := gRows.Err(); err != nil {
+		gRows.Close()
+		return res, err
+	}
 	gRows.Close()
 
 	var gmax int

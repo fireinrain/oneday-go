@@ -133,6 +133,7 @@ var noRequestBody = map[string]bool{
 	"POST /api/nt/sync-incremental":                true,
 	"POST /api/hot-rank/capture":                   true,
 	"POST /api/auction/capture":                    true,
+	"POST /api/auction/validation/refresh":         true,
 	"POST /api/ff/fetch":                           true,
 	"POST /api/portfolio/:pid/refresh":             true,
 	"DELETE /api/portfolio/:pid":                   true,

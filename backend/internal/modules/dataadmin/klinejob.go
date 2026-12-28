@@ -36,6 +36,7 @@ type KlineJob struct {
 	Current     string
 	Finished    bool
 	Cancelled   bool
+	Error       string
 	Created     time.Time
 }
 
@@ -231,6 +232,10 @@ func (m *KlineJobManager) worker(job *KlineJob) {
 	ctx := m.jobContext()
 	codes, err := m.store.StockCodes(ctx)
 	if err != nil {
+		slog.Default().Warn("K线任务: 读取股票代码失败", "job_id", job.JobID, "error", err)
+		m.mu.Lock()
+		job.Error = "读取股票列表失败，请稍后重试"
+		m.mu.Unlock()
 		m.finish(job)
 		return
 	}
@@ -357,12 +362,16 @@ func klineJobView(job *KlineJob) map[string]any {
 	if failed == nil {
 		failed = []map[string]any{}
 	}
-	return map[string]any{
+	view := map[string]any{
 		"job_id": job.JobID, "start": job.Start, "end": job.End,
 		"requested": requested, "done": job.Done, "fetched": job.Fetched,
 		"cached": job.Cached, "failed_count": job.FailedCount, "failed": failed,
 		"current": job.Current, "finished": job.Finished, "cancelled": job.Cancelled,
 	}
+	if job.Error != "" {
+		view["error"] = job.Error
+	}
+	return view
 }
 
 // PoolFetcher 抓取并落库某日的三池数据，返回明细。

@@ -90,6 +90,7 @@ func TestWriteRoutePermissionMatrix(t *testing.T) {
 
 		// 行情/复盘写操作。
 		{http.MethodPost, "/api/auction/capture", auth.PermDataWrite},
+		{http.MethodPost, "/api/auction/validation/refresh", auth.PermDataWrite},
 		{http.MethodPost, "/api/hot-rank/capture", auth.PermDataWrite},
 		{http.MethodPost, "/api/ff/import", auth.PermDataWrite},
 		{http.MethodPost, "/api/ff/fetch", auth.PermDataWrite},

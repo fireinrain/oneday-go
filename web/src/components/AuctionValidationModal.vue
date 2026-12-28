@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type AuctionValidationGroup, type AuctionValidationResult } from '../api'
+import { can } from '../auth'
 import { useDialog } from '../composables/useDialog'
 
 /**
@@ -13,14 +14,19 @@ const { dialogRef } = useDialog(true, { onClose: () => emit('close') })
 const data = ref<AuctionValidationResult | null>(null)
 const loading = ref(false)
 const err = ref('')
+const canRefresh = computed(() => can('data:write'))
+const refreshing = ref(false)
+const jobStatus = ref('')
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
-// force=true 时后端跳过 15 分钟缓存重新计算；首次打开走缓存，避免重复跑完整回测。
-async function load(force = false) {
+// GET 只读取后端持久化结果（每日收盘后定时预计算），不会在请求线程里跑回测。
+async function load() {
   if (loading.value) return
   loading.value = true
   err.value = ''
   try {
-    data.value = await api.auctionValidation(120, force)
+    data.value = await api.auctionValidation(120)
   } catch (e: any) {
     err.value = e?.message || '加载历史验证失败'
   } finally {
@@ -28,7 +34,61 @@ async function load(force = false) {
   }
 }
 
+function stopPolling() {
+  if (pollTimer != null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+function pollTask(tid: string) {
+  pollTimer = setTimeout(async () => {
+    pollTimer = null
+    if (disposed) return
+    try {
+      const task = await api.auctionValidationTask(tid)
+      if (task.status === 'done') {
+        refreshing.value = false
+        jobStatus.value = ''
+        await load()
+        return
+      }
+      if (task.status === 'error') {
+        refreshing.value = false
+        jobStatus.value = ''
+        err.value = task.error || '后台重算历史验证失败'
+        return
+      }
+      jobStatus.value = task.status === 'queued' ? '后台排队中…' : '后台计算中，完成后自动刷新…'
+      pollTask(tid)
+    } catch (e: any) {
+      refreshing.value = false
+      jobStatus.value = ''
+      err.value = e?.message || '查询历史验证任务失败'
+    }
+  }, 2000)
+}
+
+// 手动重算走异步任务，避免 HTTP 请求长时间挂起甚至被网关超时。
+async function refresh() {
+  if (refreshing.value || loading.value || !canRefresh.value) return
+  refreshing.value = true
+  jobStatus.value = '后台计算中，完成后自动刷新…'
+  try {
+    const r = await api.auctionValidationRefresh(120)
+    pollTask(r.task_id)
+  } catch (e: any) {
+    refreshing.value = false
+    jobStatus.value = ''
+    err.value = e?.message || '提交历史验证重算任务失败'
+  }
+}
+
 onMounted(() => load())
+onBeforeUnmount(() => {
+  disposed = true
+  stopPolling()
+})
 
 const fmtDate = (d: string | null) =>
   d && d.length === 8 ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6)}` : '—'
@@ -79,17 +139,19 @@ const excludedText = computed(() => {
         </h3>
         <div class="av-actions">
           <button
+            v-if="canRefresh"
             class="ghost"
-            :disabled="loading"
-            title="跳过 15 分钟缓存，用当前库数据重新跑一遍验证"
-            @click="load(true)"
+            :disabled="loading || refreshing"
+            title="提交后台任务，用当前库数据重新计算历史验证"
+            @click="refresh"
           >
-            {{ loading ? '计算中…' : '重新计算' }}
+            {{ refreshing ? '后台计算中…' : '重新计算' }}
           </button>
           <button class="ghost" @click="emit('close')">关闭</button>
         </div>
       </div>
 
+      <p v-if="jobStatus" class="av-warn">{{ jobStatus }}</p>
       <div v-if="loading" class="empty"><span class="spin" />加载历史验证…</div>
       <div v-else-if="err" class="empty">{{ err }}</div>
       <template v-else-if="data">
@@ -106,6 +168,9 @@ const excludedText = computed(() => {
           区间：{{ fmtDate(data.from) }} ~ {{ fmtDate(data.to) }}（{{ data.days }} 天 /
           {{ data.samples }} 条，快照 {{ data.snapshots_total }} 行）；
           {{ excludedText || '无剔除记录' }}。
+        </p>
+        <p v-if="data.generated_at" class="muted av-method">
+          结果生成时间：{{ data.generated_at }}（由收盘后后台任务预计算）
         </p>
 
         <div class="av-kpis">

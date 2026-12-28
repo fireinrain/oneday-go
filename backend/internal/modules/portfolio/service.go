@@ -9,8 +9,10 @@ package portfolio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
@@ -38,6 +40,17 @@ type Service struct {
 	smartbox  SmartboxSearcher
 	now       func() time.Time
 	ensure    KlineEnsurer
+
+	// 单实例进程内按组合串行化写操作（K-013 已确认单实例部署）；
+	// 交易本身另有单事务原子写兜底。
+	portfolioMu sync.Map // map[int64]*sync.Mutex
+}
+
+func (s *Service) lockPortfolio(pid int64) func() {
+	v, _ := s.portfolioMu.LoadOrStore(pid, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewService 创建服务；quoteName / smartbox 可为 nil。
@@ -310,6 +323,8 @@ func (s *Service) Detail(ctx context.Context, pid int64) (map[string]any, error)
 
 // Rename 只修改名称，不触发行情刷新。
 func (s *Service) Rename(ctx context.Context, pid int64, name string) (map[string]any, error) {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
 	p, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -326,7 +341,9 @@ func (s *Service) Rename(ctx context.Context, pid int64, name string) (map[strin
 
 // Refresh 用最新收盘价刷新持仓并返回快照。
 func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error) {
-	if _, err := s.applyCorporateActions(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
+	if _, err := s.applyCorporateActionsLocked(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
 		return nil, err
 	}
 	p, err := s.store.GetPortfolio(ctx, pid)
@@ -343,7 +360,7 @@ func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error
 	if err := s.refreshPositionPrices(ctx, pid, positions, false); err != nil {
 		return nil, apperr.Internal(err)
 	}
-	return s.Detail(ctx, pid)
+	return s.snapshotLocked(ctx, pid)
 }
 
 // RefreshAll 为所有 active 组合刷新持仓最新收盘价，并写入指定日期（默认今天）的净值快照。
@@ -362,39 +379,54 @@ func (s *Service) RefreshAll(ctx context.Context, date string) (int, error) {
 			continue
 		}
 		pid := int64(dbval.Int(p, "id"))
-		if _, err := s.applyCorporateActions(ctx, pid, date); err != nil {
+		ok, err := s.refreshPortfolio(ctx, pid, date)
+		if err != nil {
 			return refreshed, err
 		}
-		p, err = s.store.GetPortfolio(ctx, pid)
-		if err != nil {
-			return refreshed, apperr.Internal(err)
+		if ok {
+			refreshed++
 		}
-		if p == nil {
-			continue
-		}
-		positions, err := s.store.PortfolioPositions(ctx, pid)
-		if err != nil {
-			return refreshed, apperr.Internal(err)
-		}
-		if len(positions) == 0 {
-			continue
-		}
-		if err := s.refreshPositionPrices(ctx, pid, positions, true); err != nil {
-			return refreshed, apperr.Internal(err)
-		}
-		cash := dbval.OrZero(dbval.Float(p, "cash"))
-		posValue := positionsValue(positions)
-		nav := round2(cash + posValue)
-		if err := s.store.SavePortfolioNAV(ctx, pid, date, nav, round2(cash), posValue); err != nil {
-			return refreshed, apperr.Internal(err)
-		}
-		refreshed++
 	}
 	return refreshed, nil
 }
 
+// refreshPortfolio 在组合锁内完成单个组合的公司行动入账、价格刷新与净值落库。
+func (s *Service) refreshPortfolio(ctx context.Context, pid int64, date string) (bool, error) {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
+	if _, err := s.applyCorporateActionsLocked(ctx, pid, date); err != nil {
+		return false, err
+	}
+	p, err := s.store.GetPortfolio(ctx, pid)
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	if p == nil {
+		return false, nil
+	}
+	positions, err := s.store.PortfolioPositions(ctx, pid)
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	if len(positions) == 0 {
+		return false, nil
+	}
+	if err := s.refreshPositionPrices(ctx, pid, positions, true); err != nil {
+		return false, apperr.Internal(err)
+	}
+	cash := dbval.OrZero(dbval.Float(p, "cash"))
+	posValue := positionsValue(positions)
+	nav := round2(cash + posValue)
+	if err := s.store.SavePortfolioNAV(ctx, pid, date, nav, round2(cash), posValue); err != nil {
+		return false, apperr.Internal(err)
+	}
+	return true, nil
+}
+
 // Delete 删除组合，返回删除的组合行数。
 func (s *Service) Delete(ctx context.Context, pid int64) (int, error) {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
 	n, err := s.store.DeletePortfolio(ctx, pid)
 	if err != nil {
 		return 0, apperr.Internal(err)
@@ -404,6 +436,8 @@ func (s *Service) Delete(ctx context.Context, pid int64) (int, error) {
 
 // Trade 执行买入/卖出并返回最新快照。
 func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[string]any, error) {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
 	p, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -438,109 +472,23 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 	fee := tradeFee(side, kind, amount)
 
 	// 除权除息在成交日开盘前生效：先结算 <= 成交日的公司行动，再按原始价撮合。
-	if _, err := s.applyCorporateActions(ctx, pid, date); err != nil {
+	if _, err := s.applyCorporateActionsLocked(ctx, pid, date); err != nil {
 		return nil, err
 	}
-	p, err = s.store.GetPortfolio(ctx, pid)
-	if err != nil {
-		return nil, apperr.Internal(err)
-	}
-	if p == nil {
-		return nil, apperr.NotFound("组合不存在")
-	}
-	positions, err := s.store.PortfolioPositions(ctx, pid)
-	if err != nil {
-		return nil, apperr.Internal(err)
-	}
-	var pos map[string]any
-	for _, it := range positions {
-		if dbval.String(it, "code") == code {
-			pos = it
-			break
-		}
-	}
-	cash := dbval.OrZero(dbval.Float(p, "cash"))
-
-	if side == "buy" {
-		totalCost := round2(amount + fee)
-		if cash+1e-9 < totalCost {
-			return nil, apperr.BadRequest(fmt.Sprintf("现金不足：需 %.2f，可用 %.2f", totalCost, cash))
-		}
-		oldShares := dbval.Int(pos, "shares")
-		oldCost := dbval.OrZero(dbval.Float(pos, "avg_cost"))
-		newShares := oldShares + shares
-		avgCost := price
-		if newShares > 0 {
-			avgCost = round4((oldCost*float64(oldShares) + amount + fee) / float64(newShares))
-		}
-		openedAt := date
-		if pos != nil && oldShares > 0 {
-			openedAt = dbval.String(pos, "opened_at")
-		}
-		if err := s.store.UpsertPortfolioPosition(ctx, pid, code, name, kind, newShares, avgCost, openedAt); err != nil {
-			return nil, apperr.Internal(err)
-		}
-		if err := s.store.UpdatePortfolio(ctx, pid, map[string]any{"cash": round2(cash - totalCost)}); err != nil {
-			return nil, apperr.Internal(err)
-		}
-		if err := s.store.AddPortfolioTrade(ctx, pid, store.PortfolioTrade{
-			Code: code, Name: name, Side: "buy", Date: date,
-			Price: price, Shares: shares, Amount: amount, Fee: fee,
-		}); err != nil {
-			return nil, apperr.Internal(err)
-		}
-	} else {
-		if pos == nil || dbval.Int(pos, "shares") < shares {
-			held := 0
-			if pos != nil {
-				held = dbval.Int(pos, "shares")
-			}
-			return nil, apperr.BadRequest(fmt.Sprintf("持仓不足：当前 %d 股/份，需卖出 %d", held, shares))
-		}
-		proceeds := round2(amount - fee)
-		avgCost := dbval.OrZero(dbval.Float(pos, "avg_cost"))
-		pnl := round2(proceeds - avgCost*float64(shares))
-		remain := dbval.Int(pos, "shares") - shares
-		if remain == 0 {
-			if err := s.store.RemovePortfolioPosition(ctx, pid, code); err != nil {
-				return nil, apperr.Internal(err)
-			}
-		} else {
-			posName := dbval.String(pos, "name")
-			if posName == "" {
-				posName = name
-			}
-			posKind := dbval.String(pos, "kind")
-			if posKind == "" {
-				posKind = kind
-			}
-			if err := s.store.UpsertPortfolioPosition(ctx, pid, code, posName, posKind, remain, avgCost, dbval.String(pos, "opened_at")); err != nil {
-				return nil, apperr.Internal(err)
-			}
-		}
-		tradeName := dbval.String(pos, "name")
-		if tradeName == "" {
-			tradeName = name
-		}
-		if err := s.store.AddPortfolioTrade(ctx, pid, store.PortfolioTrade{
-			Code: code, Name: tradeName, Side: "sell", Date: date,
-			Price: price, Shares: shares, Amount: amount, Fee: fee, PnL: &pnl,
-		}); err != nil {
-			return nil, apperr.Internal(err)
-		}
-		realized := dbval.OrZero(dbval.Float(p, "realized"))
-		if err := s.store.UpdatePortfolio(ctx, pid, map[string]any{
-			"cash":     round2(cash + proceeds),
-			"realized": round2(realized + pnl),
-		}); err != nil {
-			return nil, apperr.Internal(err)
-		}
+	if err := s.store.ExecutePortfolioTrade(ctx, store.PortfolioTradeRequest{
+		PortfolioID: pid, Code: code, Name: name, Kind: kind, Side: side,
+		Date: date, Price: price, Shares: shares, Amount: amount, Fee: fee,
+	}); err != nil {
+		return nil, portfolioTradeAppErr(err)
 	}
 
 	// 净值按成交日收盘价估算持仓市值，避免补录历史交易时用最新价污染当日净值。
 	p2, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
+	}
+	if p2 == nil {
+		return nil, apperr.NotFound("组合不存在")
 	}
 	curPositions, err := s.store.PortfolioPositions(ctx, pid)
 	if err != nil {
@@ -550,16 +498,35 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	nav := round2(dbval.OrZero(dbval.Float(p2, "cash")) + posValue)
-	if err := s.store.SavePortfolioNAV(ctx, pid, date, nav,
-		round2(dbval.OrZero(dbval.Float(p2, "cash"))), posValue); err != nil {
+	cash := round2(dbval.OrZero(dbval.Float(p2, "cash")))
+	nav := round2(cash + posValue)
+	if err := s.store.SavePortfolioNAV(ctx, pid, date, nav, cash, posValue); err != nil {
 		return nil, apperr.Internal(err)
 	}
-	return s.Detail(ctx, pid)
+	return s.snapshotLocked(ctx, pid)
+}
+
+func portfolioTradeAppErr(err error) error {
+	var te *store.PortfolioTradeError
+	if errors.As(err, &te) {
+		switch te.Reason {
+		case "not_found":
+			return apperr.NotFound(te.Error())
+		case "insufficient_cash", "insufficient_position", "invalid_lot":
+			return apperr.BadRequest(te.Error())
+		}
+	}
+	return apperr.Internal(err)
 }
 
 func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, error) {
-	if _, err := s.applyCorporateActions(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
+	unlock := s.lockPortfolio(pid)
+	defer unlock()
+	return s.snapshotLocked(ctx, pid)
+}
+
+func (s *Service) snapshotLocked(ctx context.Context, pid int64) (map[string]any, error) {
+	if _, err := s.applyCorporateActionsLocked(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
 		return nil, err
 	}
 	p, err := s.store.GetPortfolio(ctx, pid)
@@ -760,8 +727,8 @@ func resolveShares(in TradeInput, price float64, side string) (int, error) {
 	if in.Shares != nil && *in.Shares <= 0 {
 		return 0, apperr.BadRequest("股数需为正整数")
 	}
-	if in.Shares != nil && *in.Shares%lot != 0 {
-		return 0, apperr.BadRequest("A股与场内基金须按 100 股/份的整数倍成交")
+	if side == "buy" && in.Shares != nil && *in.Shares%lot != 0 {
+		return 0, apperr.BadRequest("买入须为 100 股/份的整数倍")
 	}
 	shares := 0
 	if in.Shares != nil {

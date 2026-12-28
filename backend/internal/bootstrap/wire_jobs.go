@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/jobs"
+	"github.com/fireinrain/oneday-go/backend/internal/modules/auction"
 )
 
 // wireJobs 把全部后台调度任务注册到 Cron。
@@ -59,6 +60,20 @@ func wireJobs(in *infra, w *moduleWiring) {
 					"date", res["date"], "status", res["status"], "count", res["count"],
 					"kept", res["kept"], "total", res["total"], "coverage", res["coverage"],
 					"dead_batches", res["dead_batches"], "attempt", res["attempt"])
+			}
+			return nil
+		}, nil))
+	}
+	if w.auctionSvc != nil {
+		auctionSvc := w.auctionSvc
+		addJob(jobs.AuctionValidationJob(in.store, func(ctx context.Context) error {
+			res, err := auctionSvc.ComputeAndSaveValidation(ctx, auction.DefaultValidationMaxDates)
+			if err != nil {
+				return err
+			}
+			if in.log != nil {
+				in.log.Info("集合竞价历史验证预计算完成",
+					"days", res.Days, "samples", res.Samples, "generated_at", res.GeneratedAt)
 			}
 			return nil
 		}, nil))

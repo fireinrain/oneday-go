@@ -53,7 +53,7 @@ func newTestHandler(t *testing.T, withCache bool) *echo.Echo {
 func seed(t *testing.T, db *sql.DB) {
 	t.Helper()
 	if _, err := db.Exec(`INSERT INTO trade_calendar(cal_date, is_open) VALUES
-		('20260105',1), ('20260106',1), ('20260107',0), ('20260108',1)`); err != nil {
+		('20260105',1), ('20260106',1), ('20260107',0), ('20260108',1), ('20260112',0)`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,8 +79,10 @@ func TestTradingDay(t *testing.T) {
 	}{
 		{"/api/trading-day?date=20260105", true},
 		{"/api/trading-day?date=20260107", false},
-		{"/api/trading-day?date=20260110", false}, // 未收录：周六按工作日近似
-		{"/api/trading-day?date=20260109", true},  // 未收录：周五
+		{"/api/trading-day?date=20260109", false}, // 已收录年份无记录即休市（不能按周五近似）
+		{"/api/trading-day?date=20260110", false},
+		{"/api/trading-day?date=20270104", true},  // 整年未收录：周一按工作日近似
+		{"/api/trading-day?date=20270102", false}, // 整年未收录：周六
 	}
 	for _, tc := range cases {
 		code, body := get(t, e, tc.path)

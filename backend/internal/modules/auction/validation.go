@@ -63,6 +63,10 @@ type ValidationResult struct {
 	SnapshotsTotal int              `json:"snapshots_total"`
 	Excluded       map[string]int   `json:"excluded"`
 	ValidationSummary
+	// GeneratedAt 是持久化结果的生成时间（RFC3339，北京时间）；纯计算函数不填充。
+	GeneratedAt string `json:"generated_at,omitempty"`
+	// MaxDates 是生成时请求的验证日期上限（规范化后的 1..240）。
+	MaxDates int `json:"max_dates,omitempty"`
 }
 
 type validationRow struct {
@@ -181,20 +185,18 @@ func mfeMaePct(entry *float64, bars []map[string]any) (*float64, *float64) {
 //     T+1 一字跌停卖不出 / 价格异常；
 //   - MFE/MAE 为 T+1 日相对 T 收盘入场价的高/低点波动（%）。
 func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	allDates, err := s.store.CallAuctionDates(ctx)
 	if err != nil {
 		return nil, err
 	}
-	n := maxDates
-	if n <= 0 {
-		n = 120
-	}
-	if n > 240 {
-		n = 240
-	}
-	if n < 1 {
-		n = 1
-	}
+	allDates = uniqueSorted(allDates)
+	// 保留完整日期序列：assembleItems 计算前 5 日均量需要当日之前的快照，
+	// 不能因为本次只验证最近 N 天就丢掉更早的历史日期。
+	fullDates := allDates
+	n := NormalizeValidationMaxDates(maxDates)
 	if len(allDates) > n {
 		allDates = allDates[len(allDates)-n:]
 	}
@@ -219,10 +221,29 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		}, nil
 	}
 
-	// 一次性取回所有日期快照（按日期、代码排序），避免逐日查询。
+	// 一次性取回验证日期以及它们各自前 5 个快照日的全部行，避免 assembleItems
+	// 在逐日循环里反复执行相同的区间查询。多取的历史日期只用于 PREV/5 日均量。
+	validationSet := make(map[string]bool, len(dates))
+	for _, d := range dates {
+		validationSet[d] = true
+	}
+	fetchSet := make(map[string]bool, len(dates)+5)
+	for _, d := range dates {
+		fetchSet[d] = true
+		for _, hd := range historyDays(fullDates, d, 5) {
+			fetchSet[hd] = true
+		}
+	}
+	fetchDates := make([]string, 0, len(fetchSet))
+	for d := range fetchSet {
+		fetchDates = append(fetchDates, d)
+	}
+	sort.Strings(fetchDates)
+
 	curByDate := make(map[string][]map[string]any, len(dates))
+	rowsByDate := make(map[string][]map[string]any, len(fetchDates))
 	codeSet := make(map[string]bool)
-	allRows, err := s.store.CallAuctionRowsForDates(ctx, dates)
+	allRows, err := s.store.CallAuctionRowsForDates(ctx, fetchDates)
 	if err != nil {
 		return nil, err
 	}
@@ -232,9 +253,15 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 			continue
 		}
 		d := dbval.AsString(r["date"])
-		curByDate[d] = append(curByDate[d], r)
-		if c != "" {
-			codeSet[c] = true
+		if !fetchSet[d] {
+			continue
+		}
+		rowsByDate[d] = append(rowsByDate[d], r)
+		if validationSet[d] {
+			curByDate[d] = append(curByDate[d], r)
+			if c != "" {
+				codeSet[c] = true
+			}
 		}
 	}
 	codes := make([]string, 0, len(codeSet))
@@ -308,6 +335,9 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 	rowsOut := make([]validationRow, 0)
 	usedDates := make(map[string]bool)
 	for _, d := range dates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		cur := curByDate[d]
 		counted["snapshot_rows"] += len(cur)
 		if len(cur) == 0 {
@@ -348,7 +378,7 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 			featKlines[code] = list
 		}
 
-		items, _, _, err := s.assembleItems(ctx, d, cur, industryMap, featKlines)
+		items, _, _, err := s.assembleItemsWithHistory(ctx, d, cur, industryMap, featKlines, fullDates, rowsByDate)
 		if err != nil {
 			return nil, err
 		}

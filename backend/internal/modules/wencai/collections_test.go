@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -247,7 +248,7 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 func TestManualRunUsesPreviousTradingDayOnWeekendAndNoKlineYet(t *testing.T) {
 	st, db := newWencaiStore(t)
 	// 真实交易日历只落库开市日，周末没有行：应通过最近开市日判断 20261227 为非交易日
-	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1)`)
+	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1), ('20261228', 1)`)
 	q := &fakeQuerier{res: &libwencai.Result{RowCount: 1, Rows: stockRows()[:1]}}
 	svc := NewService(q, nil).WithStore(st)
 	now := time.Date(2026, 12, 27, 10, 0, 0, 0, timeutil.CN) // 周日
@@ -288,7 +289,7 @@ func TestManualRunUsesPreviousTradingDayOnWeekendAndNoKlineYet(t *testing.T) {
 
 func TestRunTooLargeAndFailedAreRecorded(t *testing.T) {
 	st, db := newWencaiStore(t)
-	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1)`)
+	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1), ('20261228', 1)`)
 	q := &fakeQuerier{}
 	svc := NewService(q, nil).WithStore(st)
 	now := time.Date(2026, 12, 25, 15, 50, 0, 0, timeutil.CN)
@@ -496,5 +497,74 @@ func TestSubscriptionPerformanceUsesAdjustedReturn(t *testing.T) {
 	want := (19.53/(27.11/1.42) - 1) * 100
 	if p.ReturnPct == nil || math.Abs(*p.ReturnPct-want) > 0.001 {
 		t.Fatalf("return = %v, want %.4f", p.ReturnPct, want)
+	}
+}
+
+func TestRunDueSubscriptionsNewYearWithoutCalendarStillRuns(t *testing.T) {
+	st, db := newWencaiStore(t)
+	// 只有上一年日历：新年第一天不能被误判为非交易日。
+	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261231', 1)`)
+	q := &fakeQuerier{res: &libwencai.Result{RowCount: 1, Rows: stockRows()[:1]}}
+	svc := NewService(q, nil).WithStore(st)
+	now := time.Date(2027, 1, 4, 15, 45, 0, 0, timeutil.CN)
+	svc.now = func() time.Time { return now }
+	ctx := context.Background()
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停", Name: "跨年"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	callsBefore := q.calls
+	if err := svc.RunDueSubscriptions(ctx, now); err != nil {
+		t.Fatalf("RunDueSubscriptions: %v", err)
+	}
+	if q.calls != callsBefore+1 {
+		t.Fatalf("新年日历未收录时应按未知继续运行，calls=%d want %d", q.calls, callsBefore+1)
+	}
+	runs, err := st.ListWencaiSubscriptionRuns(ctx, created.Item.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].TradeDate != "20270104" {
+		t.Fatalf("runs = %+v, err = %v", runs, err)
+	}
+}
+
+func TestConcurrentRunSubscriptionNowSerialized(t *testing.T) {
+	st, db := newWencaiStore(t)
+	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1), ('20261228', 1)`)
+	q := &fakeQuerier{}
+	svc := NewService(q, nil).WithStore(st)
+	now := time.Date(2026, 12, 25, 15, 45, 0, 0, timeutil.CN)
+	svc.now = func() time.Time { return now }
+	ctx := context.Background()
+	q.res = &libwencai.Result{RowCount: 1, Rows: stockRows()[:1]}
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停", Name: "并发"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for n := 0; n < 2; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := svc.RunSubscriptionNow(ctx, created.Item.ID)
+			errs <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("并发手动运行不应出现唯一键冲突或覆盖错误: %v", err)
+		}
+	}
+	runs, err := st.ListWencaiSubscriptionRuns(ctx, created.Item.ID, 10)
+	if err != nil || len(runs) != 1 || runs[0].Status != RunStatusSuccess {
+		t.Fatalf("同一天应只有 1 条运行记录: %+v, %v", runs, err)
+	}
+	picks, err := st.ListWencaiSubscriptionPicks(ctx, runs[0].ID)
+	if err != nil || len(picks) != 1 {
+		t.Fatalf("picks = %+v, err = %v", picks, err)
 	}
 }

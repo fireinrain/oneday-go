@@ -34,6 +34,8 @@ type Service struct {
 	ffsDate  string
 	ffsCache map[string]float64
 	freeFFS  func(ctx context.Context) (map[string]float64, error)
+
+	validationMu sync.Mutex // 串行化历史验证重算，避免点击与定时任务重复占用 CPU
 }
 
 // NewService 创建服务。
@@ -95,15 +97,17 @@ func (s *Service) History(ctx context.Context, limit int) (map[string]any, error
 	return map[string]any{"items": rows, "latest": latest}, nil
 }
 
+// sortKeys 必须全部包含在 snapshotItemFields 白名单中（见 snapshot_fields_test.go）。
 var sortKeys = map[string]bool{
 	"code": true, "name": true, "price": true, "gap_pct": true, "vol": true,
-	"amount": true, "amount_mv_pct": true, "amount_ffmv_pct": true, "turnover": true,
-	"volume_ratio": true, "vol_chg_pct": true, "amount_chg_pct": true,
+	"amount": true, "amount_mv_pct": true, "turnover": true,
+	"vol_chg_pct": true, "amount_chg_pct": true,
 	"gap_chg_pp": true, "vol_vs5": true, "vol_vs5_n": true,
 	"vol_vs5_shrunk": true, "aqs_score": true, "aqs_pct": true, "aqs_rank": true,
 	"aqs_decile": true, "aqs_signal": true, "aqs_history": true, "aqs_risk": true,
 	"aqs_max": true, "aqs_coverage": true, "gap_norm_pct": true,
-	"excess_ret_5d": true, "ret_5d": true, "board_gap_pct": true, "industry_gap_pct": true,
+	"excess_ret_5d": true, "ret_3d": true, "ret_5d": true, "ret_10d": true,
+	"volatility_20d": true, "board_gap_pct": true, "industry_gap_pct": true,
 }
 
 // recentKlineDates 返回 d 之前最近 n 个日线日期（升序）。
@@ -129,29 +133,35 @@ func codesOf(rows []map[string]any) []string {
 	return out
 }
 
-// auctionDayTTL 是当日竞价完整结果的缓存时长：23h30m，次日开盘前自然过期。
+// 缓存 key 带 v2 版本：旧版本缓存的是未精简的完整条目，升级后直接旁路旧缓存，
+// 不再反序列化大对象；旧 key 按原 TTL 自然过期。
+const auctionCacheVersion = "v2"
+
+// auctionDayTTL 是当日竞价精简快照的缓存时长：23h30m，次日开盘前自然过期。
 const auctionDayTTL = 23*time.Hour + 30*time.Minute
 
-func auctionDayKey(d string) string { return "auction:day:" + d }
+func auctionDayKey(d string) string { return "auction:day:" + auctionCacheVersion + ":" + d }
+
+// auctionSnapshotPrefix 是某日全部排序响应缓存的公共前缀。
+// 注意不要带结尾冒号：InvalidatePrefix 会校验前缀后的第一个字符必须是 '/' 或 ':'。
+func auctionSnapshotPrefix(d string) string {
+	return "auction:snap:" + auctionCacheVersion + ":" + d
+}
 
 // Snapshot 返回某日竞价快照（附上一日环比与 5 日均量对比）。
-// 当日完整结果（含 AQS 与列表）缓存在 Redis，只在采集后重建一次。
+// 当日精简结果（含 AQS 与列表展示字段）缓存在 Redis，只在采集后重建一次。
 func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int, order string) (map[string]any, error) {
-	allDates, err := s.store.CallAuctionDates(ctx)
-	if err != nil {
-		return nil, err
-	}
 	d := date
 	if d == "" {
+		allDates, err := s.store.CallAuctionDates(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if len(allDates) > 0 {
 			d = allDates[len(allDates)-1]
 		} else {
 			d = s.now().In(timeutil.CN).Format(timeutil.DateLayout)
 		}
-	}
-	full, err := s.daySnapshot(ctx, d)
-	if err != nil {
-		return nil, err
 	}
 
 	key := sortKey
@@ -174,9 +184,8 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 		capN = 6000
 	}
 
-	// 对齐 Python 版：路由层缓存「排序+截断后的完整响应」ttl=60s，
-	// key 覆盖 date/sort/order/limit 全部参数，命中时连排序与截断都不做。
-	// 内存不做上限约束：所需组合由前端实际排序方式决定，条目数量天然有限。
+	// 先查「排序+截断后的完整响应」缓存（ttl=60s），命中时不再读取/反序列化
+	// 当日全量快照，也不用为了解析日期先查一次数据库。
 	respKey := auctionSnapshotKey(d, key, desc, capN)
 	if s.cache != nil && s.cache.Available() {
 		var cached map[string]any
@@ -186,6 +195,11 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 			cached["items"] = itemMaps(cached["items"])
 			return cached, nil
 		}
+	}
+
+	full, err := s.daySnapshot(ctx, d)
+	if err != nil {
+		return nil, err
 	}
 
 	items := itemMaps(full["items"])
@@ -210,7 +224,7 @@ func (s *Service) Snapshot(ctx context.Context, date, sortKey string, limit int,
 }
 
 // auctionSnapshotTTL 是「排序后完整响应」的缓存时长，与 Python 版一致（60s）。
-// 采集成功后 capture 会失效 auction:day:* ，排序响应随之按 TTL 自然刷新。
+// 采集成功后 capture 会主动失效当日快照与排序响应缓存，避免窗口内轮询读到旧排序结果。
 const auctionSnapshotTTL = 60 * time.Second
 
 // auctionSnapshotKey 是「某日某排序键某方向某 limit」的完整响应缓存 key。
@@ -219,7 +233,7 @@ func auctionSnapshotKey(d, key string, desc bool, n int) string {
 	if desc {
 		dir = "desc"
 	}
-	return fmt.Sprintf("auction:snap:%s:%s:%s:%d", d, key, dir, n)
+	return fmt.Sprintf("auction:snap:%s:%s:%s:%s:%d", auctionCacheVersion, d, key, dir, n)
 }
 
 // daySnapshot 读取或构建某日的完整竞价结果并写入缓存（23h30m）。
@@ -302,6 +316,8 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	// 展示接口只返回白名单字段；day 缓存保存的也是这份精简条目。
+	items = slimSnapshotItems(items)
 
 	gaps := make([]float64, 0, len(cur))
 	for _, r := range cur {
@@ -356,6 +372,16 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]any,
 	industryMap map[string]string, klines map[string][]map[string]any) (
 	[]map[string]any, string, []string, error) {
+	return s.assembleItemsWithHistory(ctx, d, cur, industryMap, klines, nil, nil)
+}
+
+// assembleItemsWithHistory 是 assembleItems 的可复用版本：历史验证会把所有日期快照
+// 一次性取回，这里直接按日期取前一天与前 5 日均量数据，避免逐日重复全表查询。
+// allDates/rowsByDate 为 nil 时保持原行为（自行查询 store）。
+func (s *Service) assembleItemsWithHistory(ctx context.Context, d string, cur []map[string]any,
+	industryMap map[string]string, klines map[string][]map[string]any,
+	allDates []string, rowsByDate map[string][]map[string]any) (
+	[]map[string]any, string, []string, error) {
 	cleanCur := make([]map[string]any, 0, len(cur))
 	for _, r := range cur {
 		if stockcode.IsExcludedCode(dbval.AsString(r["code"])) {
@@ -364,14 +390,25 @@ func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]
 		cleanCur = append(cleanCur, r)
 	}
 	cur = cleanCur
-	allDates, err := s.store.CallAuctionDates(ctx)
-	if err != nil {
-		return nil, "", nil, err
+	if rowsByDate == nil {
+		var err error
+		allDates, err = s.store.CallAuctionDates(ctx)
+		if err != nil {
+			return nil, "", nil, err
+		}
 	}
 	histDays := historyDays(allDates, d, 5)
-	hist, err := s.store.CallAuctionRowsForDates(ctx, histDays)
-	if err != nil {
-		return nil, "", nil, err
+	var hist []map[string]any
+	var err error
+	if rowsByDate == nil {
+		hist, err = s.store.CallAuctionRowsForDates(ctx, histDays)
+		if err != nil {
+			return nil, "", nil, err
+		}
+	} else {
+		for _, hd := range histDays {
+			hist = append(hist, rowsByDate[hd]...)
+		}
 	}
 	prevDate := ""
 	if len(histDays) > 0 {

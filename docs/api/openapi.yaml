@@ -1264,6 +1264,120 @@ paths:
             tags:
                 - auction
             x-required-permission: data:read
+    /api/auction/validation/refresh:
+        post:
+            description: 认证：需要登录且具备权限点 data:write。
+            operationId: post_api_auction_validation_refresh
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Envelope'
+                    description: 成功（统一信封 {code:0, message, data}）
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数错误或请求体格式错误
+                "401":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 未登录或会话失效
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 权限不足
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数校验失败
+                "429":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 请求过于频繁或任务队列已满
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 依赖不可用或服务正在关闭
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+            summary: POST /api/auction/validation/refresh
+            tags:
+                - auction
+            x-required-permission: data:write
+    /api/auction/validation/task/{tid}:
+        get:
+            description: 认证：需要登录且具备权限点 data:read。
+            operationId: get_api_auction_validation_task_tid
+            parameters:
+                - in: path
+                  name: tid
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Envelope'
+                    description: 成功（统一信封 {code:0, message, data}）
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数错误或请求体格式错误
+                "401":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 未登录或会话失效
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 权限不足
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数校验失败
+                "429":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 请求过于频繁或任务队列已满
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 依赖不可用或服务正在关闭
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+            summary: GET /api/auction/validation/task/:tid
+            tags:
+                - auction
+            x-required-permission: data:read
     /api/auth/login:
         post:
             description: 认证：公开，无需登录。
