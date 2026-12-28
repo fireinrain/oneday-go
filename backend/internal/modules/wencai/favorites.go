@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	// MaxFavoritesPerUser 是单个用户最多收藏的问句数量。
+	// MaxFavoritesPerUser 是全局最多收藏的问句数量（系统为个人使用，不按用户隔离）。
 	MaxFavoritesPerUser = 200
-	// MaxSubscriptionsPerUser 是单个用户最多创建的策略订阅数量。
+	// MaxSubscriptionsPerUser 是全局最多创建的策略订阅数量。
 	MaxSubscriptionsPerUser = 50
 )
 
@@ -56,12 +56,12 @@ func (s *Service) requireStore() error {
 	return nil
 }
 
-// ListFavorites 返回当前用户的收藏问句。
-func (s *Service) ListFavorites(ctx context.Context, userID int64) ([]Favorite, error) {
+// ListFavorites 返回全局收藏问句。
+func (s *Service) ListFavorites(ctx context.Context) ([]Favorite, error) {
 	if err := s.requireStore(); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.ListWencaiFavorites(ctx, userID)
+	rows, err := s.store.ListWencaiFavorites(ctx)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -76,8 +76,8 @@ func (s *Service) ListFavorites(ctx context.Context, userID int64) ([]Favorite, 
 	return out, nil
 }
 
-// AddFavorite 收藏一个问句（同一用户同一问句幂等返回原记录）。
-func (s *Service) AddFavorite(ctx context.Context, userID int64, in FavoriteInput) (Favorite, error) {
+// AddFavorite 收藏一个问句（全局同一问句幂等返回原记录）。
+func (s *Service) AddFavorite(ctx context.Context, in FavoriteInput) (Favorite, error) {
 	if err := s.requireStore(); err != nil {
 		return Favorite{}, err
 	}
@@ -86,14 +86,14 @@ func (s *Service) AddFavorite(ctx context.Context, userID int64, in FavoriteInpu
 		return Favorite{}, err
 	}
 	hash := questionHash(req.Question, req.QueryType)
-	existing, err := s.store.GetWencaiFavoriteByHash(ctx, userID, hash)
+	existing, err := s.store.GetWencaiFavoriteByHash(ctx, hash)
 	if err != nil {
 		return Favorite{}, apperr.Internal(err)
 	}
 	if existing != nil {
 		return favoriteView(*existing), nil
 	}
-	all, err := s.store.ListWencaiFavorites(ctx, userID)
+	all, err := s.store.ListWencaiFavorites(ctx)
 	if err != nil {
 		return Favorite{}, apperr.Internal(err)
 	}
@@ -104,22 +104,22 @@ func (s *Service) AddFavorite(ctx context.Context, userID int64, in FavoriteInpu
 	if len([]rune(note)) > 100 {
 		return Favorite{}, apperr.Validation("备注过长，请控制在 100 字以内")
 	}
-	saved, err := s.store.AddWencaiFavorite(ctx, userID, req.Question, req.QueryType, hash, note)
+	saved, err := s.store.AddWencaiFavorite(ctx, req.Question, req.QueryType, hash, note)
 	if err != nil {
 		return Favorite{}, apperr.Internal(err)
 	}
 	return favoriteView(saved), nil
 }
 
-// DeleteFavorite 删除当前用户的一条收藏。
-func (s *Service) DeleteFavorite(ctx context.Context, userID, id int64) error {
+// DeleteFavorite 删除一条收藏。
+func (s *Service) DeleteFavorite(ctx context.Context, id int64) error {
 	if err := s.requireStore(); err != nil {
 		return err
 	}
 	if id <= 0 {
 		return apperr.Validation("收藏 ID 无效")
 	}
-	ok, err := s.store.DeleteWencaiFavorite(ctx, userID, id)
+	ok, err := s.store.DeleteWencaiFavorite(ctx, id)
 	if err != nil {
 		return apperr.Internal(err)
 	}

@@ -165,8 +165,8 @@ func (s *Service) buildRunViews(ctx context.Context, runs []store.WencaiSubscrip
 }
 
 // SubscriptionDetail 返回订阅详情：最近 60 次运行及每次「至今表现」汇总。
-func (s *Service) SubscriptionDetail(ctx context.Context, userID, id int64) (SubscriptionDetail, error) {
-	sub, err := s.ownedSubscription(ctx, userID, id)
+func (s *Service) SubscriptionDetail(ctx context.Context, id int64) (SubscriptionDetail, error) {
+	sub, err := s.ownedSubscription(ctx, id)
 	if err != nil {
 		return SubscriptionDetail{}, err
 	}
@@ -189,8 +189,8 @@ func (s *Service) SubscriptionDetail(ctx context.Context, userID, id int64) (Sub
 }
 
 // SubscriptionRunDetail 返回某次运行的入选明细与「至今表现」。
-func (s *Service) SubscriptionRunDetail(ctx context.Context, userID, subscriptionID, runID int64) (RunDetail, error) {
-	sub, err := s.ownedSubscription(ctx, userID, subscriptionID)
+func (s *Service) SubscriptionRunDetail(ctx context.Context, subscriptionID, runID int64) (RunDetail, error) {
+	sub, err := s.ownedSubscription(ctx, subscriptionID)
 	if err != nil {
 		return RunDetail{}, err
 	}

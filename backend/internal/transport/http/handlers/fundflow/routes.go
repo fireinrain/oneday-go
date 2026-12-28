@@ -4,9 +4,10 @@ import (
 	"github.com/labstack/echo/v5"
 )
 
-// Register 注册资金趋势只读路由到 /api 分组。
-func Register(g *echo.Group, h *Handler, writeMW ...echo.MiddlewareFunc) {
-	ff := g.Group("/ff")
+// Register 注册资金趋势路由到 /api 分组。
+// readMW 作用于只读接口（data:read），writeMW 作用于导入/抓取（data:write）。
+func Register(g *echo.Group, h *Handler, readMW []echo.MiddlewareFunc, writeMW ...echo.MiddlewareFunc) {
+	ff := g.Group("/ff", readMW...)
 	ff.GET("/dates", h.Dates)
 	ff.GET("/board", h.Board)
 	ff.GET("/history", h.History)

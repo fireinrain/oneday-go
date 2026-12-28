@@ -25,10 +25,11 @@ type PrincipalPayload struct {
 	IsSuperAdmin bool     `json:"is_super_admin"`
 }
 
-// LoginResponse 在身份信息之外附带会话 token。
+// LoginResponse 在身份信息之外附带会话 token（供服务层与 HTTP 设置 Cookie；
+// HTTP 响应会清空该字段并设置 HttpOnly Cookie，不再把 token 暴露给前端 JS）。
 type LoginResponse struct {
 	PrincipalPayload
-	Token string `json:"token"`
+	Token string `json:"token,omitempty"`
 }
 
 // GuestPayload 是未登录时 /me 的返回。

@@ -4,6 +4,7 @@ import { api, http, type KellyResult, type TrackRow, type TrackSummary, type Tra
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
+import { can } from '../auth'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 
@@ -353,6 +354,7 @@ const emChart = ref<{ code: string; name: string } | null>(null)
 // ---- 自选切换 ----
 // 走共享 composable：跟踪池同一只票可能有多条记录，按 code 记状态保证同步（详见 composable 注释）。
 const wl = useWatchlistToggle()
+const canWrite = computed(() => can('data:write'))
 
 function closeKline() {
   klineCode.value = ''
@@ -463,18 +465,23 @@ onMounted(() => {
     <div class="page-head">
       <h2>涨停跟踪</h2>
         <div class="flex gap8">
-          <button class="ghost" :disabled="refreshing" @click="refreshAll">
-            {{ refreshing ? '刷新中…' : '刷新' }}
-          </button>
-          <button class="ghost" :disabled="refreshing" @click="cuOpen = !cuOpen">
-            补跑入池
+          <template v-if="canWrite">
+            <button class="ghost" :disabled="refreshing" @click="refreshAll">
+              {{ refreshing ? '刷新中…' : '刷新' }}
+            </button>
+            <button class="ghost" :disabled="refreshing" @click="cuOpen = !cuOpen">
+              补跑入池
+            </button>
+          </template>
+          <button v-else class="ghost" :disabled="loading" @click="loadPool">
+            {{ loading ? '加载中…' : '刷新列表' }}
           </button>
         </div>
       </div>
 
       <!-- 补跑：容器在某天 15:25 不在线，那天的涨停股就永远没入池，
            「刷新」只能推进已在池里的票，补不回来。这里可指定区间重扫。 -->
-      <div v-if="cuOpen" class="mt12 muted" style="font-size:12px">
+      <div v-if="canWrite && cuOpen" class="mt12 muted" style="font-size:12px">
         <input v-model="cuStart" placeholder="起始 YYYYMMDD" style="width:120px" />
         <span class="muted">→</span>
         <input v-model="cuEnd" placeholder="结束 YYYYMMDD" style="width:120px" />
@@ -541,7 +548,7 @@ onMounted(() => {
       </button>
     </div>
 
-    <div v-if="selectedIds.length" class="batch-bar">
+    <div v-if="canWrite && selectedIds.length" class="batch-bar">
       <span class="muted">已选 {{ selectedIds.length }} 项：{{ batchBarText }}</span>
       <template v-if="!confirmBatch">
         <button class="ghost sm danger" :disabled="!activeSelectedIds.length" @click="confirmBatch = true">
@@ -561,14 +568,14 @@ onMounted(() => {
     <div v-if="loading" class="muted" style="padding: 20px">加载中…</div>
 
     <div v-else-if="!pool.length || !filteredPool.length" class="muted" style="padding: 20px">
-      {{ q.trim() ? `没有匹配「${q.trim()}」的跟踪标的` : '暂无跟踪数据。点击「刷新」更新跟踪池。' }}
+      {{ q.trim() ? `没有匹配「${q.trim()}」的跟踪标的` : (canWrite ? '暂无跟踪数据。点击「刷新」更新跟踪池。' : '暂无跟踪数据。') }}
     </div>
 
     <div v-else class="track-table-wrap">
       <table class="track-table">
         <thead>
           <tr>
-            <th style="width: 28px">
+            <th v-if="canWrite" style="width: 28px">
               <input
                 type="checkbox"
                 :checked="allSelected"
@@ -595,7 +602,7 @@ onMounted(() => {
         </thead>
         <tbody>
           <tr v-for="r in filteredPool" :key="r.id" :class="{ 'row-ready': r.status === 'ready', 'row-entered': r.status === 'entered' }">
-            <td>
+            <td v-if="canWrite">
               <input
                 type="checkbox"
                 :checked="selectedIds.includes(r.id)"
@@ -635,18 +642,19 @@ onMounted(() => {
               <template v-else>—</template>
             </td>
             <td class="action-cell">
-              <button v-if="r.status === 'ready'" class="ghost sm confirm" @click="confirmEntry(r.id)">入场</button>
-              <button v-if="r.status === 'entered'" class="ghost sm exit-btn" @click="manualExit(r.id)">退出</button>
+              <button v-if="canWrite && r.status === 'ready'" class="ghost sm confirm" @click="confirmEntry(r.id)">入场</button>
+              <button v-if="canWrite && r.status === 'entered'" class="ghost sm exit-btn" @click="manualExit(r.id)">退出</button>
               <button class="ghost sm" @click="showDetail(r.id)">详情</button>
               <button class="ghost sm" @click="showKline(r)">K线</button>
               <button
-                v-if="r.status !== 'exited' && r.status !== 'expired'"
+                v-if="canWrite && r.status !== 'exited' && r.status !== 'expired'"
                 class="ghost sm danger"
                 @click="removeItem(r.id)"
               >
                 停用
               </button>
               <button
+                v-if="wl.canToggle.value"
                 class="ghost sm"
                 :class="{ on: wl.isAdded(r.code) }"
                 :disabled="wl.isPending(r.code)"

@@ -1032,3 +1032,168 @@ trading days: 243 (last 20261223)
 - `go test ./internal/store -run TestPurgeBeijingData -v` 通过；`go test ./internal/modules/dataadmin ./internal/store` 通过；`go build ./...` 通过。
 - `web` 下 `npm run build`（`vue-tsc -b && vite build`）通过。
 - 未做：未在真实生产库执行物理清理（需操作者线上点击确认并先备份）；未在浏览器人工验收按钮。
+
+
+## 2026-12-28（第一百三十九轮：补齐自选观察与复盘日记路由权限校验）
+
+### 背景
+
+全局审查报告 P0-2 指出：自选观察（`/api/watchlist/*`）与复盘日记（`/api/diary/*`）只经过全站登录校验，未校验 `watchlist:write` / `diary:write`，只读账号绕过前端后可直接读写甚至清空数据。
+
+### 修复
+
+- `handlers/watchlist/routes.go`、`handlers/diary/routes.go`：`Register` 增加可变参数 `mw ...echo.MiddlewareFunc`，在 `/watchlist`、`/diary` 分组上统一挂载（整组含 GET 均受保护），避免单个路由遗忘。
+- `bootstrap/wire_modules.go`：为日记路由注入 `RequirePermission(in.auth, auth.PermDiary)`；把 `watchlistMW`（`RequirePermission(in.auth, auth.PermWatchlist)`）提前到自选路由装配前并传入自选路由组，继续复用给 `zengzt/pool`。
+- `bootstrap/app_test.go`：`TestWiringEndToEnd` 扩展现有端到端装配测试，覆盖自选 13 个、日记 10 个端点：未登录 401、viewer 403、admin 与 super_admin 不被权限拦截；并验证具备权限时自选列表/日记情绪接口返回 200。
+- 文档：更新 `architecture/backend.md`、`migration/feature-matrix.md`、`migration/known-issues.md`（K-054）。
+
+### 验证
+
+- `go test ./internal/bootstrap -run TestWiringEndToEnd -v` 通过。
+- `gofmt -l internal cmd migrations` 无输出；`go vet ./...` 通过；`go test ./...` 全部通过。
+
+
+## 2026-12-28（第一百四十轮：修复 P0-1 第三方代理/iframe/登录令牌存储）
+
+### 背景
+
+全局审查 P0-1：全网热度列表经本站同源代理加载第三方 JS、iframe 未设 sandbox、登录令牌存 localStorage。热度列表 iframe 与代理在上一阶段已停用，本轮补齐剩余的 Cookie 会话、CSRF 防护、匿名白名单清理与 iframe sandbox。
+
+### 实现
+
+- **认证迁移为 HttpOnly Cookie**：登录 Handler 将 token 写入 `ffs_session` Cookie（`HttpOnly`、`SameSite=Lax`、`Path=/`、7 天；TLS/`X-Forwarded-Proto: https` 或 `[auth].cookie_secure`/`AUTH_COOKIE_SECURE` 时 `Secure`），响应 DTO `token` 改为 `omitempty` 且 HTTP 清空；`TokenFromRequest` 优先 Bearer、否则 Cookie；Me/Logout/RequireUser/RequirePermission 全部接入；登出清除 Cookie 并吊销会话。
+- **CSRF 与 CORS**：新增 `auth.CSRFGuard` 全局中间件，Cookie 写请求必须同源 Origin/Referer 或显式 CORS 白名单；显式 Bearer 与安全方法放行。CORS 显式配置时开启 `AllowCredentials`（Echo 拒绝 `*` 与凭证混用）。
+- **热度代理**：保留 410 墓碑响应但移出匿名白名单，并移除 `wzslinker.top` HTTP 客户端装配。
+- **前端**：`api` 停止读取 localStorage token，启用 `withCredentials`；`auth.ts` 启动清理旧 token/身份缓存，仅通过 `/api/auth/me` 以 Cookie 校验身份；路由守卫首次导航必校验；登出立即清 UI 并请求后端清 Cookie。
+- **iframe**：`EmChartModal`（东方财富）与 `Cloud`（大盘云图）第三方 iframe 增加 `sandbox="allow-scripts allow-same-origin"`。
+- **文档/配置**：`api.md`、`architecture/backend.md`、`architecture/beijing-exchange-exclusion.md`、`known-issues.md`（K-055）、`configs/config.toml`。
+
+### 验证
+
+- `go test ./internal/transport/http/handlers/auth ./internal/transport/http ./internal/bootstrap` 通过（新增 Cookie 属性/HTTPS Secure/登出清 Cookie、CSRF 9 个用例、23 个业务端点权限测试）。
+- `gofmt -l internal cmd migrations` 无输出；`go vet ./...` 通过；`go test ./...` 全部通过；`web` 下 `npm run build` 通过。
+
+
+## 2026-12-28（第一百四十一轮：默认管理员密码启动告警）
+
+### 背景
+
+全局审查 P0-4：默认管理员密码 `admin123` 可直接用于新部署，启动时无告警。用户明确要求只在启动时如果仍是默认账号密码则打印告警日志提示修改，不做拒绝启动。
+
+### 实现
+
+- `modules/auth/service.go`：新增 `DefaultAdminPasswordInUse(ctx)`，扫描启用中的 `super_admin`，对实际密码哈希校验 `DefaultAdminPassword`（避免管理员已改密但配置仍为默认值时误报）。
+- `bootstrap/app.go`：`authSvc.Init` 后调用 `warnDefaultAdminPassword`，命中时输出 `WARN`「检测到超级管理员仍在使用默认密码，请立即修改默认管理员账号密码」；检测失败仅记录告警日志，不阻断启动；不输出密码明文。
+- 测试：`TestDefaultAdminPasswordInUse`（默认初始化命中、改密后不再命中、强密码初始化不命中）、`TestWarnDefaultAdminPassword`（日志出现且不含默认密码明文、改密后不再告警）。
+- 文档：`architecture/backend.md`、`migration/known-issues.md`（K-056）。
+
+### 验证
+
+- `go test ./internal/modules/auth ./internal/bootstrap -run 'TestDefaultAdminPasswordInUse|TestWarnDefaultAdminPassword' -v` 通过。
+- `gofmt -l internal cmd migrations` 无输出；`go vet ./...` 通过；`go test ./...` 全部通过。
+
+
+## 2026-12-28（第一百四十二轮：修复 P1-1 前端 401 全局处理与请求超时）
+
+### 背景
+
+全局审查 P1-1：前端 401 无全局处理、统一 Axios 超时 300s（后端 `write_timeout_sec=60`）、角色权限依赖 localStorage 缓存且权限不足无明确提示。
+
+### 实现
+
+- `web/src/api/index.ts`：默认超时改为 `DEFAULT_REQUEST_TIMEOUT = 30_000`；同步长耗时接口（问财查询/订阅立即运行、组合刷新、日记导入导出、可转债回填、清理北交所、补跑覆盖度、删除年度数据）使用 `LONG_REQUEST_TIMEOUT = 65_000`（后端 60s 多留 5s 接收错误响应）；备份 zip 流式下载保持 `timeout: 0`。新增 `setUnauthorizedHandler`，对非 auth 接口的 401 触发全局处理并保留 `status`。
+- `web/src/main.ts`：注册全局 401 处理器，清空 auth 状态并跳转 `/login?redirect=...&expired=1`，并发 401 只跳转一次，捕获导航异常；登录/登出/`me` 请求在拦截器中跳过。
+- `web/src/views/Login.vue`：展示会话失效提示，跳转目标仅允许站内绝对路径（防开放重定向）。
+- `web/src/router.ts`、`web/src/App.vue`：权限不足跳转 `/review?login=1&denied=<path>`，打开切换账号弹窗并明确提示缺少对应页面权限；侧边栏受限菜单点击同样提示；游客带 `login=1` 时清理参数跳转登录页。
+- `web/src/auth.ts`：导出 `clearAuthState` 供全局 401 处理。
+- 文档：`architecture/overview.md`、`migration/known-issues.md`（K-057）。
+
+### 验证
+
+- `web` 下 `npm run build`（`vue-tsc -b && vite build`）通过。
+- 未做浏览器人工验收（401 跳转、会话失效提示、权限不足弹窗）。
+
+
+## 2026-12-28（第一百四十三轮：修复 P1-2 错误响应泄露上游/内部细节）
+
+### 实现
+
+- `shared/apperr`：新增 `Upstream(message, err)`（502）、`ServiceUnavailable(message, err)`（503）、`PublicMessage(err, fallback)`；原始错误只进入 `Err`，不进入对外消息。
+- `shared/httpx`：失败信封增加 `request_id`（`omitempty`，成功响应不带）；5xx 一律使用稳定中文文案并保留日志，不再透传 `echo.HTTPError.Message`；补齐 500/502/503/504 文案。
+- 业务模块：指数分时/日K、热榜分时、情绪缓存降级与 502、国家队 engine/service/job、数据管理备份/快照/三池/日线任务、策略表现兜底重算、资金流缓存降级、盘面/同花顺、报告、模拟游戏、竞价、可转债、玄学、问财兜底错误均改为稳定文案 + 服务端日志。
+- 任务池：`tasks.publicTaskError` 只展示 `apperr.Message`、超时/取消固定提示或通用「任务执行失败，请稍后重试」；原始错误经 `sanitizeErrorText` 写日志，不再进入任务状态接口。
+- 北交所清理告警：`PurgeBeijingData` 的 `warnings` 改为稳定文案，原始 DB 错误写日志。
+- 文档：`docs/api/response-standard.md`、`docs/architecture/backend.md`、`known-issues.md`（K-058）。
+
+### 验证
+
+- 新增 `TestErrorHandlerUpstreamHidesDetailsAndReturnsRequestID`（502、`request_id`、响应不含上游 URL/路径/DSN）、`TestErrorHandlerHTTP500HidesMessage`、`TestTaskStatusHidesRawErrorDetails`。
+- `go test ./...`、`go vet ./...` 结果见最终回复。
+
+
+## 2026-12-28（第一百四十四轮：P1-3 问财数据全局化与角色权限边界确认）
+
+### 实现
+
+- 新增迁移 `0007_wencai_global_scope.sql`（sqlite / postgres / mysql）：`wencai_favorite`、`wencai_subscription` 移除 `user_id`、用户级唯一约束与 `idx_wencai_favorite_user`；改为全局 `question_hash` 唯一；旧库重复问句保留最小 id，重复订阅的 run/pick 一并清理（README 说明）。
+- Store `wencai.go`：收藏/订阅结构体移除 `UserID`，查询/写入/删除均不再带 `user_id`；`AddWencaiFavorite` upsert 冲突键改为 `question_hash`。
+- Service `wencai`（favorites/subscriptions/performance/ports）与 HTTP `collections.go`：全部移除 `userID` 参数、归属校验与 `currentUserID`；`/api/wencai/favorites*`、`/api/wencai/subscriptions*` 仍仅受 `pick:run` 权限保护，所有登录账号共享全局收藏/订阅/运行记录/回测。
+- 角色权限：确认 `RolePermissions` 已满足 `super_admin` 全部权限（含 `user:manage`）、`admin` 仅缺 `user:manage`；新增 `TestAdminAndSuperAdminPermissionDifferenceIsOnlyUserManage`、`TestAdminRoleCannotManageUsers`（admin 访问 `/api/users` 403，super_admin 200）。前端「用户管理」入口保持仅 `isSuperAdmin` 可见。
+- 测试：`TestFavoritesCRUDGlobal`、订阅重复冲突改为全局语义；新增 `TestWencaiGlobalScopeMigrationUpgrade` 覆盖旧库重复数据清理、`user_id` 列移除与全局唯一约束。
+- 文档：`architecture/backend.md`、`api/api-inventory.md`、`migration/feature-matrix.md`、`decisions.md`（D-037）、`known-issues.md`（K-059）。
+
+### 验证
+
+- `go test ./...`、`go vet ./...` 结果见最终回复；前端未改代码，沿用上一轮 `npm run build` 通过结果。
+
+
+## 2026-12-28（第一百四十五轮：页面/按钮/接口权限分层收口）
+
+### 实现
+
+- 只读分析页统一 `data:read`：`web/src/auth.ts` `PAGE_PERMISSIONS` 补齐 `/review /hot-rank /ff /cloud /live /xuanxue /nt /quotes`，`/track` 与 `/watchlist` 页面改为 `data:read`；`web/src/App.vue` 侧边栏 `perm` 同步；后端 `review/indices/sentiment/live/xuanxue/fundflow(GET)/hotrank(GET)/nationaltm(GET)/usmarket/crypto` 全部显式挂载 `data:read`。
+- `/track` 读写拆分：`track.Register` 接收读/写两组中间件，后端 GET `data:read`、POST/DELETE `data:write`；前端 `Track.vue` 只读隐藏刷新、补跑、批量停用、入场/退出/停用与复选框，保留只读的“刷新列表”“详情/K线”和加自选（`watchlist:write`）。
+- 解除 `isAdmin` 误用：`FundFlow.vue` 抓取最新、`HotRank.vue` 加自选、`AlertCenter.vue` 与 `localAlerts.scan` 全部改为具体权限点；`useWatchlistToggle` 暴露 `canToggle`（`watchlist:write`），无权限时不拉 `/api/watchlist`、`toggle` 给出提示。
+- 写操作按钮收口：`DataManage.vue` 抓取行情/日更/K线回补/资金导入包在 `can('data:write')` 内，只读时跳过 `loadBfStatus`，用户管理/备份/清理北交所改用 `user:manage`；`NationalTm.vue` 同步/重算/考古/修复仅 `data:write`；`HotRank`/`Review`/`Live`/`Auction` 加自选按钮按 `watchlist:write` 隐藏。
+- `/watchlist`：页面权限 `data:read`；自选/曾涨停/可转债页签与添加按钮仅 `watchlist:write`，viewer 默认落到集合竞价并纠正地址栏，`onMounted` 仅在有写权限时加载自选与分组。
+- 测试：`TestWiringEndToEnd` 增加 viewer 对 `/api/review/dates`、`/api/ff/dates`、`/api/nt/latest-date`、`/api/track/summary` GET 200，以及 `/api/track/refresh`、`/api/track/catch-up`、`/api/track/pool/999`、`/api/ff/fetch`、`/api/nt/sync` 返回 403。
+- 文档：`architecture/backend.md`、`api/api-inventory.md`、`migration/decisions.md`（D-038）、`known-issues.md`（K-060）。
+
+### 验证
+
+- `npm --prefix web run build` 通过。
+- `go test ./...`、`go vet ./...` 结果见最终回复。
+
+
+## 2026-12-28（第一百四十六轮：P1-4 静态资源缓存、缺失资源 404 与 Go 层 gzip）
+
+### 实现
+
+- `backend/internal/transport/http/spa.go`：启动时预读内嵌静态资源，预计算 SHA-256 ETag 与 gzip 内容；请求阶段不再 `fs.ReadFile`。`assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable`，`index.html` 与 SPA 回退返回 `no-cache`；支持 `If-None-Match` 304、HEAD、`Content-Length`、`X-Content-Type-Options: nosniff`。缺失的 `/assets/*`、`/assets` 及任何带扩展名路径直接 404，只有无扩展名路由回退 `index.html`；`/api*` 保持 API 404。
+- Go 层 gzip：对 >=1KB 的文本/JS/JSON/XML/SVG 按 `Accept-Encoding: gzip` 返回预压缩内容（解析 q=0），附加 `Vary: Accept-Encoding`，gzip 与原始内容使用不同 ETag；Nginx 侧 gzip 保持启用。
+- `web/vite.config.ts`：移除 `chunkSizeWarningLimit: 2000`，恢复 Vite 默认 500KB 告警。
+- 按用户明确要求，未对 ECharts 做异步加载或独立 vendor chunk 拆分，仅保留大包告警可见。
+- 测试：新增 `spa_test.go` 覆盖缓存头、ETag/304、缺失静态资源 404、SPA 路由回退、gzip 解压一致性、q=0、gzip ETag 304 与 HEAD；`TestSPAFallback` 补充缓存头与缺失资源 404 断言。
+- 文档：`architecture/deployment.md`、`migration/decisions.md`（D-039）、`known-issues.md`（K-061）。
+
+### 验证
+
+- `go test ./internal/transport/http -run TestSPA -count=1` 通过。
+- `go test ./...`、`go vet ./...`、`npm --prefix web run build` 结果见最终回复。
+
+
+## 2026-12-28（第一百四十七轮：P1-5 前端生命周期清理收口）
+
+### 实现
+
+- `NationalTm.vue`：移除两个裸 `setInterval`，同步/修复任务轮询改用 `pollTask` + `AbortController`（2s 间隔、不退避、串行请求）；`onBeforeUnmount` abort 两路轮询并设置 `disposed`，在途响应/终态刷新不会在卸载后执行；新任务先 abort 旧轮询。
+- `Portfolio.vue`：抽屉 `keydown` 改为 `bindDrawerKey`/`unbindDrawerKey` 成对管理（`nextTick` 回调校验 `drawerOpen`/`disposed`）；搜索防抖、blur 延迟与抽屉关闭延迟定时器统一清理；搜索异步回调加 `disposed` 守卫。
+- `Watchlist.vue`（自选搜索防抖）、`HotRank.vue`（行点击防抖）、`Picker.vue`（复制提示）、`TradeDatePicker.vue`（blur 延迟）补齐卸载清理与卸载后回写守卫。
+- `DataManage.vue`：新增 `disposed` 守卫，`onUnmounted` 标记后所有在途请求/回调不再创建新轮询、更新进度或触发备份下载。
+- `localAlerts.ts` / `App.vue`：`stopAlertEngine` 一并移除 `storage` 与 `visibilitychange` 监听；`App.vue` 卸载调用 `stopAlertEngine` 并移除命名全屏监听，保留时钟/交易日轮询清理。
+- 文档：`architecture/overview.md` 新增「生命周期与清理约定」，`decisions.md`（D-040）、`known-issues.md`（K-062）。
+
+### 验证
+
+- `npm --prefix web run build`（`vue-tsc -b && vite build`）通过。
+- 本轮未改后端，未运行后端测试；未做浏览器手工切换页面验收。

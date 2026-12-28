@@ -46,13 +46,15 @@
 
 ### 认证
 
-需要管理员权限的接口在请求头中添加：
+浏览器使用 `POST /api/auth/login` 登录：服务端把会话 token 写入 `HttpOnly`、`SameSite=Lax` 的 `ffs_session` Cookie（HTTPS/代理头或 `cookie_secure` 时加 `Secure`），前端不再在 `localStorage` 存储 token；登录响应 JSON 不包含 token。携带 Cookie 的写请求必须带同源 `Origin`/`Referer`（跨站会被 `403` 拒绝）。
+
+API 客户端仍可使用请求头：
 
 ```
 Authorization: Bearer <token>
 ```
 
-通过 `POST /api/auth/login` 获取 token。
+服务端兼容从 `Authorization` 头读取 token（优先于 Cookie）；该方式不依赖 Cookie，因此不受 CSRF 写请求校验限制。
 
 **权限口径**（与 Go 版 `NewRouter` 的全站 `RequireUser` 中间件 + 各 `routes.go` 的 `RequirePermission` 一致）：
 

@@ -101,3 +101,17 @@ HTTP ──────►│ transport/http (Echo v5)     │  路由、中间�
 
 Vue 3 + TypeScript + Vite + Vue Router，Pinia 仅在确有跨页面共享状态时引入。
 页面、组件、composables、API 模块、stores 职责分离；所有请求经统一 API 客户端。
+
+### API 客户端：401 与超时策略
+
+- 登录态在 HttpOnly Cookie 中，前端 `auth.ts` 不缓存 token；首次导航与挂载通过 `/api/auth/me` 校验并刷新角色/权限。
+- 全局 401：`api/index.ts` 拦截 401 并回调 `main.ts` 注册的处理器，清空身份状态后跳转 `/login?redirect=<原路径>&expired=1`，登录页展示「登录状态已失效」提示；并发 401 只跳转一次，登录/登出/`me` 请求跳过以避免循环。
+- 403：路由守卫跳回 `/review?login=1&denied=<路径>` 并打开切换账号弹窗，明确提示当前账号缺少该页面权限；侧边栏点击受限菜单同样给出提示。
+- 超时：普通请求默认 30s（`DEFAULT_REQUEST_TIMEOUT`）；后端 `server.write_timeout_sec = 60`。仅明确同步长耗时接口（问财查询/立即运行、组合刷新、日记导入导出、可转债回填、清理北交所、补跑覆盖度/删除年度数据等）使用 65s（`LONG_REQUEST_TIMEOUT`，比服务端 60s 多留 5s 以读取错误响应）；备份 zip 下载走流式 `timeout: 0`，其余长任务统一使用任务 ID 轮询。
+
+
+### 生命周期与清理约定
+
+- 页面定时器/轮询必须在卸载时停止：普通周期数据用 `usePoll`（自带可见性暂停与卸载清理）；后台任务轮询统一用 `pollTask` + `AbortController`（`useAbortOnUnmount` 或组件 `onBeforeUnmount` abort），不再手写裸 `setInterval` 轮询。`NationalTm` 的同步/修复任务轮询已迁移为 `pollTask`，卸载时 abort 并阻止在途响应回写。
+- 全局监听（`window`/`document`）用命名函数成对注册/移除，放在 `onMounted`/`onBeforeUnmount` 或 `onUnmounted`；`App.vue` 卸载时同时清理时钟、交易日轮询、全屏监听与预警引擎（`stopAlertEngine` 移除其 `storage`/`visibilitychange` 监听和定时器）。
+- 防抖/延迟定时器与异步回调均需在卸载时 `clearTimeout` 并以 `disposed` 标志阻止回调创建新轮询或触发下载（`Portfolio`、`Watchlist`、`HotRank`、`Picker`、`TradeDatePicker`、`DataManage` 已按此收口）。

@@ -75,7 +75,7 @@ func (s *Service) Predict(ctx context.Context, date string) (map[string]any, err
 
 	ztRows, err := s.store.GetPool(ctx, store.PoolLimitUp, base, base)
 	if err != nil {
-		return nil, apperr.New(502, 502, "涨停池读取失败: "+err.Error())
+		return nil, apperr.Internal(err)
 	}
 	ztMeta := make(map[string]map[string]any)
 	for _, r := range ztRows {

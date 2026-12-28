@@ -5,8 +5,8 @@ import (
 )
 
 // Register 注册玄学日历路由到 /api 分组（公开）。
-func Register(g *echo.Group, h *Handler) {
-	x := g.Group("/xuanxue")
+func Register(g *echo.Group, h *Handler, mw ...echo.MiddlewareFunc) {
+	x := g.Group("/xuanxue", mw...)
 	x.GET("/daily", h.Daily)
 	x.GET("/daily/:date", h.DailyByDate)
 	x.GET("/industries", h.Industries)

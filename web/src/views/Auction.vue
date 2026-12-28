@@ -547,6 +547,7 @@ onUnmounted(() => {
           </span>
           <span class="c ac-op">
             <button
+              v-if="wl.canToggle.value"
               class="ghost wl-mini"
               :class="{ on: wl.isAdded(it.code) }"
               :disabled="wl.isPending(it.code)"

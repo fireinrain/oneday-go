@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 import { api, type PortfolioDetail, type PortfolioListItem, type PortfolioPosition, type StockSearchHit } from '../api'
 import EChart from '../components/EChart.vue'
@@ -65,6 +65,9 @@ const emChart = ref<{ code: string; name: string } | null>(null)
 const searchFocused = ref(false)
 const searchIdx = ref(-1)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
+let searchBlurTimer: ReturnType<typeof setTimeout> | null = null
+let drawerCloseTimer: ReturnType<typeof setTimeout> | null = null
+let disposed = false
 
 onMounted(() => loadList())
 
@@ -105,8 +108,10 @@ async function loadDetail(id: number) {
 function closeDrawer() {
   cancelRename()
   drawerOpen.value = false
-  setTimeout(() => {
-    if (!drawerOpen.value) {
+  if (drawerCloseTimer) clearTimeout(drawerCloseTimer)
+  drawerCloseTimer = setTimeout(() => {
+    drawerCloseTimer = null
+    if (!disposed && !drawerOpen.value) {
       detail.value = null
       curId.value = null
     }
@@ -296,12 +301,15 @@ function onSearchInput() {
   }
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(async () => {
+    searchTimer = null
+    if (disposed) return
     try {
       const res = await api.portfolioSearch(searchQ.value.trim())
+      if (disposed) return
       searchResults.value = res.items
       searchIdx.value = -1
     } catch {
-      searchResults.value = []
+      if (!disposed) searchResults.value = []
     }
   }, 180)
 }
@@ -331,8 +339,10 @@ function onSearchKeydown(e: KeyboardEvent) {
 }
 
 function onSearchBlur() {
-  setTimeout(() => {
-    searchFocused.value = false
+  if (searchBlurTimer) clearTimeout(searchBlurTimer)
+  searchBlurTimer = setTimeout(() => {
+    searchBlurTimer = null
+    if (!disposed) searchFocused.value = false
   }, 150)
 }
 
@@ -450,12 +460,34 @@ function onKeydown(e: KeyboardEvent) {
     closeDrawer()
   }
 }
+let drawerKeyBound = false
+
+function bindDrawerKey() {
+  if (disposed || drawerKeyBound || !drawerOpen.value) return
+  window.addEventListener('keydown', onKeydown)
+  drawerKeyBound = true
+}
+
+function unbindDrawerKey() {
+  if (!drawerKeyBound) return
+  window.removeEventListener('keydown', onKeydown)
+  drawerKeyBound = false
+}
+
 watch(drawerOpen, (val) => {
   if (val) {
-    nextTick(() => window.addEventListener('keydown', onKeydown))
+    nextTick(bindDrawerKey)
   } else {
-    window.removeEventListener('keydown', onKeydown)
+    unbindDrawerKey()
   }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  unbindDrawerKey()
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
+  if (searchBlurTimer) { clearTimeout(searchBlurTimer); searchBlurTimer = null }
+  if (drawerCloseTimer) { clearTimeout(drawerCloseTimer); drawerCloseTimer = null }
 })
 
 const pageNumbers = computed(() => {

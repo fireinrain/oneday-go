@@ -129,14 +129,11 @@ func (s *Service) StockDetail(ctx context.Context, tsCode string) map[string]any
 	start := s.now().In(timeutil.CN).AddDate(-3, 0, 0).Format(timeutil.DateLayout)
 	data, err := s.store.NTStockDetail(ctx, tsCode, start)
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		slog.Default().Error("国家队个股详情读取失败", "ts_code", tsCode, "error", err)
 		return map[string]any{
 			"positions": []map[string]any{}, "fundamentals": map[string]any{},
 			"klines": []map[string]any{}, "history_costs": []map[string]any{},
-			"error": msg,
+			"error": "个股详情读取失败，请稍后重试",
 		}
 	}
 	return data
@@ -224,14 +221,11 @@ func (s *Service) Positions(ctx context.Context, group, statusCSV, search string
 		Search: search, Page: page, PageSize: pageSize, SortBy: sortBy, SortDir: sortDir,
 	})
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		slog.Default().Error("国家队持仓列表读取失败", "error", err)
 		return map[string]any{
 			"items":      []map[string]any{},
 			"pagination": map[string]any{"page": page, "page_size": pageSize, "total": 0, "pages": 0},
-			"error":      msg,
+			"error":      "持仓列表读取失败，请稍后重试",
 		}
 	}
 	pages := 0
@@ -294,11 +288,8 @@ func (s *Service) HolderPortfolio(ctx context.Context, holder, statusCSV, confid
 		return m
 	}
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return empty(msg)
+		slog.Default().Error("国家队分组汇总读取失败", "error", err)
+		return empty("分组汇总读取失败，请稍后重试")
 	}
 
 	items := make([]map[string]any, 0, len(rows))
@@ -374,14 +365,11 @@ func (s *Service) ReportMonitor(ctx context.Context) map[string]any {
 	today := s.now().In(timeutil.CN).Format(timeutil.DateLayout)
 	latestEnd, latestAnn, err := s.store.NTShareholderReportDates(ctx)
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
+		slog.Default().Error("国家队财报披露日期读取失败", "error", err)
 		return map[string]any{
 			"today": today, "latest_end_date": "", "latest_ann_date": "",
 			"is_report_day": false, "stocks_today": []map[string]any{},
-			"stock_count_today": 0, "error": msg,
+			"stock_count_today": 0, "error": "财报披露日期读取失败，请稍后重试",
 		}
 	}
 	endStr := normalizeReportDate(latestEnd)

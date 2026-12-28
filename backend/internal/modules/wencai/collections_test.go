@@ -49,14 +49,14 @@ func stockRows() []map[string]any {
 	}
 }
 
-func TestFavoritesCRUDAndUserIsolation(t *testing.T) {
+func TestFavoritesCRUDGlobal(t *testing.T) {
 	st, _ := newWencaiStore(t)
 	q := &fakeQuerier{}
 	svc := NewService(q, nil).WithStore(st)
 	ctx := context.Background()
 
 	// 归一化后收藏
-	fav, err := svc.AddFavorite(ctx, 1, FavoriteInput{Question: "  今日涨停，  非ST ", QueryType: "stock"})
+	fav, err := svc.AddFavorite(ctx, FavoriteInput{Question: "  今日涨停，  非ST ", QueryType: "stock"})
 	if err != nil {
 		t.Fatalf("add favorite: %v", err)
 	}
@@ -64,30 +64,27 @@ func TestFavoritesCRUDAndUserIsolation(t *testing.T) {
 		t.Fatalf("favorite = %+v", fav)
 	}
 	// 同问句幂等
-	dup, err := svc.AddFavorite(ctx, 1, FavoriteInput{Question: "今日涨停， 非ST"})
+	dup, err := svc.AddFavorite(ctx, FavoriteInput{Question: "今日涨停， 非ST"})
 	if err != nil || dup.ID != fav.ID {
 		t.Fatalf("dup = %+v err = %v", dup, err)
 	}
 	// 校验错误不写库
-	if _, err := svc.AddFavorite(ctx, 1, FavoriteInput{Question: "  "}); err == nil {
+	if _, err := svc.AddFavorite(ctx, FavoriteInput{Question: "  "}); err == nil {
 		t.Fatal("expected validation error")
 	}
 
-	list, err := svc.ListFavorites(ctx, 1)
+	list, err := svc.ListFavorites(ctx)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("list = %+v err = %v", list, err)
 	}
-	// 其他用户看不到、删不掉
-	if other, _ := svc.ListFavorites(ctx, 2); len(other) != 0 {
-		t.Fatalf("other user favorites = %+v", other)
+	// 收藏为全局共享：不区分用户，任何登录用户看到同一份列表
+	if all, _ := svc.ListFavorites(ctx); len(all) != 1 || all[0].ID != fav.ID {
+		t.Fatalf("global favorites = %+v", all)
 	}
-	if err := svc.DeleteFavorite(ctx, 2, fav.ID); err == nil {
-		t.Fatal("expected not found for other user")
-	}
-	if err := svc.DeleteFavorite(ctx, 1, fav.ID); err != nil {
+	if err := svc.DeleteFavorite(ctx, fav.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if err := svc.DeleteFavorite(ctx, 1, fav.ID); err == nil {
+	if err := svc.DeleteFavorite(ctx, fav.ID); err == nil {
 		t.Fatal("expected not found after delete")
 	}
 	if q.calls != 0 {
@@ -102,13 +99,13 @@ func TestCreateSubscriptionRejectsTooLargeAndNonStock(t *testing.T) {
 	ctx := context.Background()
 
 	// 非 A 股问句不允许订阅
-	if _, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日上涨的指数", QueryType: "zhishu"}); err == nil {
+	if _, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日上涨的指数", QueryType: "zhishu"}); err == nil {
 		t.Fatal("expected non-stock validation error")
 	}
 
 	// 结果集过大：3053 只 > 100，应拒绝并给出明确提示
 	q.res = &libwencai.Result{RowCount: 3053, Rows: []map[string]any{{"股票代码": "000001.SZ"}}}
-	_, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "非ST"})
+	_, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "非ST"})
 	if err == nil {
 		t.Fatal("expected too-large error")
 	}
@@ -120,13 +117,13 @@ func TestCreateSubscriptionRejectsTooLargeAndNonStock(t *testing.T) {
 		t.Fatalf("message = %q", ae.Message)
 	}
 	// 不应落库
-	if list, _ := svc.ListSubscriptions(ctx, 1); len(list) != 0 {
+	if list, _ := svc.ListSubscriptions(ctx); len(list) != 0 {
 		t.Fatalf("too-large subscription must not be saved, got %+v", list)
 	}
 
 	// 结果集适中：创建成功并自动命名
 	q.res = &libwencai.Result{RowCount: 2, Rows: stockRows()[:2]}
-	res, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "  今日涨停，非ST  ", Name: ""})
+	res, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "  今日涨停，非ST  ", Name: ""})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -137,13 +134,13 @@ func TestCreateSubscriptionRejectsTooLargeAndNonStock(t *testing.T) {
 		t.Fatalf("unexpected warning: %q", res.Warning)
 	}
 	// 重复订阅同一问句
-	_, err = svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停，非ST"})
+	_, err = svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停，非ST"})
 	if ae, ok := apperr.As(err); !ok || ae.Status != http.StatusConflict {
 		t.Fatalf("duplicate err = %v", err)
 	}
-	// 不同用户可订阅同一问句
-	if _, err := svc.CreateSubscription(ctx, 2, SubscriptionInput{Question: "今日涨停，非ST"}); err != nil {
-		t.Fatalf("user2 create: %v", err)
+	// 订阅为全局共享：任何账号再次创建同一问句都应冲突
+	if _, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停，非ST"}); err == nil {
+		t.Fatal("expected global duplicate subscription conflict")
 	}
 }
 
@@ -156,7 +153,7 @@ func TestSubscriptionCreateProbeFailurePolicies(t *testing.T) {
 	// 暂态错误（上游 502）：仍保存订阅，并返回 warning 提示稍后校验
 	q.err = errors.New("boom")
 	q.res = nil
-	res, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "主力资金净流入前20名"})
+	res, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "主力资金净流入前20名"})
 	if err != nil {
 		t.Fatalf("transient probe should still create: %v", err)
 	}
@@ -166,7 +163,7 @@ func TestSubscriptionCreateProbeFailurePolicies(t *testing.T) {
 
 	// 上游业务错误（422）：拒绝创建
 	q.err = &libwencai.BusinessError{Message: "无法理解该问句"}
-	if _, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "火星人今天来了吗"}); err == nil {
+	if _, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "火星人今天来了吗"}); err == nil {
 		t.Fatal("expected business error on probe")
 	}
 }
@@ -181,7 +178,7 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 	ctx := context.Background()
 
 	q.res = &libwencai.Result{RowCount: 2, Rows: stockRows()[:2]}
-	created, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停，非ST", Name: "涨停复盘"})
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停，非ST", Name: "涨停复盘"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -189,7 +186,7 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 	fixed = time.Date(2026, 12, 25, 15, 45, 0, 0, timeutil.CN)
 	svc.now = func() time.Time { return fixed }
 
-	run, err := svc.RunSubscriptionNow(ctx, 1, subID)
+	run, err := svc.RunSubscriptionNow(ctx, subID)
 	if err != nil {
 		t.Fatalf("run now: %v", err)
 	}
@@ -204,7 +201,7 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 	// 写入后续日线：605555 涨到 35.75（+10%），000001 跌到 10.8（-10%）
 	execSQL(t, db, `INSERT INTO daily_kline (code, date, close) VALUES ('605555', '20261225', 32.5), ('605555', '20261226', 35.75), ('000001', '20261225', 12.0), ('000001', '20261226', 10.8)`)
 
-	detail, err := svc.SubscriptionDetail(ctx, 1, subID)
+	detail, err := svc.SubscriptionDetail(ctx, subID)
 	if err != nil {
 		t.Fatalf("detail: %v", err)
 	}
@@ -220,7 +217,7 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 		t.Fatalf("overall stats = %+v", detail.Stats)
 	}
 
-	runDetail, err := svc.SubscriptionRunDetail(ctx, 1, subID, run.ID)
+	runDetail, err := svc.SubscriptionRunDetail(ctx, subID, run.ID)
 	if err != nil {
 		t.Fatalf("run detail: %v", err)
 	}
@@ -241,9 +238,9 @@ func TestRunSubscriptionNowStoresPicksAndPerformance(t *testing.T) {
 		t.Fatalf("pick 000001 = %+v", p2)
 	}
 
-	// 其他用户不能查看/运行/删除
-	if _, err := svc.SubscriptionDetail(ctx, 2, subID); err == nil {
-		t.Fatal("expected not found for other user")
+	// 订阅为全局共享：不带用户维度也可查看详情
+	if _, err := svc.SubscriptionDetail(ctx, subID); err != nil {
+		t.Fatalf("global subscription detail: %v", err)
 	}
 }
 
@@ -257,11 +254,11 @@ func TestManualRunUsesPreviousTradingDayOnWeekendAndNoKlineYet(t *testing.T) {
 	svc.now = func() time.Time { return now }
 	ctx := context.Background()
 
-	created, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停"})
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	run, err := svc.RunSubscriptionNow(ctx, 1, created.Item.ID)
+	run, err := svc.RunSubscriptionNow(ctx, created.Item.ID)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -270,7 +267,7 @@ func TestManualRunUsesPreviousTradingDayOnWeekendAndNoKlineYet(t *testing.T) {
 	}
 	// 只有入选日当天日线（没有后续日线）：至今表现计 0%（收盘价=入选价一致）
 	execSQL(t, db, `INSERT INTO daily_kline (code, date, close) VALUES ('605555', '20261225', 32.5)`)
-	rd, err := svc.SubscriptionRunDetail(ctx, 1, created.Item.ID, run.ID)
+	rd, err := svc.SubscriptionRunDetail(ctx, created.Item.ID, run.ID)
 	if err != nil {
 		t.Fatalf("run detail: %v", err)
 	}
@@ -280,7 +277,7 @@ func TestManualRunUsesPreviousTradingDayOnWeekendAndNoKlineYet(t *testing.T) {
 
 	// 若没有任何日线：表现留空而非 0
 	execSQL(t, db, `DELETE FROM daily_kline`)
-	rd, err = svc.SubscriptionRunDetail(ctx, 1, created.Item.ID, run.ID)
+	rd, err = svc.SubscriptionRunDetail(ctx, created.Item.ID, run.ID)
 	if err != nil {
 		t.Fatalf("run detail 2: %v", err)
 	}
@@ -299,7 +296,7 @@ func TestRunTooLargeAndFailedAreRecorded(t *testing.T) {
 	ctx := context.Background()
 
 	q.res = &libwencai.Result{RowCount: 1, Rows: stockRows()[:1]}
-	created, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停", Name: "过大测试"})
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停", Name: "过大测试"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -307,14 +304,14 @@ func TestRunTooLargeAndFailedAreRecorded(t *testing.T) {
 
 	// 运行结果集突然变大（150 > 100）：记为 too_large，不保存股票列表
 	q.res = &libwencai.Result{RowCount: 150, Rows: stockRows()[:2]}
-	run, err := svc.RunSubscriptionNow(ctx, 1, subID)
+	run, err := svc.RunSubscriptionNow(ctx, subID)
 	if err != nil {
 		t.Fatalf("run too large should not error: %v", err)
 	}
 	if run.Status != RunStatusTooLarge || run.PickedCount != 0 || !strings.Contains(run.Message, "150") {
 		t.Fatalf("run = %+v", run)
 	}
-	rd, err := svc.SubscriptionRunDetail(ctx, 1, subID, run.ID)
+	rd, err := svc.SubscriptionRunDetail(ctx, subID, run.ID)
 	if err != nil {
 		t.Fatalf("run detail: %v", err)
 	}
@@ -325,7 +322,7 @@ func TestRunTooLargeAndFailedAreRecorded(t *testing.T) {
 	// 上游失败：返回错误并记录 failed（attempts 递增）
 	q.res = nil
 	q.err = errors.New("upstream down")
-	if _, err := svc.RunSubscriptionNow(ctx, 1, subID); err == nil {
+	if _, err := svc.RunSubscriptionNow(ctx, subID); err == nil {
 		t.Fatal("expected upstream error")
 	}
 	runs, _ := st.ListWencaiSubscriptionRuns(ctx, subID, 10)
@@ -347,10 +344,10 @@ func TestRunDueSubscriptionsIdempotentAndRetryPolicy(t *testing.T) {
 	svc.now = func() time.Time { return now }
 	ctx := context.Background()
 
-	a, _ := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停", Name: "A"})
-	b, _ := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "主力资金净流入前20名", Name: "B"})
+	a, _ := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停", Name: "A"})
+	b, _ := svc.CreateSubscription(ctx, SubscriptionInput{Question: "主力资金净流入前20名", Name: "B"})
 	paused := false
-	if _, err := svc.UpdateSubscription(ctx, 1, b.Item.ID, SubscriptionUpdate{Enabled: &paused}); err != nil {
+	if _, err := svc.UpdateSubscription(ctx, b.Item.ID, SubscriptionUpdate{Enabled: &paused}); err != nil {
 		t.Fatalf("pause: %v", err)
 	}
 	callsBefore := q.calls // 创建订阅的 probe 调用 2 次
@@ -389,7 +386,7 @@ func TestRunDueSubscriptionsIdempotentAndRetryPolicy(t *testing.T) {
 	// 失败重试：新订阅 C，先让 probe 成功，再让运行失败
 	q.err = nil
 	q.res = &libwencai.Result{RowCount: 1, Rows: stockRows()[:1]}
-	c, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "连续3日放量上涨", Name: "C"})
+	c, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "连续3日放量上涨", Name: "C"})
 	if err != nil {
 		t.Fatalf("create C: %v", err)
 	}
@@ -468,11 +465,11 @@ func TestSubscriptionPerformanceUsesAdjustedReturn(t *testing.T) {
 	svc.now = func() time.Time { return now }
 	ctx := context.Background()
 
-	created, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停"})
+	created, err := svc.CreateSubscription(ctx, SubscriptionInput{Question: "今日涨停"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	run, err := svc.RunSubscriptionNow(ctx, 1, created.Item.ID)
+	run, err := svc.RunSubscriptionNow(ctx, created.Item.ID)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
@@ -484,7 +481,7 @@ func TestSubscriptionPerformanceUsesAdjustedReturn(t *testing.T) {
 	}
 	execSQL(t, db, `INSERT INTO daily_kline (code, date, close) VALUES ('605555', '20261225', 27.11), ('605555', '20261226', 19.53)`)
 
-	rd, err := svc.SubscriptionRunDetail(ctx, 1, created.Item.ID, run.ID)
+	rd, err := svc.SubscriptionRunDetail(ctx, created.Item.ID, run.ID)
 	if err != nil {
 		t.Fatalf("run detail: %v", err)
 	}

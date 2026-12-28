@@ -170,9 +170,13 @@ function commitInput(close: boolean) {
   inputVal.value = ''
 }
 
+let blurTimer: ReturnType<typeof setTimeout> | null = null
+
 function onBlur() {
   // 仅解析输入，不关闭弹窗（关闭由点击外部/选中/Enter 负责）
-  setTimeout(() => {
+  if (blurTimer) clearTimeout(blurTimer)
+  blurTimer = setTimeout(() => {
+    blurTimer = null
     commitInput(false)
   }, 200)
 }
@@ -189,6 +193,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (blurTimer) { clearTimeout(blurTimer); blurTimer = null }
   document.removeEventListener('click', onClickOutside, true)
 })
 </script>

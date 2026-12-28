@@ -430,7 +430,10 @@ func (m *Manager) finish(j *job, result any, err error) {
 	defer m.mu.Unlock()
 	if e := m.tasks[j.id]; e != nil {
 		if err != nil {
-			msg := sanitizeErrorText(err)
+			if m.log != nil {
+				m.log.Error("任务失败", "task_id", string(j.id), "kind", j.kind, "error", sanitizeErrorText(err))
+			}
+			msg := publicTaskError(err)
 			e.task.Error = &msg
 			e.task.Status = StatusError
 		} else {
@@ -491,6 +494,24 @@ var (
 	bearerRe   = regexp.MustCompile(`(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]+`)
 	userURL    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)@`)
 )
+
+// publicTaskError 生成任务状态接口可安全展示的错误文案。
+// 仅 apperr.Error 的 Message 可信；其余错误只写服务端日志，客户端看到通用文案。
+func publicTaskError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "任务超时，请稍后重试"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "任务已取消"
+	}
+	if ae, ok := apperr.As(err); ok && ae.Message != "" {
+		return ae.Message
+	}
+	return "任务执行失败，请稍后重试"
+}
 
 // sanitizeErrorText 对任务错误文本做脱敏（密钥、密码、令牌、DSN 凭证等），
 // 并截断到 500 字节。普通错误文本保持原样。

@@ -5,9 +5,9 @@ import (
 )
 
 // Register 注册国家投资路由到 /api 分组。
-// 读取端点公开（与原系统一致）；后台任务写入要求 data:write。
-func Register(g *echo.Group, h *Handler, writeMW ...echo.MiddlewareFunc) {
-	nt := g.Group("/nt")
+// 读取端点要求 data:read；后台任务写入要求 data:write。
+func Register(g *echo.Group, h *Handler, readMW []echo.MiddlewareFunc, writeMW ...echo.MiddlewareFunc) {
+	nt := g.Group("/nt", readMW...)
 	nt.GET("/overview", h.Overview)
 	nt.GET("/positions", h.Positions)
 	nt.GET("/rank", h.Rank)

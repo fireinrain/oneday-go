@@ -245,7 +245,7 @@ func (m *BackupManager) worker(st *backupState) {
 	ctx := m.workerContext()
 	tmpdir := filepath.Join(m.dir, st.TaskID)
 	if err := os.MkdirAll(tmpdir, 0o755); err != nil {
-		m.fail(st, err.Error(), 0)
+		m.failErr(st, "创建备份临时目录失败，请稍后重试", err)
 		return
 	}
 	m.mu.Lock()
@@ -259,7 +259,7 @@ func (m *BackupManager) worker(st *backupState) {
 	if m.dialect.Name() == "sqlite" {
 		snapshot := filepath.Join(tmpdir, "stock.db")
 		if err := os.Remove(snapshot); err != nil && !os.IsNotExist(err) {
-			m.fail(st, "清理旧快照失败: "+err.Error(), 0)
+			m.failErr(st, "清理旧快照失败，请稍后重试", err)
 			return
 		}
 		if err := m.snapshot(snapshot); err != nil {
@@ -275,7 +275,7 @@ func (m *BackupManager) worker(st *backupState) {
 		// PostgreSQL / MySQL：无法在进程内做物理快照，改为逻辑导出
 		// （data.sql + 方言 schema + manifest），可直接恢复到空库。
 		if err := m.logicalDump(ctx, tmpdir); err != nil {
-			m.fail(st, err.Error(), 0)
+			m.failErr(st, "导出数据库失败，请稍后重试", err)
 			return
 		}
 	}
@@ -290,7 +290,7 @@ func (m *BackupManager) worker(st *backupState) {
 	zipPath := filepath.Join(tmpdir, "stock_backup_"+stamp+".zip")
 	entries, err := os.ReadDir(tmpdir)
 	if err != nil {
-		m.fail(st, "读取备份临时目录失败: "+err.Error(), 0)
+		m.failErr(st, "读取备份临时目录失败，请稍后重试", err)
 		return
 	}
 	files := make([]string, 0, len(entries))
@@ -313,7 +313,7 @@ func (m *BackupManager) worker(st *backupState) {
 
 	out, err := os.Create(zipPath)
 	if err != nil {
-		m.fail(st, err.Error(), 0)
+		m.failErr(st, "创建备份文件失败，请稍后重试", err)
 		return
 	}
 	zw := zip.NewWriter(out)
@@ -378,7 +378,7 @@ func (m *BackupManager) worker(st *backupState) {
 	}
 	if packErr != nil {
 		removeTempDir(tmpdir)
-		m.fail(st, packErr.Error(), 0)
+		m.failErr(st, "打包备份文件失败，请稍后重试", packErr)
 		return
 	}
 	for _, path := range files {
@@ -388,7 +388,7 @@ func (m *BackupManager) worker(st *backupState) {
 	}
 	info, err := os.Stat(zipPath)
 	if err != nil {
-		m.fail(st, err.Error(), 0)
+		m.failErr(st, "读取备份文件信息失败，请稍后重试", err)
 		return
 	}
 	m.mu.Lock()
@@ -605,6 +605,12 @@ func (m *BackupManager) setProgress(st *backupState, progress int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st.Progress = progress
+}
+
+// failErr 记录原始错误到服务端日志，任务状态只保存稳定文案。
+func (m *BackupManager) failErr(st *backupState, msg string, err error) {
+	slog.Default().Error("备份任务失败", "task_id", st.TaskID, "error", err)
+	m.fail(st, msg, 0)
 }
 
 func (m *BackupManager) fail(st *backupState, msg string, progress int) {

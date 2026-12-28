@@ -2,6 +2,7 @@ package sentiment
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
@@ -46,11 +47,12 @@ func (s *Service) Index(ctx context.Context) (Payload, error) {
 	points, err := s.fetch(ctx)
 	if err != nil {
 		if s.cache != nil && s.cache.GetJSON(ctx, key, &cached) && len(cached.Points) > 0 {
+			slog.Default().Warn("情绪指数数据源不可用，已回退缓存", "error", err)
 			cached.Stale = true
-			cached.Error = "数据源暂不可用，已回退缓存：" + err.Error()
+			cached.Error = "数据源暂不可用，已回退缓存"
 			return cached, nil
 		}
-		return Payload{}, apperr.New(502, 502, "市场情绪指数数据暂不可用："+err.Error())
+		return Payload{}, apperr.Upstream("市场情绪指数数据暂不可用", err)
 	}
 
 	p := Payload{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 )
@@ -199,7 +200,8 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 	if tables.hasTable("kline_year_stat") && tables.hasTable("kline_year_code_cnt") && tables.hasTable("daily_kline") {
 		years, codeYears, err := s.RefreshKlineYearStat(ctx)
 		if err != nil {
-			warn("重算 K 线年度统计失败: %v", err)
+			slog.Default().Error("清理北交所后重算 K 线年度统计失败", "error", err)
+			warn("重算 K 线年度统计失败，请稍后重试")
 		} else {
 			res.Refreshed["kline_year_stat"] = map[string]int{"years": years, "code_years": codeYears}
 		}
@@ -229,7 +231,8 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 			return days, nil
 		}
 		if days, err := rebuild(); err != nil {
-			warn("%v", err)
+			slog.Default().Error("清理北交所后重算竞价日统计失败", "error", err)
+			warn("重算竞价日统计失败，请稍后重试")
 		} else {
 			res.Refreshed["call_auction_daily_stat"] = map[string]int{"days": days}
 		}
@@ -240,7 +243,8 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 			s.Dialect().QuoteIdent("signal_count") + ` = (SELECT COUNT(*) FROM ` + s.Dialect().QuoteIdent("strategy_pick_perf") + ` p WHERE p.signal_date = pick_perf_snapshot.signal_date AND p.strategy = pick_perf_snapshot.strategy), ` +
 			s.Dialect().QuoteIdent("tradeable_count") + ` = (SELECT COUNT(*) FROM ` + s.Dialect().QuoteIdent("strategy_pick_perf") + ` p WHERE p.signal_date = pick_perf_snapshot.signal_date AND p.strategy = pick_perf_snapshot.strategy AND p.tradeable = 1)`
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
-			warn("重算选股快照计数失败: %v", err)
+			slog.Default().Error("清理北交所后重算选股快照计数失败", "error", err)
+			warn("重算选股快照计数失败，请稍后重试")
 		} else {
 			res.Refreshed["pick_perf_snapshot"] = true
 		}

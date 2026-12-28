@@ -19,8 +19,8 @@ services:
       - GITHUB_TOKEN=
       - CACHE_ENABLED=true
       - REDIS_ADDR=127.0.0.1:6379
-      # Go 后端监听 8080，由容器内 nginx（8000）反代
-      - SERVER_ADDR=:8080
+      # Go 后端只监听容器回环地址，由同容器 nginx（8000，唯一对外端口）反代，避免 8080 直接暴露
+      - SERVER_ADDR=127.0.0.1:8080
       - STOCK_FETCH_RETRY=3
     healthcheck:
       test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8000/api/health"]

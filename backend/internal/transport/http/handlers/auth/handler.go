@@ -2,8 +2,10 @@ package auth
 
 import (
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/auth"
 
@@ -15,6 +17,9 @@ import (
 
 // principalKey 是请求上下文里的主体键（仅限单次请求生命周期）。
 const principalKey = "auth.principal"
+
+// SessionCookieName 是承载登录会话的 HttpOnly Cookie 名。
+const SessionCookieName = "ffs_session"
 
 // Handler 是认证与用户管理的 HTTP 处理器。
 type Handler struct {
@@ -35,6 +40,61 @@ func TokenFrom(authorization string) string {
 		return strings.TrimSpace(authorization[7:])
 	}
 	return strings.TrimSpace(authorization)
+}
+
+// TokenFromRequest 优先读取显式 Authorization 头（API 客户端/测试），
+// 否则读取 HttpOnly 会话 Cookie（浏览器主流程）。
+func TokenFromRequest(c *echo.Context) string {
+	if token := TokenFrom(c.Request().Header.Get(echo.HeaderAuthorization)); token != "" {
+		return token
+	}
+	if cookie, err := c.Cookie(SessionCookieName); err == nil && cookie != nil {
+		return strings.TrimSpace(cookie.Value)
+	}
+	return ""
+}
+
+// requestIsHTTPS 判断原始请求是否经 HTTPS 到达（直连 TLS 或反向代理头）。
+func requestIsHTTPS(req *http.Request) bool {
+	if req.TLS != nil {
+		return true
+	}
+	if proto := req.Header.Get("X-Forwarded-Proto"); proto != "" {
+		first := strings.TrimSpace(strings.Split(proto, ",")[0])
+		return strings.EqualFold(first, "https")
+	}
+	return false
+}
+
+func (h *Handler) cookieSecure(c *echo.Context) bool {
+	return h.svc.CookieSecure() || requestIsHTTPS(c.Request())
+}
+
+func (h *Handler) setSessionCookie(c *echo.Context, token string) {
+	maxAge := auth.SessionDays * 24 * 3600
+	c.SetCookie(&http.Cookie{
+		Name:     SessionCookieName,
+		Value:    token,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  time.Now().Add(time.Duration(auth.SessionDays) * 24 * time.Hour),
+		HttpOnly: true,
+		Secure:   h.cookieSecure(c),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (h *Handler) clearSessionCookie(c *echo.Context) {
+	c.SetCookie(&http.Cookie{
+		Name:     SessionCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   h.cookieSecure(c),
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // ClientIP 解析客户端 IP：优先反向代理写入的 X-Forwarded-For 第一段，
@@ -65,12 +125,16 @@ func (h *Handler) Login(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
+	// 会话 token 只写入 HttpOnly Cookie，不通过 JSON 暴露给前端脚本。
+	h.setSessionCookie(c, res.Token)
+	res.Token = ""
 	return httpx.Success(c, res)
 }
 
 // Logout 处理 POST /api/auth/logout。
 func (h *Handler) Logout(c *echo.Context) error {
-	token := TokenFrom(c.Request().Header.Get(echo.HeaderAuthorization))
+	token := TokenFromRequest(c)
+	h.clearSessionCookie(c)
 	if err := h.svc.Logout(c.Request().Context(), token); err != nil {
 		return err
 	}
@@ -79,7 +143,7 @@ func (h *Handler) Logout(c *echo.Context) error {
 
 // Me 处理 GET /api/auth/me：未登录返回 guest 身份而不是 401。
 func (h *Handler) Me(c *echo.Context) error {
-	token := TokenFrom(c.Request().Header.Get(echo.HeaderAuthorization))
+	token := TokenFromRequest(c)
 	p, err := h.svc.ResolveToken(c.Request().Context(), token)
 	if err != nil {
 		return err
@@ -186,7 +250,7 @@ func (h *Handler) ResetPassword(c *echo.Context) error {
 func RequirePermission(svc *auth.Service, perm auth.Permission) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
-			token := TokenFrom(c.Request().Header.Get(echo.HeaderAuthorization))
+			token := TokenFromRequest(c)
 			p, err := svc.ResolveToken(c.Request().Context(), token)
 			if err != nil {
 				return err
@@ -237,7 +301,7 @@ func RequireUser(svc *auth.Service, skip func(path string) bool) echo.Middleware
 			if skip != nil && skip(c.Request().URL.Path) {
 				return next(c)
 			}
-			token := TokenFrom(c.Request().Header.Get(echo.HeaderAuthorization))
+			token := TokenFromRequest(c)
 			p, err := svc.ResolveToken(c.Request().Context(), token)
 			if err != nil {
 				return err

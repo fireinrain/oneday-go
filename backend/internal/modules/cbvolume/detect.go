@@ -265,7 +265,7 @@ func (s *Service) backfill(ctx context.Context, days int, force, init, mapDetect
 			}
 		}
 		if mapDetectErr {
-			return nil, apperr.New(502, 502, "可转债数据源不可用: "+detectErr.Error())
+			return nil, apperr.Upstream("可转债数据源暂不可用", detectErr)
 		}
 		return nil, detectErr
 	}

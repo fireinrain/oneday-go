@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type StockSearchHit, type WatchlistGroup, type WatchlistItem } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { can } from '../auth'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import ZengZhangTing from './ZengZhangTing.vue'
@@ -79,13 +80,25 @@ const unassignedAvgPct = computed<number | null>(() => {
 // tab 写进 query，方便从旧 /auction 书签跳转过来时直接落到竞价页签
 type WlTab = 'watchlist' | 'zengzt' | 'cbvolume' | 'auction' | 'us' | 'crypto'
 const WL_TABS: WlTab[] = ['watchlist', 'zengzt', 'cbvolume', 'auction', 'us', 'crypto']
+// 自选/曾涨停/可转债页签及其增删改查都要求 watchlist:write；
+// 竞价/美股/加密页签只读，data:read 即可访问。
+const WRITE_TABS: WlTab[] = ['watchlist', 'zengzt', 'cbvolume']
+const canWatchlistWrite = computed(() => can('watchlist:write'))
 const route = useRoute()
 const router = useRouter()
+const requestedTab = typeof route.query.tab === 'string' && WL_TABS.includes(route.query.tab as WlTab)
+  ? route.query.tab as WlTab
+  : null
+const canAccessTab = (t: WlTab) => canWatchlistWrite.value || !WRITE_TABS.includes(t)
 const tab = ref<WlTab>(
-  typeof route.query.tab === 'string' && WL_TABS.includes(route.query.tab as WlTab)
-    ? route.query.tab as WlTab
-    : 'watchlist',
+  requestedTab && canAccessTab(requestedTab)
+    ? requestedTab
+    : (canWatchlistWrite.value ? 'watchlist' : 'auction'),
 )
+// 账号切换（弹窗切号）后权限实时变化：停留在受限页签时回落到竞价只读页签。
+watch(canWatchlistWrite, (allowed) => {
+  if (!allowed && WRITE_TABS.includes(tab.value)) tab.value = 'auction'
+})
 watch(tab, (t) => {
   void router.replace({ query: { ...route.query, tab: t === 'watchlist' ? undefined : t } })
 })
@@ -144,6 +157,7 @@ const wlSearchQ = ref('')
 const wlSearchItems = ref<StockSearchHit[]>([])
 const wlSearchLoading = ref(false)
 let wlSearchTimer: ReturnType<typeof setTimeout> | null = null
+let wlSearchDisposed = false
 
 // 添加弹窗三种方式：搜索单只 / 批量输入 / 导入 JSON
 type WlAddTab = 'search' | 'manual' | 'import'
@@ -522,17 +536,25 @@ function onWlSearchInput() {
     return
   }
   wlSearchTimer = setTimeout(async () => {
+    wlSearchTimer = null
+    if (wlSearchDisposed) return
     wlSearchLoading.value = true
     try {
       const r = await api.portfolioSearch(q)
+      if (wlSearchDisposed) return
       wlSearchItems.value = r.items
     } catch {
-      wlSearchItems.value = []
+      if (!wlSearchDisposed) wlSearchItems.value = []
     } finally {
-      wlSearchLoading.value = false
+      if (!wlSearchDisposed) wlSearchLoading.value = false
     }
   }, 250)
 }
+
+onBeforeUnmount(() => {
+  wlSearchDisposed = true
+  if (wlSearchTimer) { clearTimeout(wlSearchTimer); wlSearchTimer = null }
+})
 
 async function addWl(code: string, name: string) {
   let addedId: number | null = null
@@ -837,11 +859,16 @@ function onCooldownInput(e: Event) {
 }
 
 onMounted(() => {
+  // 只读账号从旧链接（如 ?tab=watchlist）进入时回落到有权限的页签，并同步地址栏。
+  if (typeof route.query.tab === 'string' && route.query.tab !== tab.value) {
+    void router.replace({ query: { ...route.query, tab: tab.value === 'watchlist' ? undefined : tab.value } })
+  }
   // 整份列表只在挂载时拉一次：5s 轮询已经改成只打 /api/watchlist/quote。
-  // 以前这里不用拉——usePoll 的 immediate 首拉顺带拉了整份；改成只拉报价后
-  // 那个首拉就没有代码列表可传，必须显式补上，否则页面永远是空表。
-  void loadWatchlist()
-  void loadGroups()
+  // 只读账号没有 watchlist:write，禁止发起 /api/watchlist 与分组接口（会 403）。
+  if (canWatchlistWrite.value) {
+    void loadWatchlist()
+    void loadGroups()
+  }
 })
 </script>
 
@@ -855,14 +882,14 @@ onMounted(() => {
       </div>
       <div class="toolbar" style="margin: 0">
         <span class="tag" :class="wlMarketStatus === 'open' ? 'tag-live' : ''">{{ statusLabel[wlMarketStatus] }}</span>
-        <button class="ghost" @click="openWlSearch">＋ 添加自选</button>
+        <button v-if="canWatchlistWrite" class="ghost" @click="openWlSearch">＋ 添加自选</button>
       </div>
     </div>
 
     <div class="main-tabs mb16">
-      <button :class="{ on: tab === 'watchlist' }" @click="tab = 'watchlist'">自选观察</button>
-      <button :class="{ on: tab === 'zengzt' }" @click="tab = 'zengzt'">曾涨停观察</button>
-      <button :class="{ on: tab === 'cbvolume' }" @click="tab = 'cbvolume'">可转债观察</button>
+      <button v-if="canWatchlistWrite" :class="{ on: tab === 'watchlist' }" @click="tab = 'watchlist'">自选观察</button>
+      <button v-if="canWatchlistWrite" :class="{ on: tab === 'zengzt' }" @click="tab = 'zengzt'">曾涨停观察</button>
+      <button v-if="canWatchlistWrite" :class="{ on: tab === 'cbvolume' }" @click="tab = 'cbvolume'">可转债观察</button>
       <button :class="{ on: tab === 'auction' }" @click="tab = 'auction'">集合竞价</button>
       <button :class="{ on: tab === 'us' }" @click="tab = 'us'">美股观察</button>
       <button :class="{ on: tab === 'crypto' }" @click="tab = 'crypto'">加密观察</button>

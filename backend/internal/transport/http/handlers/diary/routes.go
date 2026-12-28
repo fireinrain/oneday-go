@@ -5,8 +5,9 @@ import (
 )
 
 // Register 注册日记路由到 /api 分组。
-func Register(g *echo.Group, h *Handler) {
-	d := g.Group("/diary")
+// 调用方需传入权限中间件（如 diary:write）；整组路由（含读取）都受其保护。
+func Register(g *echo.Group, h *Handler, mw ...echo.MiddlewareFunc) {
+	d := g.Group("/diary", mw...)
 	d.POST("", h.Save)
 	d.GET("/entry/:date", h.Get)
 	d.GET("/list", h.List)

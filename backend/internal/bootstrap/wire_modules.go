@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v5"
@@ -96,6 +95,12 @@ func wireModules(in *infra) *moduleWiring {
 	w := &moduleWiring{}
 	klineFill := in.klineFill
 
+	// 只读分析页面的统一权限点：data:read。放在最前面，供所有只读模块复用。
+	var dataReadMW []echo.MiddlewareFunc
+	if in.auth != nil {
+		dataReadMW = append(dataReadMW, authh.RequirePermission(in.auth, auth.PermDataRead))
+	}
+
 	if in.store != nil {
 		timeout := time.Duration(in.cfg.Network.FetchTimeout) * time.Second
 		sinaSource := in.sinaSource
@@ -121,9 +126,13 @@ func wireModules(in *infra) *moduleWiring {
 			return err
 		})
 		w.mount(func(api *echo.Group) {
-			reviewh.Register(api, reviewh.NewHandler(reviewSvc, in.cache))
+			reviewh.Register(api, reviewh.NewHandler(reviewSvc, in.cache), dataReadMW...)
 		})
 
+		var diaryMW []echo.MiddlewareFunc
+		if in.auth != nil {
+			diaryMW = append(diaryMW, authh.RequirePermission(in.auth, auth.PermDiary))
+		}
 		w.mount(func(api *echo.Group) {
 			diaryh.Register(api, diaryh.NewHandler(diary.NewService(in.store,
 				func(ctx context.Context, date string) map[string]any {
@@ -140,7 +149,7 @@ func wireModules(in *infra) *moduleWiring {
 						}
 					}
 					return row
-				})))
+				})), diaryMW...)
 		})
 
 		var ffWriteMW []echo.MiddlewareFunc
@@ -153,12 +162,12 @@ func wireModules(in *infra) *moduleWiring {
 			usmarketh.Register(api, usmarketh.NewHandler(usmarket.NewService(in.cache).WithQuoteSource(
 				func(ctx context.Context, tickers []string) (map[string][]string, error) {
 					return txSource.USQuotes(ctx, tickers...)
-				}), in.cache))
+				}), in.cache), dataReadMW...)
 		})
 		w.mount(func(api *echo.Group) {
 			cryptoh.Register(api, cryptoh.NewHandler(crypto.NewService(in.cache).WithSources(
 				func(ctx context.Context) ([]map[string]any, error) { return clSource.Tickers(ctx, 60) },
-				clSource.Global, gateSource.Tickers), in.cache))
+				clSource.Global, gateSource.Tickers), in.cache), dataReadMW...)
 		})
 
 		clsSource := in.clsSource
@@ -197,7 +206,7 @@ func wireModules(in *infra) *moduleWiring {
 					return out, nil
 				}).WithRealtimeSource(emSource.RealtimeCapitalFlow)
 		w.mount(func(api *echo.Group) {
-			fundflowh.Register(api, fundflowh.NewHandler(ffSvc, in.cache), ffWriteMW...)
+			fundflowh.Register(api, fundflowh.NewHandler(ffSvc, in.cache), dataReadMW, ffWriteMW...)
 		})
 		var ntWriteMW []echo.MiddlewareFunc
 		if in.auth != nil {
@@ -241,7 +250,7 @@ func wireModules(in *infra) *moduleWiring {
 		ntJobs := nationaltm.NewNTJobManager().SetRootContext(in.root)
 		in.backgrounds = append(in.backgrounds, ntJobs)
 		w.mount(func(api *echo.Group) {
-			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, ntJobs, in.cache), ntWriteMW...)
+			nationaltmh.Register(api, nationaltmh.NewHandler(ntSvc, ntJobs, in.cache), dataReadMW, ntWriteMW...)
 		})
 
 		changesSource := live.NewChangesSource(timeout, in.cfg.Network.FetchRetry, in.log)
@@ -297,7 +306,7 @@ func wireModules(in *infra) *moduleWiring {
 					return out, nil
 				})
 		w.mount(func(api *echo.Group) {
-			liveh.Register(api, liveh.NewHandler(liveSvc))
+			liveh.Register(api, liveh.NewHandler(liveSvc), dataReadMW...)
 		})
 
 		// 热榜：抓取三平台，行情补全复用腾讯源；分时腾讯优先、东财兜底。
@@ -323,21 +332,10 @@ func wireModules(in *infra) *moduleWiring {
 		if in.auth != nil {
 			captureMW = append(captureMW, authh.RequirePermission(in.auth, auth.PermDataWrite))
 		}
-		heatListClient := &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("too many redirects")
-				}
-				if req.URL.Host != "wzslinker.top" {
-					return fmt.Errorf("blocked redirect to %s", req.URL.Host)
-				}
-				return nil
-			},
-		}
 		w.mount(func(api *echo.Group) {
-			hotrankh.Register(api, hotrankh.NewHandler(hotSvc), captureMW...)
-			hotrankh.RegisterHeatListProxy(api, hotrankh.NewHeatListProxy(heatListClient))
+			hotrankh.Register(api, hotrankh.NewHandler(hotSvc), dataReadMW, captureMW...)
+			// 原第三方全网热度列表代理已停用（仅保留 410 墓碑路由，且不再免登录）。
+			hotrankh.RegisterHeatListProxy(api, hotrankh.NewHeatListProxy(nil))
 		})
 
 		watchlistQuotes := func(ctx context.Context, codes []string) (map[string]watchlist.Quote, error) {
@@ -371,10 +369,14 @@ func wireModules(in *infra) *moduleWiring {
 			}
 			return out
 		}
+		var watchlistMW []echo.MiddlewareFunc
+		if in.auth != nil {
+			watchlistMW = append(watchlistMW, authh.RequirePermission(in.auth, auth.PermWatchlist))
+		}
 		w.mount(func(api *echo.Group) {
 			watchlisth.Register(api, watchlisth.NewHandler(
 				watchlist.NewService(in.store, watchlistQuotes, watchlistRanges, in.cache).
-					WithKlineEnsurer(klineFill.Ensure)))
+					WithKlineEnsurer(klineFill.Ensure)), watchlistMW...)
 		})
 
 		quoteName := func(ctx context.Context, code string) string {
@@ -394,10 +396,6 @@ func wireModules(in *infra) *moduleWiring {
 			portfolioh.Register(api, portfolioh.NewHandler(portfolioSvc), portfolioMW...)
 		})
 
-		var watchlistMW []echo.MiddlewareFunc
-		if in.auth != nil {
-			watchlistMW = append(watchlistMW, authh.RequirePermission(in.auth, auth.PermWatchlist))
-		}
 		w.mount(func(api *echo.Group) {
 			zengzth.Register(api, zengzth.NewHandler(zengzt.NewService(in.store), in.cache), watchlistMW...)
 		})
@@ -444,7 +442,7 @@ func wireModules(in *infra) *moduleWiring {
 		}
 		trackSvc := track.NewService(in.store)
 		w.mount(func(api *echo.Group) {
-			trackh.Register(api, trackh.NewHandler(trackSvc, in.tasks), dataWriteMW...)
+			trackh.Register(api, trackh.NewHandler(trackSvc, in.tasks), dataReadMW, dataWriteMW...)
 		})
 
 		var gameMW []echo.MiddlewareFunc
@@ -470,10 +468,6 @@ func wireModules(in *infra) *moduleWiring {
 			backfillh.Register(api, bfHandler, adminMW...)
 		})
 
-		var dataReadMW []echo.MiddlewareFunc
-		if in.auth != nil {
-			dataReadMW = append(dataReadMW, authh.RequirePermission(in.auth, auth.PermDataRead))
-		}
 		var superMW []echo.MiddlewareFunc
 		if in.auth != nil {
 			superMW = append(superMW, authh.RequirePermission(in.auth, auth.PermUserManage))
@@ -683,17 +677,17 @@ func wireModules(in *infra) *moduleWiring {
 		in.cfg.Network.FetchRetry,
 	)
 	w.mount(func(api *echo.Group) {
-		indicesh.Register(api, indicesh.NewHandler(indices.NewService(idxSource), in.cache))
+		indicesh.Register(api, indicesh.NewHandler(indices.NewService(idxSource), in.cache), dataReadMW...)
 	})
 
 	w.mount(func(api *echo.Group) {
-		xuanxueh.Register(api, xuanxueh.NewHandler(xuanxue.NewService(in.store)))
+		xuanxueh.Register(api, xuanxueh.NewHandler(xuanxue.NewService(in.store)), dataReadMW...)
 	})
 
 	// 市场情绪指数：AShareHub 公开页，失败回退旧缓存。
 	sentFetcher := sentiment.NewHTTPFetcher(time.Duration(in.cfg.Network.FetchTimeout) * time.Second)
 	w.mount(func(api *echo.Group) {
-		sentimenth.Register(api, sentimenth.NewHandler(sentiment.NewService(sentFetcher.Fetch, in.cache)))
+		sentimenth.Register(api, sentimenth.NewHandler(sentiment.NewService(sentFetcher.Fetch, in.cache)), dataReadMW...)
 	})
 	return w
 }

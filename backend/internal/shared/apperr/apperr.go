@@ -81,6 +81,36 @@ func Internal(err error) *Error {
 	return Wrap(err, http.StatusInternalServerError, http.StatusInternalServerError, "服务器内部错误")
 }
 
+// Upstream 表示第三方上游或外部数据源不可用。
+// message 必须是稳定、可安全展示的文案；err 仅作为内部原因写入服务端日志。
+func Upstream(message string, err error) *Error {
+	if message == "" {
+		message = "外部数据源暂不可用"
+	}
+	return Wrap(err, http.StatusBadGateway, http.StatusBadGateway, message)
+}
+
+// ServiceUnavailable 表示依赖服务或能力暂不可用。
+// message 必须是稳定、可安全展示的文案；err 仅作为内部原因写入服务端日志。
+func ServiceUnavailable(message string, err error) *Error {
+	if message == "" {
+		message = "服务暂不可用"
+	}
+	return Wrap(err, http.StatusServiceUnavailable, http.StatusServiceUnavailable, message)
+}
+
+// PublicMessage 返回可安全展示给客户端的文案。
+// 仅 apperr.Error 的 Message 可信；其他错误一律退化为调用方提供的 fallback。
+func PublicMessage(err error, fallback string) string {
+	if ae, ok := As(err); ok && ae.Message != "" {
+		return ae.Message
+	}
+	if fallback == "" {
+		fallback = "服务暂时不可用，请稍后重试"
+	}
+	return fallback
+}
+
 // As 提取 *Error。
 func As(err error) (*Error, bool) {
 	var e *Error

@@ -325,7 +325,8 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 func (s *Service) RepairAnalysis(ctx context.Context) (map[string]any, error) {
 	res, err := s.RunAnalysis(ctx)
 	if err != nil {
-		return map[string]any{"updated": 0, "error": truncate(err.Error(), 200)}, nil
+		slog.Default().Error("国家队持仓分析修复失败", "error", err)
+		return map[string]any{"updated": 0, "error": "持仓分析修复失败，请稍后重试"}, nil
 	}
 	updated := dbval.Int(res, "analysis_rows")
 	return map[string]any{

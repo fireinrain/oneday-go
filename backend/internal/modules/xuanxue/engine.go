@@ -118,7 +118,7 @@ func (s *Service) DailyByDate(ctx context.Context, date string) (map[string]any,
 	}
 	pool, err := s.store.GetPool(ctx, store.PoolLimitUp, date, date)
 	if err != nil {
-		return nil, apperr.New(502, 502, "涨停池读取失败: "+err.Error())
+		return nil, apperr.Internal(err)
 	}
 	if len(pool) == 0 {
 		return nil, apperr.NotFound(date + " 无涨停池数据")
@@ -163,7 +163,7 @@ func (s *Service) StockByDate(ctx context.Context, date, wx string) (map[string]
 	}
 	pool, err := s.store.GetPool(ctx, store.PoolLimitUp, date, date)
 	if err != nil {
-		return nil, apperr.New(502, 502, "涨停池读取失败: "+err.Error())
+		return nil, apperr.Internal(err)
 	}
 	if len(pool) == 0 {
 		return nil, apperr.NotFound(date + " 无涨停池数据")
@@ -336,7 +336,7 @@ func (s *Service) Backtest(ctx context.Context, days int, end string) (map[strin
 
 	pool, err := s.store.GetPool(ctx, store.PoolLimitUp, start, end)
 	if err != nil {
-		return nil, apperr.New(502, 502, "涨停池读取失败: "+err.Error())
+		return nil, apperr.Internal(err)
 	}
 	byDate := make(map[string][]map[string]any)
 	for _, r := range pool {

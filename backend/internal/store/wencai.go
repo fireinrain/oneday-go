@@ -12,7 +12,6 @@ import (
 // WencaiFavorite 是用户收藏的问财问句。
 type WencaiFavorite struct {
 	ID           int64
-	UserID       int64
 	Question     string
 	QueryType    string
 	QuestionHash string
@@ -23,7 +22,6 @@ type WencaiFavorite struct {
 // WencaiSubscription 是一个问财策略订阅（固定问句，盘后自动运行）。
 type WencaiSubscription struct {
 	ID           int64
-	UserID       int64
 	Name         string
 	Question     string
 	QueryType    string
@@ -74,16 +72,17 @@ func (s *Store) wencaiNow() string {
 func scanWencaiFavorite(sc interface{ Scan(...any) error }) (WencaiFavorite, error) {
 	var f WencaiFavorite
 	var note sql.NullString
-	err := sc.Scan(&f.ID, &f.UserID, &f.Question, &f.QueryType, &f.QuestionHash, &note, &f.CreatedAt)
+	err := sc.Scan(&f.ID, &f.Question, &f.QueryType, &f.QuestionHash, &note, &f.CreatedAt)
 	f.Note = note.String
 	return f, err
 }
 
-// ListWencaiFavorites 返回某用户收藏的问句（新 → 旧）。
-func (s *Store) ListWencaiFavorites(ctx context.Context, userID int64) ([]WencaiFavorite, error) {
+// ListWencaiFavorites 返回全部收藏问句（新 → 旧）。
+// 本系统定位为个人使用，问财收藏为全局共享数据，不按用户隔离。
+func (s *Store) ListWencaiFavorites(ctx context.Context) ([]WencaiFavorite, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, user_id, question, query_type, question_hash, note, created_at
-		 FROM wencai_favorite WHERE user_id = ? ORDER BY id DESC`, userID)
+		`SELECT id, question, query_type, question_hash, note, created_at
+		 FROM wencai_favorite ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -99,11 +98,11 @@ func (s *Store) ListWencaiFavorites(ctx context.Context, userID int64) ([]Wencai
 	return out, rows.Err()
 }
 
-// GetWencaiFavoriteByHash 查询某用户是否已收藏同一问句；不存在返回 nil, nil。
-func (s *Store) GetWencaiFavoriteByHash(ctx context.Context, userID int64, hash string) (*WencaiFavorite, error) {
+// GetWencaiFavoriteByHash 查询是否已收藏同一问句；不存在返回 nil, nil。
+func (s *Store) GetWencaiFavoriteByHash(ctx context.Context, hash string) (*WencaiFavorite, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, user_id, question, query_type, question_hash, note, created_at
-		 FROM wencai_favorite WHERE user_id = ? AND question_hash = ?`, userID, hash)
+		`SELECT id, question, query_type, question_hash, note, created_at
+		 FROM wencai_favorite WHERE question_hash = ?`, hash)
 	f, err := scanWencaiFavorite(row)
 	if err != nil {
 		if isNotFound(err) {
@@ -115,18 +114,18 @@ func (s *Store) GetWencaiFavoriteByHash(ctx context.Context, userID int64, hash 
 }
 
 // AddWencaiFavorite 插入收藏（已存在同一问句时幂等返回原记录）。
-func (s *Store) AddWencaiFavorite(ctx context.Context, userID int64, question, queryType, hash, note string) (WencaiFavorite, error) {
+func (s *Store) AddWencaiFavorite(ctx context.Context, question, queryType, hash, note string) (WencaiFavorite, error) {
 	now := s.wencaiNow()
-	conflict := []string{"user_id", "question_hash"}
+	conflict := []string{"question_hash"}
 	suffix := s.Dialect().UpsertSuffix(conflict, nil)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO wencai_favorite (user_id, question, query_type, question_hash, note, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?) `+suffix,
-		userID, question, queryType, hash, note, now)
+		`INSERT INTO wencai_favorite (question, query_type, question_hash, note, created_at)
+		 VALUES (?, ?, ?, ?, ?) `+suffix,
+		question, queryType, hash, note, now)
 	if err != nil {
 		return WencaiFavorite{}, err
 	}
-	got, err := s.GetWencaiFavoriteByHash(ctx, userID, hash)
+	got, err := s.GetWencaiFavoriteByHash(ctx, hash)
 	if err != nil {
 		return WencaiFavorite{}, err
 	}
@@ -136,10 +135,10 @@ func (s *Store) AddWencaiFavorite(ctx context.Context, userID int64, question, q
 	return *got, nil
 }
 
-// DeleteWencaiFavorite 删除某用户的一条收藏；返回是否实际删除。
-func (s *Store) DeleteWencaiFavorite(ctx context.Context, userID, id int64) (bool, error) {
+// DeleteWencaiFavorite 删除一条收藏；返回是否实际删除。
+func (s *Store) DeleteWencaiFavorite(ctx context.Context, id int64) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM wencai_favorite WHERE id = ? AND user_id = ?`, id, userID)
+		`DELETE FROM wencai_favorite WHERE id = ?`, id)
 	if err != nil {
 		return false, err
 	}
@@ -155,7 +154,7 @@ func scanWencaiSubscription(sc interface{ Scan(...any) error }) (WencaiSubscript
 	var enabled int
 	var lastRunDate, lastStatus, lastMessage sql.NullString
 	var lastRowCount sql.NullInt64
-	err := sc.Scan(&sub.ID, &sub.UserID, &sub.Name, &sub.Question, &sub.QueryType, &sub.QuestionHash,
+	err := sc.Scan(&sub.ID, &sub.Name, &sub.Question, &sub.QueryType, &sub.QuestionHash,
 		&enabled, &lastRunDate, &lastStatus, &lastMessage, &lastRowCount, &sub.CreatedAt, &sub.UpdatedAt)
 	sub.Enabled = enabled == 1
 	sub.LastRunDate = lastRunDate.String
@@ -165,13 +164,13 @@ func scanWencaiSubscription(sc interface{ Scan(...any) error }) (WencaiSubscript
 	return sub, err
 }
 
-const wencaiSubCols = `id, user_id, name, question, query_type, question_hash, enabled,
+const wencaiSubCols = `id, name, question, query_type, question_hash, enabled,
 	last_run_date, last_status, last_message, last_row_count, created_at, updated_at`
 
-// ListWencaiSubscriptions 返回某用户的全部策略订阅（新 → 旧）。
-func (s *Store) ListWencaiSubscriptions(ctx context.Context, userID int64) ([]WencaiSubscription, error) {
+// ListWencaiSubscriptions 返回全部策略订阅（新 → 旧，全局共享）。
+func (s *Store) ListWencaiSubscriptions(ctx context.Context) ([]WencaiSubscription, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+wencaiSubCols+` FROM wencai_subscription WHERE user_id = ? ORDER BY id DESC`, userID)
+		`SELECT `+wencaiSubCols+` FROM wencai_subscription ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -216,10 +215,10 @@ func (s *Store) GetWencaiSubscription(ctx context.Context, id int64) (*WencaiSub
 	return &sub, nil
 }
 
-// GetWencaiSubscriptionByHash 查询某用户是否已订阅同一问句；不存在返回 nil, nil。
-func (s *Store) GetWencaiSubscriptionByHash(ctx context.Context, userID int64, hash string) (*WencaiSubscription, error) {
+// GetWencaiSubscriptionByHash 查询是否已订阅同一问句；不存在返回 nil, nil。
+func (s *Store) GetWencaiSubscriptionByHash(ctx context.Context, hash string) (*WencaiSubscription, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT `+wencaiSubCols+` FROM wencai_subscription WHERE user_id = ? AND question_hash = ?`, userID, hash)
+		`SELECT `+wencaiSubCols+` FROM wencai_subscription WHERE question_hash = ?`, hash)
 	sub, err := scanWencaiSubscription(row)
 	if err != nil {
 		if isNotFound(err) {
@@ -245,9 +244,9 @@ func (s *Store) CreateWencaiSubscription(ctx context.Context, sub WencaiSubscrip
 	}
 	id, err := s.insertID(ctx, s.db,
 		`INSERT INTO wencai_subscription
-		 (user_id, name, question, query_type, question_hash, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		sub.UserID, sub.Name, sub.Question, sub.QueryType, sub.QuestionHash, enabled, sub.CreatedAt, sub.UpdatedAt)
+		 (name, question, query_type, question_hash, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sub.Name, sub.Question, sub.QueryType, sub.QuestionHash, enabled, sub.CreatedAt, sub.UpdatedAt)
 	if err != nil {
 		return WencaiSubscription{}, err
 	}

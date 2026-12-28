@@ -118,7 +118,7 @@ func (s *Service) Telegraph(ctx context.Context, category, before string, pages 
 		cache.Key(liveCachePrefix, "telegraph", []string{category, before, strconv.Itoa(pages)}),
 		telegraphTTL, loader, ctx)
 	if err != nil {
-		return TelegraphResult{}, apperr.New(502, 502, "财联社电报获取失败: "+err.Error())
+		return TelegraphResult{}, apperr.Upstream("财联社电报获取失败", err)
 	}
 	return res, nil
 }
@@ -196,7 +196,7 @@ func (s *Service) YesterdayZT(ctx context.Context, date string) (YesterdayResult
 		cache.Key(liveCachePrefix, "yzt", []string{s.yesterdayKeyDate(date)}),
 		yesterdayTTL, loader, ctx)
 	if err != nil {
-		return YesterdayResult{}, apperr.New(502, 502, "东财昨日涨停表现获取失败: "+err.Error())
+		return YesterdayResult{}, apperr.Upstream("东财昨日涨停表现获取失败", err)
 	}
 	return res, nil
 }
@@ -259,7 +259,7 @@ func (s *Service) Changes(ctx context.Context, changeType string, filterST bool,
 		cache.Key(liveCachePrefix, "changes", []string{changeType, strconv.FormatBool(filterST), strconv.Itoa(limit)}),
 		changesTTL, loader, ctx)
 	if err != nil {
-		return ChangesResult{}, apperr.New(502, 502, "东财盘口异动获取失败: "+err.Error())
+		return ChangesResult{}, apperr.Upstream("东财盘口异动获取失败", err)
 	}
 	return res, nil
 }

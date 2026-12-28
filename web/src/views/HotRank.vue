@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type HotRankLive, type HotRankRow, type HotRankSource } from '../api'
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
@@ -7,7 +7,6 @@ import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette, useTheme } from '../theme'
-import { isAdmin } from '../auth'
 
 const loading = ref(false)
 const live = ref<HotRankSource[]>([])
@@ -223,6 +222,13 @@ function onRowDblClick(row: HotRankRow, source: string) {
   }
   viewTrend(row, source)
 }
+
+onBeforeUnmount(() => {
+  if (rowClickTimer) {
+    clearTimeout(rowClickTimer)
+    rowClickTimer = null
+  }
+})
 
 function openIntraday(row: { code: string; name?: string }) {
   modal.value = { code: row.code, name: row.name || '' }
@@ -535,7 +541,7 @@ usePoll(silentRefresh, { interval: 5 * 60_000, mode: 'interval', immediate: fals
                       @click.stop="klineModal = { code: row.code, name: row.name || '' }"
                     >{{ row.code }}</span>
                     <button
-                      v-if="isAdmin"
+                      v-if="wl.canToggle.value"
                       class="ghost wl-mini"
                       :class="{ on: wl.isAdded(row.code) }"
                       :disabled="wl.isPending(row.code)"

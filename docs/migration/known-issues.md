@@ -68,3 +68,21 @@
 
 
 | K-053 | 北交所排除规则的存量数据与第三方内容边界 | 全系统已按 D-036 接入统一识别与过滤：代码/问句/文本拒绝或过滤，指数仅沪深白名单，原第三方全网热度列表 iframe/代理已停用（410）。剩余边界：生产库历史北交所行已提供线上物理清理入口（数据管理 → 本地状态 → 清理北交所，`POST /api/data/purge-beijing`，仅超级管理员，不可恢复，建议先备份）；历史问句收藏/订阅/运行结果读取时隐藏但不改写；第三方外部链接（非本站代理）不再提供入口 | 2026-12-28 已实现代码、清理入口与文档；生产库是否实际执行物理清理由线上操作者点击确认（K-053 / D-036） |
+
+| K-054 | P0-2：自选观察、复盘日记路由缺少业务权限校验 | 已修复（2026-12-28）：`watchlist.Register` 与 `diary.Register` 支持整组中间件，bootstrap 分别挂载 `RequirePermission(auth.PermWatchlist)` / `RequirePermission(auth.PermDiary)`；`TestWiringEndToEnd` 覆盖 23 个端点，验证未登录 401、viewer 403、admin/super_admin 放行及代表接口 200 | 已解决 |
+
+| K-055 | P0-1：同源代理加载第三方 JS、iframe 无 sandbox、登录令牌存 localStorage | 已修复（2026-12-28）：全网热度代理已停用并移出匿名白名单/移除第三方 HTTP 客户端；EmChartModal 与 Cloud 的第三方 iframe 增加 `sandbox="allow-scripts allow-same-origin"`；登录改为 `ffs_session` HttpOnly/SameSite=Lax Cookie（HTTPS 自动 Secure，支持 `cookie_secure`），登录响应不下发 token，前端清理并停用 localStorage 令牌；新增 Origin/Referer CSRF 校验、CORS AllowCredentials 与 Cookie/CSRF 测试 | 已解决 |
+
+| K-056 | P0-4：默认管理员密码 `admin123` 可被直接用于新部署且启动无提示 | 已按用户要求仅做启动告警（2026-12-28）：启动扫描启用中的 `super_admin`，通过实际密码哈希校验是否仍使用默认密码，命中时输出 WARN 提示修改默认管理员账号密码；不阻断启动、不输出密码明文；已改密/强密码初始化不告警。未实现强制拒绝策略 | 已处理（仅告警） |
+
+| K-057 | P1-1：前端 401 无全局处理、默认请求超时 5 分钟、权限不足无明确提示 | 已修复（2026-12-28）：`api/index.ts` 默认超时 30s，同步长接口 65s（对齐后端 60s `write_timeout`），备份流式下载保持无总超时；全局 401 清空身份并跳转 `/login?redirect=...&expired=1`（登录/登出/`me` 跳过、并发只跳一次，登录页显示会话失效提示）；角色/权限已改为 Cookie + `/api/auth/me` 校验，不再使用 localStorage 缓存；403 路由守卫与侧边栏受限入口明确提示缺少权限 | 已解决 |
+
+| K-058 | P1-2：多个 502 / 任务状态 / 降级字段直接拼接或返回上游与内部错误文本（上游 URL、状态码、文件路径、DSN） | 已修复（2026-12-28）：新增 `apperr.Upstream` / `apperr.ServiceUnavailable` / `apperr.PublicMessage`；失败信封新增 `request_id`，5xx 响应统一稳定中文文案；指数、热榜、情绪、国家队、数据管理（备份/日线/快照）、策略重算、资金流降级、盘面、报告、模拟游戏、竞价、可转债、玄学、问财等路径不再向客户端返回 `err.Error()`；任务池终态错误仅返回 `apperr.Message` 或通用文案，原错误脱敏后写服务端日志；北交所清理 `warnings` 也改为稳定文案；补 httpx 契约测试与任务脱敏测试，断言响应不含上游 URL/路径/DSN | 已解决 |
+
+| K-059 | P1-3：多账号数据隔离不一致（问财收藏/订阅按 user_id 隔离；用户管理权限边界需明确） | 已修复（2026-12-28）：按个人使用定位移除 `wencai_favorite` / `wencai_subscription` 的 `user_id` 及用户级唯一约束（迁移 `0007` 三方言，sqlite 重建表、pg/mysql DROP COLUMN），改为全局 `question_hash` 唯一；Store/Service/Handler/回测全链路去掉 userID 与归属校验；`/api/wencai/*` 仅需 `pick:run`，所有登录账号共享。角色确认并补测：`super_admin` 全部权限（含 `user:manage`），`admin` 仅缺 `user:manage`，其余业务权限相同；`/api/users*` 对 admin 返回 403、super_admin 200；前端用户管理仅 `isSuperAdmin` 可见 | 已解决 |
+
+| K-060 | 权限分层遗漏：只读分析页仅登录、`isAdmin` 误用、按钮缺权限控制、`/watchlist` 页签与 `/track` 读写不一致 | 已修复（2026-12-28）：只读分析页/读接口统一 `data:read`（`PAGE_PERMISSIONS`+侧边栏+后端路由）；`DataManage`/`NationalTm`/`FundFlow` 写按钮按 `data:write` 隐藏并避免只读时调用回补状态接口，用户管理/备份/清理北交所按 `user:manage`；`HotRank`/`Review`/`Live`/`Track`/`Auction` 的加自选按钮按 `watchlist:write`，`useWatchlistToggle` 无权限不拉自选，`AlertCenter`/`localAlerts` 以 `watchlist:write` 守卫；`/watchlist` 页面 `data:read`、写页签与添加按钮仅 `watchlist:write`，viewer 默认集合竞价；`/track` 后端 GET `data:read`、POST/DELETE `data:write`，前端只读隐藏写操作；`TestWiringEndToEnd` 增加只读 GET 200 / 写操作 403 测试 | 已解决（2026-12-28） |
+
+| K-061 | P1-4：静态资源无缓存策略、缺失资源回退 index.html 200、每次请求读文件、Go 直连无压缩、Vite 隐藏大包告警 | 已修复（2026-12-28）：`serveSPA` 启动预读内嵌文件并计算 ETag/预压缩 gzip；`assets/*` 返回 `public, max-age=31536000, immutable`，`index.html`/SPA 回退返回 `no-cache`；支持 `If-None-Match` 304、HEAD；缺失 `/assets/*` 与带扩展名路径直接 404，仅无扩展名路由回退；Go 层按 `Accept-Encoding: gzip`（>=1KB 文本类，q=0 不压缩）返回并 `Vary: Accept-Encoding`；移除 `chunkSizeWarningLimit: 2000` 恢复默认 500KB 告警。按用户要求未做 ECharts 异步加载或独立 vendor chunk 拆分 | 已解决（2026-12-28，主包体积告警保留） |
+
+| K-062 | P1-5：部分页面轮询/监听/防抖定时器未在卸载时清理（NationalTm 任务轮询、Portfolio 抽屉 keydown，以及其他页面同类泄漏） | 已修复（2026-12-28）：`NationalTm` 两条任务轮询迁移 `pollTask` + `AbortController`，`onBeforeUnmount` abort 并阻止在途响应回写；`Portfolio` 抽屉 keydown 成对绑定/解绑并清理搜索/blur/关闭定时器；`Watchlist`、`HotRank`、`Picker`、`TradeDatePicker` 补齐防抖/延迟定时器清理；`DataManage` 增加 `disposed` 守卫（卸载后在途请求不再创建轮询或触发下载）；`localAlerts.stopAlertEngine` 移除事件监听并在 `App.vue` 卸载时调用，全屏监听改为命名函数移除 | 已解决（2026-12-28） |

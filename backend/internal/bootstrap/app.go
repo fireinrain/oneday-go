@@ -105,6 +105,7 @@ func New(ctx context.Context) (*App, error) {
 		LoginMaxFails:    cfg.Auth.LoginMaxFails,
 		LoginIPMaxFails:  cfg.Auth.LoginIPMaxFails,
 		LoginWindow:      time.Duration(cfg.Auth.LoginWindowSec) * time.Second,
+		CookieSecure:     cfg.Auth.CookieSecure,
 	})
 	if err := authSvc.Init(ctx); err != nil {
 		_ = dbh.DB.Close()
@@ -112,6 +113,7 @@ func New(ctx context.Context) (*App, error) {
 		rootCancel()
 		return nil, err
 	}
+	warnDefaultAdminPassword(ctx, authSvc, log)
 
 	dataStore := store.New(dbh.DB)
 	if dbh.SQLitePath != "" {
@@ -229,4 +231,16 @@ func (a *App) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return a.Shutdown(ctx)
+}
+
+// warnDefaultAdminPassword 在启动时检查超级管理员是否仍在使用默认密码，仅记录告警，不阻断启动。
+func warnDefaultAdminPassword(ctx context.Context, svc *auth.Service, log *slog.Logger) {
+	inUse, err := svc.DefaultAdminPasswordInUse(ctx)
+	if err != nil {
+		log.Warn("检查默认管理员密码状态失败", "error", err)
+		return
+	}
+	if inUse {
+		log.Warn("检测到超级管理员仍在使用默认密码，请立即修改默认管理员账号密码")
+	}
 }

@@ -14,6 +14,7 @@ const loading = ref(true)
       <iframe
         :src="src"
         title="大盘云图 · A股热力图"
+        sandbox="allow-scripts allow-same-origin"
         allow="clipboard-read; clipboard-write; fullscreen"
         allowfullscreen
         @load="loading = false"

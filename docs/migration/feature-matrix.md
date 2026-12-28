@@ -17,7 +17,7 @@
 | 自绘日 K 复权（新增） | —（新增能力，非原系统） | `shared/klineadjust` + `store/adjust_factor.go` + `klinefill/adjust.go` + `tdx/adjust.go` | `KlineModal.vue` / `api.kline` | 测试通过 | 迁移 `0004_adjust_factor.sql`（2 表，三方言）；`daily_kline` 保持原始价；`GET /api/stock/:code/kline?adjust=qfq\|hfq\|none` 默认前复权并返回 `raw_kline.pre_close`；日更 `adjust_factors` 全量同步 GBBQ，补线/查询按需兜底；自绘 K 线展示前复权、涨停用原始价；问财订阅至今表现用复权收益；真实 GBBQ 同步与 603596 样本验证通过 |
 | 复权收益/回测/指标（第二阶段） | —（新增能力，非原系统） | `shared/klineadjust`（`InBasis/FromBasis/ShareMultiplier/PriceToBasis/VolumeToBasis`）、`strategy/pickperf_run.go`、`backtest/service.go`、`auction/validation.go`、`strategy/adjusted_store.go`、`store/watchlist.go`、`xuanxue`、`track`、`nationaltm`、`portfolio` | Portfolio / NationalTm | 测试通过 | 收益/回测/指标统一复权口径（D-033）；策略注入复权日线与原始 `day_pct`；跟踪按 `basis_date` 局部复权并处理确认/退出换算；国家队核心计算复权（K-051/D-035：实际披露股数、送转/配股被动剥离、配股参与推定、税后分红净成本、自动回填）；组合落地公司行动账本（D-034/K-052）；模拟交易 `game` 维持原样（D-033/K-050） |
 | 问财选股（新增） | —（新增能力，非原系统） | `modules/wencai` + `handlers/wencai` | WencaiPick | 测试通过 | `POST /api/wencai/query`，`pick:run` 权限；基于 `github.com/fireinrain/wencai-go`；参数校验（问句≤200字/类型/页大小≤100）、30s 缓存、`Refresh` 强制回源、上游错误映射（403/429/401→友好提示）、按问财列元数据还原列顺序与单位；单测+真实接口联调通过；前端 `vue-tsc`/build 通过，未浏览器实测 |
-| 问财收藏 / 策略订阅 / 回测（新增） | —（新增能力，非原系统） | `modules/wencai`（favorites/subscriptions/performance/values）+ `store/wencai` + `handlers/wencai/collections` + `jobs/wencai` | `WencaiPick.vue` / `WencaiFavorites.vue` / `WencaiSubscriptions.vue` | 测试通过 | 迁移 `0003_wencai_subscriptions.sql`（4 表，含 pg/mysql 方言）；收藏与订阅按用户隔离；订阅创建试查 >100 只返回 422 不落库；每个交易日 15:40–23:55 自动运行并落库 picks；支持改名/启停/删除/立即运行/运行明细/入选 K 线与回测（至今涨跌幅、均收益、胜率、最佳最差）；单测+真实接口联调通过（含周末手动运行归属最近交易日修复）；前端 typecheck/build 通过，待浏览器人工验收 |
+| 问财收藏 / 策略订阅 / 回测（新增） | —（新增能力，非原系统） | `modules/wencai`（favorites/subscriptions/performance/values）+ `store/wencai` + `handlers/wencai/collections` + `jobs/wencai` | `WencaiPick.vue` / `WencaiFavorites.vue` / `WencaiSubscriptions.vue` | 测试通过 | 迁移 `0003_wencai_subscriptions.sql`（4 表，含 pg/mysql 方言）；2026-12-28 D-037 + `0007_wencai_global_scope.sql` 移除 `wencai_favorite`/`wencai_subscription` 的 `user_id`，收藏与订阅改为全局共享（个人使用，不按账号隔离），按 `question_hash` 全局唯一；订阅创建试查 >100 只返回 422 不落库；每个交易日 15:40–23:55 自动运行并落库 picks；支持改名/启停/删除/立即运行/运行明细/入选 K 线与回测（至今涨跌幅、均收益、胜率、最佳最差）；单测+真实接口联调通过（含周末手动运行归属最近交易日修复）；前端 typecheck/build 通过，待浏览器人工验收 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
@@ -26,7 +26,7 @@
 | 市场情绪 | `routers/sentiment.py` | `modules/sentiment` | — | 测试通过 | AShareHub 抓取 + 缓存 + stale 回退；真实上游待联调 |
 | 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移；原第三方全网热度列表 iframe/代理已按北交所排除规则停用（410） |
 | 盘面动态 | `routers/live.py`, `market_live.py` | `modules/live` + `hithink` | Live | 测试通过 | 7 个端点；同花顺 changes/popularity 接入官方 hithink，未配置 Key 时 503 |
-| 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码；区间涨幅缺 K 时补 180 天 |
+| 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码；区间涨幅缺 K 时补 180 天；整组路由校验 `watchlist:write`（未登录 401 / viewer 403），已补 bootstrap 全端点权限测试 |
 | 曾涨停观察 | `routers/zengzt.py` | `modules/zengzt` | Watchlist | 测试通过 | 15 交易日滚动、档位与次数 |
 | 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 测试通过 | 2/2 端点；观察池、懒补全、手动 backfill、凌晨重扫均已迁移 |
 | 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
@@ -34,7 +34,7 @@
 | 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job） |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
 | 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日；已按 D-034 落地公司行动账本：送转加股、配股扣款、现金分红入账，详情新增 `corporate_actions`/`dividend_income`，前端展示公司行动流水；复杂/历史边界见 K-052 |
-| 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
+| 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析；整组路由校验 `diary:write`（未登录 401 / viewer 403），已补 bootstrap 全端点权限测试 |
 | 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
 | 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；`prev_row` 已按 D-023 修订为每行更新（变动分析识别增持/减持）；基本面衍生字段现状见 D-025；股东/历史成本字段标准化（K-044）；复权口径补齐（D-033/D-035：VWAP 与盈亏按报告期复权，原始 `curr_price` 保留；`nt_history_cost` v2 实际披露股数/名义净成本与 `basis_date/calc_version`；送转/配股被动剥离、配股参与推定、税后分红；旧档案自动回填、旧分析全量重建；剩余边界见 K-051） |

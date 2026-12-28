@@ -338,3 +338,55 @@
 - **替代方案**：仅靠前端隐藏（后端仍可被直接调用绕过）；仅依赖策略层 `IsTradableBoard`（问财、国家队、热榜、自选、组合等不经过策略入口）；删除所有历史数据（破坏性且需先备份与评估）。
 - **影响**：系统股票池和问句、指数范围收紧为沪深（不含北交所）；部分历史统计数值因剔除北交所而变小，相关既有测试预期已同步更新。详见 `docs/architecture/beijing-exchange-exclusion.md`。
 - **补充（线上物理清理）**：2026-12-28 用户进一步要求将物理移除逻辑放到「数据管理 → 本地状态」的「清理北交所」按钮（数据备份右侧），便于线上直接执行。后端提供 `POST /api/data/purge-beijing`（超级管理员），调用 `store.PurgeBeijingData` 单事务按子表优先清理并重算年度统计、竞价日统计与选股快照计数；前端二次确认并展示清理条数与表分布；执行前建议先“数据备份”。
+
+
+## D-037 问财收藏/订阅去用户隔离；角色权限以用户管理为唯一差别
+
+- **背景**：2026-12-28 全局审查指出多账号数据隔离不一致；用户明确系统定位为个人使用，要求移除 `wencai_favorite` / `wencai_subscription` 的 `user_id`，并确认 `super_admin` 与 `admin` 的唯一权限差别是用户管理（仅 `super_admin` 拥有 `user:manage`）。
+- **选择**：
+  - 迁移 `0007_wencai_global_scope.sql`（sqlite/postgres/mysql 三方言）：移除两张表的 `user_id` 列、用户级唯一约束与 `idx_wencai_favorite_user`；改为全局 `question_hash` 唯一；历史多账号同问句重复记录保留最小 `id`，被合并的重复订阅连同其 `wencai_subscription_run` / `wencai_subscription_pick` 一并删除（迁移注释与 README 已说明）。
+  - Store / Service / HTTP：问财收藏与订阅的查询、创建、修改、删除、立即运行、详情、运行明细、回测全部去掉 `userID` 参数，不再做归属校验；`/api/wencai/*` 仅受 `pick:run` 权限保护，所有登录账号共享同一份收藏和订阅。
+  - 角色：保持 `super_admin` 拥有全部权限、`admin` 仅缺 `user:manage`；新增权限矩阵与路由测试，确保管理员访问 `/api/users*` 返回 403，超级管理员返回 200；前端用户管理页只在 `isSuperAdmin` 展示。
+- **替代方案**：所有业务表统一按 `user_id` 隔离（与个人使用定位不符，且用户明确否决）；只改问财接口代码而不迁移表结构（数据库残留 `user_id NOT NULL` 会导致新写入失败）。
+- **影响**：线上启动自动执行 `0007` 迁移，无需手工处理；若旧库存在同一问句的多账号重复订阅，重复订阅及其历史运行/入选明细会被清理（保留最早一条），迁移前建议备份。权限语义不变但补了显式契约测试。
+
+
+## D-038 页面与按钮级权限分层收口
+
+- **背景**：2026-12-28 权限审计发现：多个只读分析页仅靠登录门禁、未显式绑定 `data:read`；`FundFlow`/`HotRank`/`AlertCenter` 误用 `isAdmin`（仅表示已登录）导致 viewer 看到写按钮并触发 403；`DataManage`/`NationalTm`/`Track` 写按钮未按 `data:write` 隐藏；`/watchlist` 页签与 `/track` 读写权限不一致；`useWatchlistToggle` 在无 `watchlist:write` 时自动拉取 `/api/watchlist` 造成持续 403。
+- **选择**：
+  - 只读分析页及对应读接口统一 `data:read`：`/review /hot-rank /ff /cloud /live /xuanxue /nt /quotes`，以及 `indices/sentiment/us-market/crypto` 读接口；`PAGE_PERMISSIONS` 与侧边栏 `perm` 同步补齐。
+  - 页面内写操作按权限点隐藏并加只读提示：`DataManage` 抓取/日更/K线回补/资金导入仅 `data:write`（其 `onMounted` 仅在有权限时调用 `loadBfStatus`），用户管理/备份/清理北交所统一用 `user:manage`；`NationalTm` 同步/重算/考古/修复仅 `data:write`；`FundFlow` 抓取最新仅 `data:write`；`Track` 写操作、复选框批量操作仅 `data:write`；`HotRank`/`Live`/`Review`/`Track`/`Auction` 的加入自选按钮以 `useWatchlistToggle().canToggle`（`watchlist:write`）控制；`AlertCenter` 与 `localAlerts.scan` 以 `watchlist:write` 守卫。
+  - `/watchlist` 页面权限改为 `data:read`：自选/曾涨停/可转债页签与「添加自选」仅 `watchlist:write` 可见，viewer 默认落到「集合竞价」页签并同步地址栏；`onMounted` 仅在 `watchlist:write` 时加载自选与分组。
+  - `/track` 后端读写拆分：GET 查询 `data:read`，POST/DELETE 写操作 `data:write`；页面权限改为 `data:read`，viewer 可看池子/详情/K线但看不到刷新、补跑、入场/退出、停用、批量停用和复选框。
+  - `useWatchlistToggle` 在无 `watchlist:write` 时 `ensureLoaded` 直接返回且 `toggle` 给出明确提示，避免任何只读页面后台 403。
+- **替代方案**：继续所有页面要求登录、仅靠后端 403（界面出现可见但不可点的按钮，体验差且审计未通过）；把 `/watchlist` 整页继续限定 `watchlist:write`（viewer 无法使用竞价/美股/加密只读能力，与后端接口权限不一致）。
+- **影响**：viewer 可显式访问全部只读分析页与 `/track` 查询、`/watchlist` 的竞价/美股/加密页签；所有写按钮不再展示。后端 `TestWiringEndToEnd` 补充只读 GET 200 与写操作 403 断言。权限模型仍为 9 个权限点，角色边界不变。
+
+
+## D-039 静态资源缓存、缺失资源 404 与 Go 层 gzip
+
+- **背景**：2026-12-28 全局审查 P1-4 指出 `serveSPA` 每次请求 `fs.ReadFile`、无缓存头/ETag、所有未命中路径（含 `/assets/xxx.js`）都回退 `index.html` 返回 200；`vite.config.ts` 把 `chunkSizeWarningLimit` 调至 2000 隐藏大包告警；Nginx 已有 gzip 但 Go 单二进制直连无压缩。
+- **选择**：
+  - 启动时 `fs.WalkDir` 预读全部内嵌文件到内存，预计算内容 SHA-256 ETag 与 gzip 压缩内容；请求阶段只查 map，零文件读取。
+  - `assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable`；`index.html` 及无扩展名 SPA 回退返回 `no-cache`；均带 ETag，支持 `If-None-Match`（含弱 ETag 匹配）返回 304 与 `HEAD`。
+  - 路由规则：存在的静态文件直接返回；缺失的 `/assets/*`、`/assets` 或任何带扩展名的路径返回 404；仅无扩展名的前端路由与根路径回退 `index.html`；`/api*` 仍由 API 404 处理。
+  - Go 层对 `text/*`、JS、JSON、XML、SVG 且 >=1KB 的文件按 `Accept-Encoding: gzip` 返回预压缩内容（q=0 不压缩），`Vary: Accept-Encoding`，gzip 与原始内容使用不同 ETag。
+  - `web/vite.config.ts` 移除 `chunkSizeWarningLimit: 2000`，恢复 Vite 默认 500KB 告警。
+- **明确不做（用户要求）**：不对 ECharts 做按需异步加载（`defineAsyncComponent` + 图表类型动态 import），也不拆独立 vendor chunk；主包体积告警保留可见，后续另行评估。
+- **替代方案**：`http.FileServer` 直接托管（需要自定义 Cache-Control 与路由例外，且每次仍走文件接口）；引入第三方压缩中间件（标准库 `compress/gzip` 足够，避免额外依赖）。
+- **影响**：二进制启动内存多一份静态资源与预压缩内容（MB 级）；请求阶段更快且无压缩 CPU 开销；缺失 chunk 明确 404；发版后旧壳风险由 `index.html no-cache` 消除。
+
+
+## D-040 前端页面生命周期清理收口
+
+- **背景**：2026-12-28 全局审查 P1-5 指出 `NationalTm.vue` 两个 `setInterval` 仅任务结束才清除、`Portfolio.vue` 抽屉 `keydown` 在打开状态下卸载不会移除，且页面生命周期清理无统一约定；排查后还发现 `Watchlist` 搜索防抖、`HotRank` 行点击防抖、`Picker` 复制提示、`TradeDatePicker` blur 定时器、`DataManage` 在途请求后创建轮询、`App` 全屏监听与预警引擎监听在卸载时缺少清理。
+- **选择**：
+  - `NationalTm` 同步/修复轮询改用 `pollTask` + `AbortController`（2s 间隔、不退避），`onBeforeUnmount` abort 两个轮询并设置 `disposed`，防止卸载后在途响应回写或调用 `loadAll()`；新任务开始前 abort 上一个轮询，避免并发。
+  - `Portfolio` 抽屉 ESC 监听改由 `bindDrawerKey`/`unbindDrawerKey` 管理，`nextTick` 回调检查 `drawerOpen`/`disposed`；搜索防抖、blur 延迟、抽屉关闭延迟定时器统一记录并在 `onBeforeUnmount` 清理；异步搜索回调以 `disposed` 守卫。
+  - `Watchlist` 自选搜索防抖、`HotRank` 行点击防抖、`Picker` 复制提示、`TradeDatePicker` blur 定时器均在 `onBeforeUnmount`/`onUnmounted` 清理并禁止卸载后回写。
+  - `DataManage` 增加 `disposed` 守卫：卸载时停止 4 个轮询定时器，在途请求返回后不得再创建 interval、更新进度或触发备份下载。
+  - `localAlerts.stopAlertEngine` 移除 `storage`/`visibilitychange` 监听；`App.vue` 卸载时调用并移除全屏监听，时钟/交易日轮询原有清理保留。
+- **约束**：新页面禁止裸 `setInterval` 轮询任务；统一 `usePoll` / `pollTask` + `AbortController`，全局事件监听必须成对注册移除。
+- **替代方案**：只在 `NationalTm`/`Portfolio` 打补丁（其余同类防抖定时器与全局监听仍会泄漏）；把轮询封装进全局 store（页面级轮询无需跨页面共享，增加耦合）。
+- **影响**：离开国家队、组合、自选、热榜、选股等页面后不再有后台请求或延迟回调；前端构建通过。

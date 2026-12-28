@@ -248,7 +248,7 @@ func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.Int
 		name := s.stockName(ctx, code)
 		tr, err := s.intraday(ctx, code)
 		if err != nil {
-			return marketdata.IntradayTrend{}, "", "", apperr.New(502, 502, "分时拉取失败: "+err.Error())
+			return marketdata.IntradayTrend{}, "", "", apperr.Upstream("分时拉取失败", err)
 		}
 		return tr, code, name, nil
 	}
@@ -259,7 +259,7 @@ func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.Int
 	if len(codes) == 0 {
 		return marketdata.IntradayTrend{}, "", "", apperr.BadRequest("股票池为空，请先在『数据』页抓取全市场代码表")
 	}
-	lastErr := "无可用分时"
+	var lastErr error
 	for i, c := range codes {
 		if i >= 8 {
 			break
@@ -267,14 +267,14 @@ func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.Int
 		tr, err := s.intraday(ctx, c)
 		if err != nil || len(tr.Points) == 0 {
 			if err != nil {
-				lastErr = err.Error()
+				lastErr = err
 			}
 			continue
 		}
 		name := s.stockName(ctx, c)
 		return tr, c, name, nil
 	}
-	return marketdata.IntradayTrend{}, "", "", apperr.New(502, 502, "暂无可用的随机分时: "+lastErr)
+	return marketdata.IntradayTrend{}, "", "", apperr.Upstream("暂无可用的随机分时", lastErr)
 }
 
 // eligibleCodes 返回可做游戏对局的代码（主板/创业板、非 ST/退市），已随机打乱。

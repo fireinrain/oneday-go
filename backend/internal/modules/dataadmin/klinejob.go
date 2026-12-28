@@ -303,11 +303,8 @@ func (m *KlineJobManager) update(job *KlineJob, idx, fetched, cached int, err er
 	job.Fetched += fetched
 	job.Cached += cached
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 120 {
-			msg = msg[:120]
-		}
-		job.Failed = append(job.Failed, map[string]any{"code": job.Current, "error": msg})
+		slog.Default().Error("全市场日线补全写入失败", "job_id", job.JobID, "code", job.Current, "error", err)
+		job.Failed = append(job.Failed, map[string]any{"code": job.Current, "error": "日线写入失败，请稍后重试"})
 		job.FailedCount++
 	}
 }

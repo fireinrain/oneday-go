@@ -70,6 +70,9 @@ allow_legacy_token = false
 login_max_fails = 5
 login_ip_max_fails = 20
 login_window_sec = 900
+# 会话 Cookie 强制 Secure（默认 false；请求为 HTTPS 或反向代理传 X-Forwarded-Proto: https 时自动启用）。
+# 若 TLS 在代理终止且未传该头，生产环境应设为 true。
+cookie_secure = false
 
 [tasks]
 # 后台任务池：固定 Worker + 有界队列；队列满返回 429，关闭后返回 503。

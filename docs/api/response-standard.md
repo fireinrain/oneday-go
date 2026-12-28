@@ -22,12 +22,13 @@
 ## 失败
 
 ```json
-{ "code": 404, "message": "资源不存在", "data": null }
+{ "code": 502, "message": "指数日K暂不可用", "data": null, "request_id": "req-123" }
 ```
 
 - `code`：业务错误码；当前沿用原系统约定，默认等于 HTTP 状态码，成功为 0。
 - `message`：可安全展示的中文提示。
 - `data`：失败时恒为 `null`。
+- `request_id`：失败响应附带，取自 `X-Request-ID`；用于对照服务端日志排查，成功响应省略。
 - HTTP 状态码与 `code` 同时表达错误类别；不得只返回 200。
 
 ## 错误类别
@@ -48,8 +49,10 @@
 
 ## 安全约束
 
-- 不返回 SQL、堆栈、文件路径、密钥或第三方原始错误。
-- 内部错误必须写结构化日志（含 request_id），客户端只看到通用消息。
+- 不返回 SQL、堆栈、文件路径、密钥、上游 URL 或第三方原始错误。
+- 内部错误必须写结构化日志（含 request_id），客户端只看到稳定文案与 `request_id`。
+- 第三方/上游故障统一用 `apperr.Upstream("稳定中文文案", err)`（502）或 `apperr.ServiceUnavailable(...)`（503）；原始 `err` 仅保存在 `apperr.Error.Err` 中供日志记录。
+- 异步任务状态、降级回退字段（如 `error` / `warnings`）遵循同一规则：只返回稳定文案，原始错误写日志；任务状态由 `tasks.publicTaskError` 兜底。
 - 认证与授权必须在后端执行，前端隐藏按钮不构成权限控制。
 
 ## 实现位置

@@ -616,6 +616,7 @@ onMounted(async () => {
               第 {{ it.times }} 次
             </span>
             <button
+              v-if="wl.canToggle.value"
               class="ghost wl-mini"
               :class="{ on: wl.isAdded(it.code) }"
               :disabled="wl.isPending(it.code)"
@@ -714,6 +715,7 @@ onMounted(async () => {
               <td class="muted">{{ it.sector || '-' }}</td>
               <td>
                 <button
+                  v-if="wl.canToggle.value"
                   class="ghost wl-mini"
                   :class="{ on: wl.isAdded(it.code) }"
                   :disabled="wl.isPending(it.code)"

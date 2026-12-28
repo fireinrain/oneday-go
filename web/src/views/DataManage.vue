@@ -3,7 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, type AdminBackfill, type BackupJobState, type DataStatus, type FetchJobState, type PurgeBeijingResult } from '../api'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import UserManage from '../components/UserManage.vue'
-import { isSuperAdmin } from '../auth'
+import { can } from '../auth'
+
+const canWrite = computed(() => can('data:write'))
 
 type DataTab = 'ops' | 'users'
 const activeTab = ref<DataTab>('ops')
@@ -28,6 +30,8 @@ const dlEta = ref(-1)   // 秒，-1 表示还没测出速度
 let backupPollTimer: ReturnType<typeof setInterval> | null = null
 
 const backupBusy = computed(() => backupPhase.value !== 'idle')
+// 页面卸载后，在途请求/定时器回调不得再创建新的轮询或触发下载。
+let disposed = false
 // 清理北交所：物理删除，不可恢复，仅超级管理员可见。
 const purgeBusy = ref(false)
 const purgeMsg = ref('')
@@ -127,12 +131,14 @@ async function backupDatabase() {
   stopBackupPoll()
   try {
     const r = await api.backupStart()
+    if (disposed) return
     const tid: string = r.task_id
     backupTaskId.value = tid
     // 轮询进度，完成后直接触发下载
     backupPollTimer = setInterval(async () => {
       try {
         const s = await api.backupPoll(tid)
+        if (disposed) return
         backupProgress.value = s.progress ?? 0
         if (!s.finished) return
         stopBackupPoll()
@@ -151,6 +157,7 @@ async function backupDatabase() {
         backupResult.value = { raw: s.raw_size ?? 0, zip: s.zip_size ?? 0 }
         await downloadBackup(tid, s.stamp, s.zip_size)
       } catch (e: any) {
+        if (disposed) return
         stopBackupPoll()
         backupTaskId.value = null
         backupMsg.value = '进度查询失败：' + (e?.message || '请刷新页面确认状态')
@@ -211,9 +218,11 @@ async function runDaily(lightOnly: boolean) {
   stopDailyPoll()
   try {
     const r = await api.backfillDailyRun(lightOnly)
+    if (disposed) return
     dailyPoll = setInterval(async () => {
       try {
         const st = await api.backfillDailyTask(r.task_id)
+        if (disposed) return
         if (st.status === 'running' || st.status === 'queued') return
         stopDailyPoll()
         dailyRun.value = false
@@ -225,6 +234,7 @@ async function runDaily(lightOnly: boolean) {
             : `日更补跑完成：${res ?? '未知'}`
         loadStatus()
       } catch (e: any) {
+        if (disposed) return
         stopDailyPoll()
         dailyRun.value = false
         dailyMsg.value = '轮询失败：' + (e?.message)
@@ -249,15 +259,18 @@ function stopBfPoll() {
 }
 
 function startBfPoll() {
-  if (bfTimer) return
+  if (disposed || bfTimer) return
   bfTimer = setInterval(async () => {
     try {
-      bfStatus.value = await api.backfillStatus()
+      const st = await api.backfillStatus()
+      if (disposed) return
+      bfStatus.value = st
       if (!bfStatus.value.on && !bfStatus.value.running.on) {
         stopBfPoll()
         bfMsg.value = '回补已结束（开关已自动关闭）'
       }
     } catch (e: any) {
+      if (disposed) return
       // 轮询断了要让用户知道进度已不可信，而不是进度条静静停住。
       stopBfPoll()
       bfMsg.value = '回补进度查询失败，已停止轮询：' + (e?.message)
@@ -269,6 +282,7 @@ async function loadBfStatus() {
   try {
     const prev = bfStatus.value?.coverage ?? null
     const r = await api.backfillStatus()
+    if (disposed) return
     // 便宜档不返回覆盖度，别把之前加载好的覆盖度冲掉
     bfStatus.value = { ...r, coverage: r.coverage ?? prev }
     if (bfStatus.value.on || bfStatus.value.running.on) startBfPoll()
@@ -435,10 +449,12 @@ async function loadStatus() {
 onMounted(() => {
   defaultRange()
   loadStatus()
-  loadBfStatus()
+  // /api/admin/backfill/status 需要 data:write；只读账号不发起注定 403 的请求。
+  if (canWrite.value) loadBfStatus()
 })
 
 onUnmounted(() => {
+  disposed = true
   stopPoll()
   stopBfPoll()
   stopDailyPoll()
@@ -455,6 +471,7 @@ async function fetchData() {
   job.value = null
   try {
     const r = await api.fetchJobStart(start.value, end.value)
+    if (disposed) return
     if (!r.job_id || !r.requested) {
       msg.value = '该区间无需抓取（可能为空或已全部缓存）'
       busy.value = false
@@ -462,10 +479,12 @@ async function fetchData() {
     }
     const jid: string = r.job_id
     const initState = await api.fetchJobPoll(jid)
+    if (disposed) return
     job.value = initState
     pollTimer = setInterval(async () => {
       try {
         const s = await api.fetchJobPoll(jid)
+        if (disposed) return
         job.value = s
         if (s.finished) {
           stopPoll()
@@ -476,6 +495,7 @@ async function fetchData() {
           await loadStatus()
         }
       } catch {
+        if (disposed) return
         stopPoll()
         msg.value = '进度查询失败，请刷新状态确认'
         busy.value = false
@@ -557,10 +577,14 @@ const dbSizeNote = computed(() => {
 
     <div class="dm-tabs">
       <button class="dm-tab" :class="{ active: activeTab === 'ops' }" @click="activeTab = 'ops'">数据运维</button>
-      <button v-if="isSuperAdmin" class="dm-tab" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">用户管理</button>
+      <button v-if="can('user:manage')" class="dm-tab" :class="{ active: activeTab === 'users' }" @click="activeTab = 'users'">用户管理</button>
     </div>
 
     <div v-show="activeTab === 'ops'">
+    <div v-if="!canWrite" class="panel mb16 muted">
+      只读模式：当前账号缺少数据写入权限（data:write），仅可查看本地状态；抓取、日更、K线回补和资金导入需管理员账号操作。
+    </div>
+    <template v-if="canWrite">
     <div class="panel mb16">
       <h3>抓取行情</h3>
       <div class="toolbar align-end" style="margin-bottom: 0">
@@ -697,11 +721,12 @@ const dbSizeNote = computed(() => {
       </div>
       <div v-if="ffImportMsg" class="mt16" :class="ffImportMsg.includes('失败') ? 'up' : 'accent'">{{ ffImportMsg }}</div>
     </div>
+    </template>
 
     <div class="panel mb16">
       <div class="dm-panel-head">
         <h3>本地状态</h3>
-        <div v-if="isSuperAdmin" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+        <div v-if="can('user:manage')" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
           <button class="ghost" :disabled="backupBusy || purgeBusy" @click="backupDatabase">
             {{ backupPhase === 'packing' ? '备份中…' : backupPhase === 'downloading' ? '下载中…' : '数据备份' }}
           </button>
@@ -784,7 +809,7 @@ const dbSizeNote = computed(() => {
     </div>
 
     <div v-if="activeTab === 'users'">
-      <UserManage v-if="isSuperAdmin" />
+      <UserManage v-if="can('user:manage')" />
     </div>
   </div>
 </template>

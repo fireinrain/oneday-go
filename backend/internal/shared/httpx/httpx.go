@@ -19,9 +19,10 @@ import (
 
 // Envelope 是统一响应信封。
 type Envelope struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Data    any    `json:"data"`
+	Code      int    `json:"code"`
+	Message   string `json:"message"`
+	Data      any    `json:"data"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // Success 返回成功信封。
@@ -41,12 +42,12 @@ func Created(c *echo.Context, data any) error {
 
 // Fail 返回错误信封，状态码同时作为业务错误码。
 func Fail(c *echo.Context, status int, message string) error {
-	return c.JSON(status, Envelope{Code: status, Message: message, Data: nil})
+	return c.JSON(status, Envelope{Code: status, Message: message, Data: nil, RequestID: requestID(c)})
 }
 
 // FailCode 返回指定业务错误码的错误信封。
 func FailCode(c *echo.Context, status, code int, message string) error {
-	return c.JSON(status, Envelope{Code: code, Message: message, Data: nil})
+	return c.JSON(status, Envelope{Code: code, Message: message, Data: nil, RequestID: requestID(c)})
 }
 
 // ErrorHandler 把内部错误转换为稳定、统一的对外响应。
@@ -79,9 +80,20 @@ func (h *ErrorHandler) Handle(c *echo.Context, err error) {
 	if errors.As(err, &sc) {
 		status := sc.StatusCode()
 		msg := statusMessage(status)
-		var he *echo.HTTPError
-		if errors.As(err, &he) && he.Message != "" {
-			msg = he.Message
+		// 4xx 允许 Echo/处理器提供的安全消息；5xx 一律使用稳定文案，
+		// 避免把底层错误文本经 HTTPError.Message 带给客户端。
+		if status < 500 {
+			var he *echo.HTTPError
+			if errors.As(err, &he) && he.Message != "" {
+				msg = he.Message
+			}
+		} else if h.Log != nil {
+			h.Log.Error("请求失败",
+				"method", req.Method,
+				"path", req.URL.Path,
+				"request_id", requestID(c),
+				"error", err,
+			)
 		}
 		h.writeFail(c, status, status, msg)
 		return
@@ -133,10 +145,16 @@ func statusMessage(status int) string {
 		return "参数校验失败"
 	case http.StatusTooManyRequests:
 		return "请求过于频繁"
+	case http.StatusInternalServerError:
+		return "服务器内部错误"
+	case http.StatusBadGateway:
+		return "外部数据源暂不可用"
 	case http.StatusServiceUnavailable:
 		return "服务暂不可用"
+	case http.StatusGatewayTimeout:
+		return "上游响应超时"
 	default:
-		return http.StatusText(status)
+		return "请求失败"
 	}
 }
 

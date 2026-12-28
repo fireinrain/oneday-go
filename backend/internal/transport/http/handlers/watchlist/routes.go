@@ -5,8 +5,9 @@ import (
 )
 
 // Register 注册自选观察路由到 /api 分组。
-func Register(g *echo.Group, h *Handler) {
-	w := g.Group("/watchlist")
+// 调用方需传入权限中间件（如 watchlist:write）；整组路由（含读取）都受其保护。
+func Register(g *echo.Group, h *Handler, mw ...echo.MiddlewareFunc) {
+	w := g.Group("/watchlist", mw...)
 	w.GET("", h.List)
 	w.POST("", h.Add)
 	w.POST("/import", h.Import)

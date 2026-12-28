@@ -118,7 +118,7 @@ func (s *Service) Intraday(ctx context.Context, code string) (map[string]any, er
 		if errors.Is(err, marketdata.ErrNoData) {
 			return nil, apperr.New(502, 502, "分时数据为空: "+code+" (非交易日或接口无返回)")
 		}
-		return nil, apperr.New(502, 502, "分时拉取失败: "+err.Error())
+		return nil, apperr.Upstream("分时拉取失败", err)
 	}
 	tr := res.Trend
 	points := make([]map[string]any, 0, len(tr.Points))

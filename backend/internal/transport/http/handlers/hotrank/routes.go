@@ -5,9 +5,9 @@ import (
 )
 
 // Register 注册热榜路由到 /api 分组。
-// captureMiddleware 只作用于写操作 /capture（原接口无鉴权，见 D-015）。
-func Register(g *echo.Group, h *Handler, captureMiddleware ...echo.MiddlewareFunc) {
-	hr := g.Group("/hot-rank")
+// readMiddleware 作用于只读接口（data:read）；captureMiddleware 只作用于写操作 /capture。
+func Register(g *echo.Group, h *Handler, readMiddleware []echo.MiddlewareFunc, captureMiddleware ...echo.MiddlewareFunc) {
+	hr := g.Group("/hot-rank", readMiddleware...)
 	hr.GET("/live", h.Live)
 	hr.GET("/intraday", h.Intraday)
 	hr.POST("/capture", h.Capture, captureMiddleware...)

@@ -77,11 +77,8 @@ func (s *Service) EnsureSnapshot(ctx context.Context, date string) (map[string]a
 	}
 	rows, err := s.snapshotSource(ctx)
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 120 {
-			msg = msg[:120]
-		}
-		return map[string]any{"date": date, "status": "failed", "count": 0, "error": msg}, nil
+		slog.Default().Error("全市场快照抓取失败", "date", date, "error", err)
+		return map[string]any{"date": date, "status": "failed", "count": 0, "error": "全市场快照抓取失败，请稍后重试"}, nil
 	}
 	if len(rows) == 0 {
 		return map[string]any{"date": date, "status": "empty", "count": 0}, nil
@@ -231,11 +228,8 @@ func (s *Service) Today(ctx context.Context) (map[string]any, error) {
 	}
 	res, err := s.poolFetch(ctx, d)
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 120 {
-			msg = msg[:120]
-		}
-		return map[string]any{"date": d, "status": "failed", "fetched": false, "error": msg}, nil
+		slog.Default().Error("三池数据抓取失败", "date", d, "error", err)
+		return map[string]any{"date": d, "status": "failed", "fetched": false, "error": "行情数据抓取失败，请稍后重试"}, nil
 	}
 	s.EnrichLimitUpReasons(ctx, d)                      // 财联社涨停原因（仅当天，尽力而为）
 	if _, err := s.EnsureSnapshot(ctx, d); err != nil { // 尽力而为，失败不阻断

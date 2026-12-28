@@ -46,7 +46,12 @@ type Config struct {
 	LoginMaxFails   int
 	LoginIPMaxFails int
 	LoginWindow     time.Duration
+	// CookieSecure 强制会话 Cookie 带 Secure（TLS 请求/代理头可自动启用）。
+	CookieSecure bool
 }
+
+// CookieSecure 返回是否强制会话 Cookie 使用 Secure 属性。
+func (s *Service) CookieSecure() bool { return s != nil && s.cfg.CookieSecure }
 
 // principalCacheTTL 是 token→主体 的短缓存时长；用户/会话的任何变更都会清空缓存。
 const principalCacheTTL = 30 * time.Second
@@ -151,6 +156,27 @@ func (s *Service) Init(ctx context.Context) error {
 		return apperr.Internal(err)
 	}
 	return nil
+}
+
+// DefaultAdminPasswordInUse 检查是否存在启用中的超级管理员仍在使用默认密码。
+// 仅用于启动时告警，不阻断启动；通过实际密码哈希校验，避免管理员已改密后误报。
+func (s *Service) DefaultAdminPasswordInUse(ctx context.Context) (bool, error) {
+	users, err := s.repo.ListUsers(ctx)
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	for _, u := range users {
+		if u.Role != "super_admin" {
+			continue
+		}
+		if u.Status != "" && u.Status != "active" {
+			continue
+		}
+		if VerifyPassword(DefaultAdminPassword, u.PasswordHash) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Login 校验账号密码并创建会话。

@@ -3,6 +3,7 @@ package nationaltm
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -131,10 +132,8 @@ func (m *NTJobManager) Start(kind, mode string, fn func(context.Context) (any, e
 		finished := m.now().In(timeutil.CN).Format(time.RFC3339)
 		job.FinishedAt = &finished
 		if err != nil {
-			msg := err.Error()
-			if len(msg) > 500 {
-				msg = msg[:500]
-			}
+			slog.Default().Error("国家队后台任务失败", "job_id", job.JobID, "kind", job.Kind, "error", err)
+			msg := "后台任务执行失败，请稍后重试"
 			job.Error = &msg
 			job.Status = "error"
 			return

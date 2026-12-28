@@ -15,7 +15,7 @@ import EChart from '../components/EChart.vue'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
-import { isAdmin } from '../auth'
+import { can } from '../auth'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
 import { useLatest } from '../composables/useLatest'
@@ -793,7 +793,7 @@ yAxis: [
           <button class="ghost" :class="{ on: biz === 'industry' }" @click="biz = 'industry'" style="padding: 2px 8px">行业板块</button>
           <button class="ghost" :class="{ on: biz === 'concept' }" @click="biz = 'concept'" style="padding: 2px 8px">概念板块</button>
         </div>
-        <button v-if="isAdmin" class="ghost" @click="fetchNow" :disabled="fetching"><span v-if="fetching" class="spin" />抓取最新</button>
+        <button v-if="can('data:write')" class="ghost" @click="fetchNow" :disabled="fetching"><span v-if="fetching" class="spin" />抓取最新</button>
       </div>
     </div>
 

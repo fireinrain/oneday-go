@@ -66,8 +66,33 @@ func TestSubmitError(t *testing.T) {
 		t.Fatal(err)
 	}
 	task, _ := m.Get(id)
-	if task.Status != StatusError || task.Error == nil || *task.Error != "boom" {
+	if task.Status != StatusError || task.Error == nil || *task.Error != "任务执行失败，请稍后重试" {
 		t.Fatalf("task = %+v", task)
+	}
+}
+
+func TestTaskStatusHidesRawErrorDetails(t *testing.T) {
+	m := newTestManager(t, DefaultConfig())
+	id, err := m.Submit(context.Background(), SubmitOptions{Kind: "test"}, func(context.Context) (any, error) {
+		return nil, errors.New(`open /var/lib/oneday/stock.db: permission denied; dsn=postgres://root:secret@db:5432/prod`)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := m.Get(id)
+	if task.Status != StatusError || task.Error == nil {
+		t.Fatalf("task = %+v", task)
+	}
+	if *task.Error != "任务执行失败，请稍后重试" {
+		t.Fatalf("task error = %q", *task.Error)
+	}
+	for _, leaked := range []string{"/var/lib", "postgres://", "secret", "permission denied"} {
+		if strings.Contains(*task.Error, leaked) {
+			t.Fatalf("task error leaked %q: %s", leaked, *task.Error)
+		}
 	}
 }
 

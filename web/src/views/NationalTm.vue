@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   api, type NtOverview, type NtPositionRow, type NtHolderRank,
   type NtDetail, type NtGroup, type NtSyncJob,
@@ -7,8 +7,9 @@ import {
   type NtConfidenceLevel, type NtHolderPortfolio,
 } from '../api'
 import EChart from '../components/EChart.vue'
-import { isAdmin } from '../auth'
+import { can } from '../auth'
 import { usePalette } from '../theme'
+import { pollTask } from '../composables/useTaskPoll'
 import { limitUpOf, plainCode } from '../utils/limitUp'
 
 // ── 状态 ──────────────────────────────────────────────────────────────────────
@@ -347,49 +348,86 @@ async function triggerReanalyze() {
   }
 }
 
-let _syncPollTimer: ReturnType<typeof setInterval> | null = null
-let _repairPollTimer: ReturnType<typeof setInterval> | null = null
+// 任务轮询统一走 pollTask：内置超时/串行等待/AbortSignal 取消，不再用裸 setInterval
+// （裸定时器在页面卸载后不会停，且接口慢时会叠出并发请求）。
+let syncPollAc: AbortController | null = null
+let repairPollAc: AbortController | null = null
+let disposed = false
+
+function stopSyncPoll() {
+  if (syncPollAc) {
+    syncPollAc.abort()
+    syncPollAc = null
+  }
+}
+
+function stopRepairPoll() {
+  if (repairPollAc) {
+    repairPollAc.abort()
+    repairPollAc = null
+  }
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  stopSyncPoll()
+  stopRepairPoll()
+})
 
 function pollSync(jobId: string) {
-  if (_syncPollTimer) clearInterval(_syncPollTimer)
-  _syncPollTimer = setInterval(async () => {
+  if (disposed) return
+  stopSyncPoll()
+  const ac = new AbortController()
+  syncPollAc = ac
+  void (async () => {
     try {
-      const res = await api.ntSyncStatus(jobId)
+      const res = await pollTask(
+        () => api.ntSyncStatus(jobId),
+        (j) => j.status === 'done' || j.status === 'error',
+        (j) => j,
+        { interval: 2000, backoff: 1, signal: ac.signal },
+      )
+      // 被新任务/卸载中断时不要再写状态或触发刷新。
+      if (ac.signal.aborted || disposed) return
       syncJob.value = res
-      if (res.status === 'done' || res.status === 'error') {
-        if (_syncPollTimer) clearInterval(_syncPollTimer)
-        _syncPollTimer = null
-        if (res.status === 'done') {
-          await loadAll()
-          await loadRepairStatus()
-        }
+      if (res.status === 'done') {
+        await loadAll()
+        if (!ac.signal.aborted && !disposed) await loadRepairStatus()
       }
     } catch {
-      if (_syncPollTimer) clearInterval(_syncPollTimer)
-      _syncPollTimer = null
+      // 轮询失败与旧行为一致：停止继续请求并保留当前任务状态；
+      // AbortError 是取代/卸载，不是失败，安静收尾。
+    } finally {
+      if (syncPollAc === ac) syncPollAc = null
     }
-  }, 2000)
+  })()
 }
 
 function pollRepair(jobId: string) {
-  if (_repairPollTimer) clearInterval(_repairPollTimer)
-  _repairPollTimer = setInterval(async () => {
+  if (disposed) return
+  stopRepairPoll()
+  const ac = new AbortController()
+  repairPollAc = ac
+  void (async () => {
     try {
-      const res = await api.ntSyncStatus(jobId)
+      const res = await pollTask(
+        () => api.ntSyncStatus(jobId),
+        (j) => j.status === 'done' || j.status === 'error',
+        (j) => j,
+        { interval: 2000, backoff: 1, signal: ac.signal },
+      )
+      if (ac.signal.aborted || disposed) return
       repairJob.value = res
-      if (res.status === 'done' || res.status === 'error') {
-        if (_repairPollTimer) clearInterval(_repairPollTimer)
-        _repairPollTimer = null
-        if (res.status === 'done') {
-          await loadRepairStatus()
-          await loadAll()
-        }
+      if (res.status === 'done') {
+        await loadRepairStatus()
+        if (!ac.signal.aborted && !disposed) await loadAll()
       }
     } catch {
-      if (_repairPollTimer) clearInterval(_repairPollTimer)
-      _repairPollTimer = null
+      // 同 pollSync：失败时停止轮询，不往已卸载页面写错误。
+    } finally {
+      if (repairPollAc === ac) repairPollAc = null
     }
-  }, 2000)
+  })()
 }
 
 async function loadAll() {
@@ -822,11 +860,13 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
         </div>
         <!-- 操作 -->
         <div class="filter-actions">
-          <button class="ghost sm" :disabled="syncing" @click="triggerSync(false)">🔄 全量同步</button>
-          <button class="ghost sm" :disabled="syncing" @click="triggerSync(true)">⚡ 增量同步</button>
-          <button class="ghost sm" :disabled="syncing" @click="triggerReanalyze()" title="基于库内现有数据重建持仓分析，不抓网；可修复口径变更后遗留的「近期估算」成本快照">🔁 重算分析</button>
-          <button class="ghost sm" :disabled="syncing" @click="triggerHistoryTrace(false)">🏺 持仓考古</button>
-          <button class="ghost sm" :disabled="repairing" @click="triggerRepair()">🔧 自动修复</button>
+          <template v-if="can('data:write')">
+            <button class="ghost sm" :disabled="syncing" @click="triggerSync(false)">🔄 全量同步</button>
+            <button class="ghost sm" :disabled="syncing" @click="triggerSync(true)">⚡ 增量同步</button>
+            <button class="ghost sm" :disabled="syncing" @click="triggerReanalyze()" title="基于库内现有数据重建持仓分析，不抓网；可修复口径变更后遗留的「近期估算」成本快照">🔁 重算分析</button>
+            <button class="ghost sm" :disabled="syncing" @click="triggerHistoryTrace(false)">🏺 持仓考古</button>
+            <button class="ghost sm" :disabled="repairing" @click="triggerRepair()">🔧 自动修复</button>
+          </template>
           <button class="ghost sm" @click="loadAll">↻ 刷新</button>
         </div>
       </div>
@@ -864,7 +904,8 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
 
       <div v-if="loading" class="loading">加载中…</div>
       <div v-else-if="!positions.length" class="empty-state">
-        暂无数据，请点击「全量同步」抓取东方财富股东数据。
+        <template v-if="can('data:write')">暂无数据，请点击「全量同步」抓取东方财富股东数据。</template>
+        <template v-else>暂无数据（当前账号为只读权限，同步/修复类操作需 data:write）。</template>
       </div>
       <table v-else class="data-table">
         <thead>

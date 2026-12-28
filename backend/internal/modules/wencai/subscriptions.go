@@ -231,18 +231,15 @@ func friendlyErrMessage(err error) string {
 	if err == nil {
 		return ""
 	}
-	if ae, ok := apperr.As(err); ok {
-		return ae.Message
-	}
-	return err.Error()
+	return apperr.PublicMessage(err, "问财数据源暂不可用，请稍后重试")
 }
 
-// ListSubscriptions 返回当前用户的策略订阅。
-func (s *Service) ListSubscriptions(ctx context.Context, userID int64) ([]Subscription, error) {
+// ListSubscriptions 返回全局策略订阅（系统为个人使用，不按用户隔离）。
+func (s *Service) ListSubscriptions(ctx context.Context) ([]Subscription, error) {
 	if err := s.requireStore(); err != nil {
 		return nil, err
 	}
-	rows, err := s.store.ListWencaiSubscriptions(ctx, userID)
+	rows, err := s.store.ListWencaiSubscriptions(ctx)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -257,7 +254,7 @@ func (s *Service) ListSubscriptions(ctx context.Context, userID int64) ([]Subscr
 }
 
 // CreateSubscription 创建一个策略订阅：校验问句、试查结果集大小（过大直接拒绝并提示）。
-func (s *Service) CreateSubscription(ctx context.Context, userID int64, in SubscriptionInput) (SubscriptionSaveResult, error) {
+func (s *Service) CreateSubscription(ctx context.Context, in SubscriptionInput) (SubscriptionSaveResult, error) {
 	if err := s.requireStore(); err != nil {
 		return SubscriptionSaveResult{}, err
 	}
@@ -270,14 +267,14 @@ func (s *Service) CreateSubscription(ctx context.Context, userID int64, in Subsc
 		return SubscriptionSaveResult{}, err
 	}
 	hash := questionHash(req.Question, req.QueryType)
-	existing, err := s.store.GetWencaiSubscriptionByHash(ctx, userID, hash)
+	existing, err := s.store.GetWencaiSubscriptionByHash(ctx, hash)
 	if err != nil {
 		return SubscriptionSaveResult{}, apperr.Internal(err)
 	}
 	if existing != nil {
-		return SubscriptionSaveResult{}, apperr.Conflict("你已订阅过该问句，可在策略订阅列表中查看或暂停")
+		return SubscriptionSaveResult{}, apperr.Conflict("该问句已被订阅，可在策略订阅列表中查看或暂停")
 	}
-	all, err := s.store.ListWencaiSubscriptions(ctx, userID)
+	all, err := s.store.ListWencaiSubscriptions(ctx)
 	if err != nil {
 		return SubscriptionSaveResult{}, apperr.Internal(err)
 	}
@@ -294,7 +291,7 @@ func (s *Service) CreateSubscription(ctx context.Context, userID int64, in Subsc
 	}
 	now := s.nowText()
 	saved, err := s.store.CreateWencaiSubscription(ctx, store.WencaiSubscription{
-		UserID: userID, Name: name, Question: req.Question, QueryType: req.QueryType,
+		Name: name, Question: req.Question, QueryType: req.QueryType,
 		QuestionHash: hash, Enabled: enabled, CreatedAt: now, UpdatedAt: now,
 	})
 	if err != nil {
@@ -303,7 +300,7 @@ func (s *Service) CreateSubscription(ctx context.Context, userID int64, in Subsc
 	return SubscriptionSaveResult{Item: subscriptionView(saved), Warning: warning}, nil
 }
 
-func (s *Service) ownedSubscription(ctx context.Context, userID, id int64) (*store.WencaiSubscription, error) {
+func (s *Service) ownedSubscription(ctx context.Context, id int64) (*store.WencaiSubscription, error) {
 	if err := s.requireStore(); err != nil {
 		return nil, err
 	}
@@ -314,15 +311,15 @@ func (s *Service) ownedSubscription(ctx context.Context, userID, id int64) (*sto
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	if sub == nil || sub.UserID != userID || isExcludedQuestion(sub.Question) || isExcludedQuestion(sub.Name) {
+	if sub == nil || isExcludedQuestion(sub.Question) || isExcludedQuestion(sub.Name) {
 		return nil, apperr.NotFound("策略订阅不存在或已被删除")
 	}
 	return sub, nil
 }
 
 // UpdateSubscription 修改订阅名称/启停/问句；问句变更时重新试查并校验结果规模。
-func (s *Service) UpdateSubscription(ctx context.Context, userID, id int64, in SubscriptionUpdate) (SubscriptionSaveResult, error) {
-	sub, err := s.ownedSubscription(ctx, userID, id)
+func (s *Service) UpdateSubscription(ctx context.Context, id int64, in SubscriptionUpdate) (SubscriptionSaveResult, error) {
+	sub, err := s.ownedSubscription(ctx, id)
 	if err != nil {
 		return SubscriptionSaveResult{}, err
 	}
@@ -357,12 +354,12 @@ func (s *Service) UpdateSubscription(ctx context.Context, userID, id int64, in S
 	changed := hash != sub.QuestionHash
 	warning := ""
 	if changed {
-		dup, err := s.store.GetWencaiSubscriptionByHash(ctx, userID, hash)
+		dup, err := s.store.GetWencaiSubscriptionByHash(ctx, hash)
 		if err != nil {
 			return SubscriptionSaveResult{}, apperr.Internal(err)
 		}
 		if dup != nil && dup.ID != sub.ID {
-			return SubscriptionSaveResult{}, apperr.Conflict("你已订阅过该问句，可在策略订阅列表中查看或暂停")
+			return SubscriptionSaveResult{}, apperr.Conflict("该问句已被订阅，可在策略订阅列表中查看或暂停")
 		}
 		warning, err = s.probeForSubscription(ctx, newQuestion, newType)
 		if err != nil {
@@ -391,9 +388,9 @@ func (s *Service) UpdateSubscription(ctx context.Context, userID, id int64, in S
 	return SubscriptionSaveResult{Item: subscriptionView(*fresh), Warning: warning}, nil
 }
 
-// DeleteSubscription 删除当前用户的一个策略订阅及其历史运行/入选记录。
-func (s *Service) DeleteSubscription(ctx context.Context, userID, id int64) error {
-	if _, err := s.ownedSubscription(ctx, userID, id); err != nil {
+// DeleteSubscription 删除一个策略订阅及其历史运行/入选记录。
+func (s *Service) DeleteSubscription(ctx context.Context, id int64) error {
+	if _, err := s.ownedSubscription(ctx, id); err != nil {
 		return err
 	}
 	ok, err := s.store.DeleteWencaiSubscription(ctx, id)
@@ -536,8 +533,8 @@ func (s *Service) manualTradeDate(ctx context.Context, now time.Time) string {
 }
 
 // RunSubscriptionNow 手动立即运行一次订阅（不受收盘窗口限制，并强制刷新上游）。
-func (s *Service) RunSubscriptionNow(ctx context.Context, userID, id int64) (Run, error) {
-	sub, err := s.ownedSubscription(ctx, userID, id)
+func (s *Service) RunSubscriptionNow(ctx context.Context, id int64) (Run, error) {
+	sub, err := s.ownedSubscription(ctx, id)
 	if err != nil {
 		return Run{}, err
 	}

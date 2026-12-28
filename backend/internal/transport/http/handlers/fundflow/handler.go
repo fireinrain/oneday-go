@@ -2,6 +2,7 @@ package fundflow
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -241,7 +242,8 @@ func (h *Handler) RealtimeFlow(c *echo.Context) error {
 		if h.cache != nil {
 			var stale map[string]any
 			if h.cache.GetJSON(ctx, key, &stale) {
-				stale["error"] = "数据源暂不可用，已回退缓存：" + err.Error()
+				slog.Default().Warn("资金流数据源不可用，已回退缓存", "error", err)
+				stale["error"] = "数据源暂不可用，已回退缓存"
 				stale["market_status"] = status
 				return httpx.Success(c, stale)
 			}

@@ -7,6 +7,7 @@ package report
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -253,8 +254,8 @@ func (s *Service) scan(ctx context.Context) ([]row, string, error) {
 		if base != "" {
 			return []row{}, "local", nil
 		}
-		return nil, "", apperr.New(503, 503,
-			"本地 stock-report 目录不存在且 GitHub API 获取失败："+err.Error())
+		slog.Default().Warn("股票报告获取失败", "error", err)
+		return nil, "", apperr.ServiceUnavailable("本地 stock-report 目录不存在且 GitHub API 获取失败", err)
 	}
 	return rows, "github", nil
 }
@@ -456,7 +457,7 @@ func (s *Service) Content(ctx context.Context, date, name string) (map[string]an
 		}
 		content, err = s.gh.Content(ctx, found.path)
 		if err != nil {
-			return nil, apperr.New(502, 502, err.Error())
+			return nil, apperr.Upstream("报告内容获取失败", err)
 		}
 		kind, kindLabel = found.Kind, found.KindLabel
 		mtime = s.now()

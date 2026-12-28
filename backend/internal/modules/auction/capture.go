@@ -116,11 +116,8 @@ func NewTencentSpotSource(
 				defer func() { <-sem }()
 				raw, err := batch(ctx, b)
 				if err != nil {
-					msg := err.Error()
-					if len(msg) > 60 {
-						msg = msg[:60]
-					}
-					results[i] = result{errMsg: msg}
+					slog.Default().Warn("竞价行情批次抓取失败", "batch_start", i*chunk, "error", err)
+					results[i] = result{errMsg: "行情批次抓取失败"}
 					return
 				}
 				rows := make([]map[string]any, 0, len(raw))
@@ -271,7 +268,7 @@ func (s *Service) Capture(ctx context.Context, date string, force bool) (map[str
 	}
 	raw, dead, total, err := s.spot(ctx)
 	if err != nil {
-		return nil, apperr.New(502, 502, "竞价行情抓取失败: "+err.Error())
+		return nil, apperr.Upstream("竞价行情抓取失败", err)
 	}
 	kept, stale, outside := FilterKept(raw, d, quoteWindowLow, quoteWindowHigh)
 

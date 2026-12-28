@@ -2,6 +2,7 @@ package strategy
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
@@ -297,7 +298,8 @@ func (s *Service) ReconcileOrphans(ctx context.Context, today string, maxAge int
 	for _, d := range dates {
 		res, err := s.RunDate(ctx, d, nil, false)
 		if err != nil {
-			detail = append(detail, map[string]any{"date": d, "error": err.Error()})
+			slog.Default().Error("策略表现兜底重算失败", "date", d, "error", err)
+			detail = append(detail, map[string]any{"date": d, "error": "该日期重算失败，请稍后重试"})
 			continue
 		}
 		detail = append(detail, res)

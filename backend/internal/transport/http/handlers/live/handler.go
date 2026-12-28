@@ -30,7 +30,7 @@ func NewHandler(svc *live.Service) *Handler {
 func (h *Handler) THSChanges(c *echo.Context) error {
 	items, err := h.svc.THSChanges(c.Request().Context())
 	if err != nil {
-		return apperr.Unavailable("同花顺数据源不可用: " + err.Error())
+		return apperr.ServiceUnavailable("同花顺数据源暂不可用", err)
 	}
 	return httpx.Success(c, map[string]any{
 		"source": "ths",
@@ -52,7 +52,7 @@ func (h *Handler) THSPopularity(c *echo.Context) error {
 	}
 	items, err := h.svc.THSPopularity(c.Request().Context(), limit)
 	if err != nil {
-		return apperr.Unavailable("同花顺数据源不可用: " + err.Error())
+		return apperr.ServiceUnavailable("同花顺数据源暂不可用", err)
 	}
 	return httpx.Success(c, map[string]any{
 		"source": "ths",

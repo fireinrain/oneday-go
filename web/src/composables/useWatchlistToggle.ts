@@ -15,6 +15,7 @@
 // - 模块级单例：同一 code 在不同页面共享同一份状态，任何页面操作后其它页面都一致。
 import { computed, onScopeDispose, ref } from 'vue'
 import { api } from '../api'
+import { can } from '../auth'
 
 /** 每个 code 对应的自选记录 id 集合；空集合表示「不在自选」。 */
 const idsByCode = ref<Map<string, number[]>>(new Map())
@@ -50,6 +51,8 @@ function cleanNoteText(s: string): string {
 
 /** 拉全量自选列表并重建 code → ids 索引。并发调用会复用同一个 Promise。 */
 function ensureLoaded(): Promise<void> {
+  // 只读角色没有 watchlist:write，不应对 /api/watchlist 发起注定 403 的请求。
+  if (!can('watchlist:write')) return Promise.resolve()
   if (!loadingPromise) {
     loadingPromise = api
       .watchlistGet()
@@ -118,6 +121,7 @@ export function useWatchlistToggle() {
   // 首次使用即加载，保证「已自选」状态从一开始就是真值而不是「未加载=没加」。
   void ensureLoaded()
 
+  const canToggle = computed(() => can('watchlist:write'))
   const isAdded = (code: string) => idsByCode.value.has(code)
   const isPending = (code: string) => pendingCodes.value.has(code)
   /** 按钮文案统一在这里定，避免各页面各写一套 ternary。 */
@@ -145,6 +149,10 @@ export function useWatchlistToggle() {
 
   async function toggle(code: string, name = '') {
     if (!code || pendingCodes.value.has(code)) return
+    if (!canToggle.value) {
+      setNote('当前账号缺少自选观察写入权限（watchlist:write）', true)
+      return
+    }
     setPending(code, true)
     setNote('')
     const wasAdded = idsByCode.value.has(code)
@@ -170,6 +178,8 @@ export function useWatchlistToggle() {
   })
 
   return {
+    /** 当前账号是否可增删自选（模板用它控制按钮可见性） */
+    canToggle,
     /** 可直接绑定到按钮的文案 */
     labelFor,
     isAdded,

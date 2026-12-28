@@ -121,6 +121,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
           v-show="entry.key === activeKey"
           :src="entry.src"
           frameborder="0"
+          sandbox="allow-scripts allow-same-origin"
           :class="{ 'em-invert': isDark }"
           class="em-chart-iframe"
           :title="`${entry.name} 东方财富K线图`"

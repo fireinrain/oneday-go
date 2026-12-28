@@ -47,15 +47,24 @@ func NewRouter(deps RouterDeps) *echo.Echo {
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Recover())
 	e.Use(appmw.AccessLog(deps.Log))
-	// 默认同源部署，不挂 CORS；只有显式配置允许来源时才启用（且不允许凭证）。
+	// 默认同源部署，不挂 CORS；只有显式配置允许来源时才启用。
+	// Cookie 会话需要浏览器携带凭证，因此显式允许来源时开启 AllowCredentials；
+	// 配置校验禁止 "*" 与凭证混用，避免任意站点读取登录态。
 	if deps.Config != nil && len(deps.Config.CORS.AllowOrigins) > 0 {
 		e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-			AllowOrigins: deps.Config.CORS.AllowOrigins,
-			AllowMethods: []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-			AllowHeaders: []string{"Authorization", "Content-Type", "X-Request-Id"},
-			MaxAge:       600,
+			AllowOrigins:     deps.Config.CORS.AllowOrigins,
+			AllowCredentials: true,
+			AllowMethods:     []string{"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+			AllowHeaders:     []string{"Authorization", "Content-Type", "X-Request-Id"},
+			MaxAge:           600,
 		}))
 	}
+	// Cookie 会话的跨站写请求校验（同源 Origin/Referer 或显式允许的 CORS 来源）。
+	var allowedOrigins []string
+	if deps.Config != nil {
+		allowedOrigins = deps.Config.CORS.AllowOrigins
+	}
+	e.Use(authh.CSRFGuard(allowedOrigins...))
 	if deps.Config != nil && deps.Config.Server.BodyLimitBytes > 0 {
 		e.Use(middleware.BodyLimit(deps.Config.Server.BodyLimitBytes))
 	}
@@ -95,10 +104,6 @@ func isPublicAPIPath(path string) bool {
 	switch path {
 	case "/api/health", "/api/ready", "/api/docs", "/api/openapi.json",
 		"/api/auth/login", "/api/auth/logout", "/api/auth/me":
-		return true
-	}
-	// 全网热度列表代理由 iframe 直接加载，子资源请求不会携带 Authorization。
-	if path == "/api/hot-rank/heat-list" || strings.HasPrefix(path, "/api/hot-rank/heat-proxy/") {
 		return true
 	}
 	return false

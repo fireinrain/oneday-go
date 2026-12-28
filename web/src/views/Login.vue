@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { login } from '../auth'
 
@@ -10,6 +10,7 @@ const account = ref('')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
+const expiredNotice = computed(() => route.query.expired === '1')
 
 async function submit() {
   if (!account.value.trim() || !password.value) {
@@ -20,7 +21,8 @@ async function submit() {
   error.value = ''
   try {
     await login(account.value.trim(), password.value)
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/review'
+    const raw = typeof route.query.redirect === 'string' ? route.query.redirect : '/review'
+    const redirect = raw.startsWith('/') && !raw.startsWith('//') ? raw : '/review'
     await router.replace(redirect)
   } catch (e) {
     const err = e as { response?: { data?: { detail?: string } }; message?: string }
@@ -51,6 +53,7 @@ async function submit() {
       <section class="card">
         <h2>登录</h2>
         <p class="muted">本系统仅对授权用户开放。</p>
+        <p v-if="expiredNotice" class="notice">登录状态已失效，请重新登录。</p>
         <form @submit.prevent="submit">
           <label>
             账号
@@ -141,6 +144,11 @@ input {
 }
 input:focus { border-color: #58a6ff; box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.18); }
 .err { color: #ff7b72; font-size: 13px; }
+.notice {
+  color: #d29922; background: rgba(210, 153, 34, 0.1);
+  border: 1px solid rgba(210, 153, 34, 0.35); border-radius: 8px;
+  padding: 8px 10px; font-size: 13px; margin: 0 0 14px;
+}
 .submit {
   border: 0; border-radius: 10px; padding: 12px 16px; cursor: pointer;
   font: inherit; font-weight: 600; color: white;

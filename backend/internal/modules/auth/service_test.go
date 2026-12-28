@@ -258,3 +258,44 @@ func TestLoginWithLimitHTTP429(t *testing.T) {
 		t.Fatalf("其它 IP 登录 = %+v, %v", res, err)
 	}
 }
+
+func TestDefaultAdminPasswordInUse(t *testing.T) {
+	ctx := context.Background()
+	svc, db := newTestService(t)
+	defer db.Close()
+
+	inUse, err := svc.DefaultAdminPasswordInUse(ctx)
+	if err != nil || !inUse {
+		t.Fatalf("默认初始化后应检测到默认管理员密码: inUse=%v err=%v", inUse, err)
+	}
+
+	admin, err := svc.repo.FindUserByAccount(ctx, "admin@admin.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ResetPassword(ctx, admin.ID, "StrongPass!1"); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+	if inUse, err := svc.DefaultAdminPasswordInUse(ctx); err != nil || inUse {
+		t.Fatalf("改密后不应再告警: inUse=%v err=%v", inUse, err)
+	}
+
+	// 使用强密码初始化的全新库不应告警。
+	db2, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	if err := database.Migrate(ctx, db2, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	strong := NewService(NewSQLRepository(db2), Config{
+		AdminEmail: "root@example.com", AdminPassword: "StrongPass!1",
+	})
+	if err := strong.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if inUse, err := strong.DefaultAdminPasswordInUse(ctx); err != nil || inUse {
+		t.Fatalf("强密码初始化不应告警: inUse=%v err=%v", inUse, err)
+	}
+}

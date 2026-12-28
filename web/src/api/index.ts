@@ -1,13 +1,35 @@
 import axios from 'axios'
 
-export const http = axios.create({ baseURL: '/', timeout: 300000 })
+// 普通查询默认 30s；后端 write_timeout_sec=60，避免前端 5 分钟盲等。
+// 仅有明确同步长耗时的接口单独放宽（长任务仍应优先走任务轮询）。
+export const DEFAULT_REQUEST_TIMEOUT = 30_000
+// 同步长接口留 5s 给服务端 60s 超时响应抵达客户端，避免客户端先断开丢失错误信息。
+export const LONG_REQUEST_TIMEOUT = 65_000
 
-// 管理员令牌：随请求附带（游客无令牌）
-http.interceptors.request.use((cfg) => {
-  const token = localStorage.getItem('ffs-token')
-  if (token) cfg.headers.Authorization = `Bearer ${token}`
-  return cfg
+// 登录态保存在后端下发的 HttpOnly Cookie 中：浏览器自动携带，JS 不读取/存储 token。
+// withCredentials 同时兼容显式配置跨源前端（后端 CORS 仅允许显式来源并开启凭证）。
+export const http = axios.create({
+  baseURL: '/',
+  timeout: DEFAULT_REQUEST_TIMEOUT,
+  withCredentials: true,
 })
+
+type UnauthorizedHandler = (error: unknown) => void
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+/** 注册全局 401 处理（由 main.ts 清理登录态并跳转登录页，避免 api 与 auth/router 循环依赖）。 */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  unauthorizedHandler = handler
+}
+
+// 登录失败返回 401 是业务校验，不能触发全局跳转；/auth/me 与 logout 也跳过以避免循环。
+function shouldHandleUnauthorized(url: string): boolean {
+  return !(
+    url.startsWith('/api/auth/login') ||
+    url.startsWith('/api/auth/logout') ||
+    url.startsWith('/api/auth/me')
+  )
+}
 
 // 统一解包响应信封 { code, message, data } → data
 http.interceptors.response.use(
@@ -18,10 +40,16 @@ http.interceptors.response.use(
     return res
   },
   (err) => {
+    const status = err?.response?.status
+    const url = String(err?.config?.url || '')
+    if (status === 401 && shouldHandleUnauthorized(url)) {
+      unauthorizedHandler?.(err)
+    }
     const body = err?.response?.data
     const detail = (typeof body === 'string' ? body : body?.message || body?.detail) || err?.message
-    const error = new Error(detail || '网络请求失败') as Error & { response?: unknown }
+    const error = new Error(detail || '网络请求失败') as Error & { response?: unknown; status?: number }
     error.response = err?.response
+    error.status = status
     return Promise.reject(error)
   }
 )
@@ -1674,7 +1702,6 @@ export interface AuthPrincipal {
   display_name: string | null
   permissions: string[]
   is_super_admin: boolean
-  token?: string
 }
 
 export interface UserItem {
@@ -1727,7 +1754,7 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.get('/api/review/sector', { params }).then((r) => r.data),
   strategies: () => http.get('/api/strategies').then((r) => r.data.strategies),
   wencaiQuery: (body: WencaiQueryRequest, signal?: AbortSignal) =>
-    http.post('/api/wencai/query', body, { signal }).then((r) => r.data as WencaiQueryResult),
+    http.post('/api/wencai/query', body, { signal, timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as WencaiQueryResult),
   wencaiFavorites: () => http.get('/api/wencai/favorites').then((r) => r.data.items as WencaiFavorite[]),
   wencaiAddFavorite: (body: { question: string; query_type?: WencaiQueryType | string }) =>
     http.post('/api/wencai/favorites', body).then((r) => r.data as WencaiFavorite),
@@ -1741,7 +1768,7 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   ) => http.put(`/api/wencai/subscriptions/${id}`, body).then((r) => r.data as WencaiSubscriptionSaveResult),
   wencaiDeleteSubscription: (id: number) => http.delete(`/api/wencai/subscriptions/${id}`).then((r) => r.data),
   wencaiRunSubscription: (id: number) =>
-    http.post(`/api/wencai/subscriptions/${id}/run`).then((r) => r.data as { run: WencaiSubscriptionRun }),
+    http.post(`/api/wencai/subscriptions/${id}/run`, undefined, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as { run: WencaiSubscriptionRun }),
   wencaiSubscriptionDetail: (id: number) =>
     http.get(`/api/wencai/subscriptions/${id}`).then((r) => r.data as WencaiSubscriptionDetail),
   wencaiSubscriptionRun: (id: number, runId: number) =>
@@ -1774,7 +1801,7 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   kline: (code: string, start?: string, end?: string, adjust: KlineAdjust = 'qfq') =>
     http.get(`/api/stock/${code}/kline`, { params: { start, end, adjust } }).then((r) => r.data as KlineResp),
   dataStatus: () => http.get('/api/data/status').then((r) => r.data as DataStatus),
-  purgeBeijing: () => http.post('/api/data/purge-beijing').then((r) => r.data as PurgeBeijingResult),
+  purgeBeijing: () => http.post('/api/data/purge-beijing', undefined, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as PurgeBeijingResult),
   fetchJobStart: (start: string, end: string) =>
     http.post('/api/data/fetch', { start, end }).then((r) => r.data as { job_id: string | null; requested: number; finished: boolean }),
   fetchJobPoll: (jid: string) =>
@@ -1788,8 +1815,8 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.get(`/api/data/backup/${tid}`).then((r) => r.data as BackupJobState),
   backupCancel: (tid: string) =>
     http.post(`/api/data/backup/${tid}/cancel`).then((r) => r.data),
-  /** 下载已完成的备份 zip。timeout=0：1GB+ 文件经公网传输可能远超默认 300s；
-      token 走 Authorization 头，所以不能用 window.open（那会丢 token 拿 401）。
+  /** 下载已完成的备份 zip。timeout=0：1GB+ 文件流式传输，不设单次请求总超时（可随时取消）；
+      登录态走 HttpOnly Cookie（同源 XHR 自动携带），仍用 XHR 以便获取下载进度与 blob。
       服务端在响应发完后立即删除产物，下载失败不能重试，需重新点备份。
       onProgress 走 XHR 的 onDownloadProgress 事件，用于前端算速度和剩余时间。 */
   backupDownload: (tid: string, onProgress?: (p: BackupDownloadProgress) => void) =>
@@ -1868,10 +1895,12 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   diaryDelete: (date: string) => http.delete(`/api/diary/entry/${date}`).then((r) => r.data),
   diaryMoods: () => http.get('/api/diary/moods').then((r) => r.data),
   diaryAutoFill: (date: string) => http.post('/api/diary/auto-fill', { date }).then((r) => r.data),
-  diaryExport: (fmt: string) => http.get('/api/diary/export', { params: { fmt }, responseType: 'blob' }).then((r) => r.data),
+  diaryExport: (fmt: string) =>
+    http.get('/api/diary/export', { params: { fmt }, responseType: 'blob', timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data),
   // dataBackup 已废弃：改为异步任务模式（POST /backup → GET /backup/{id} 轮询 → GET /backup/{id}/download）
   // 旧同步接口在 Cloudflare 100s 超时下无法处理 1GB+ 数据库
-  diaryImport: (rows: any[]) => http.post('/api/diary/import', { rows }).then((r) => r.data),
+  diaryImport: (rows: any[]) =>
+    http.post('/api/diary/import', { rows }, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data),
   diaryClear: () => http.delete('/api/diary').then((r) => r.data),
   diaryProfitSeries: () => http.get('/api/diary/profit-series').then((r) => r.data),
   reportsDays: () => http.get('/api/reports/days').then((r) => r.data as ReportDays),
@@ -1902,7 +1931,7 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   portfolioTrade: (id: number, body: any) =>
     http.post(`/api/portfolio/${id}/trade`, body).then((r) => r.data as PortfolioDetail),
   portfolioRefresh: (id: number) =>
-    http.post(`/api/portfolio/${id}/refresh`).then((r) => r.data as PortfolioDetail),
+    http.post(`/api/portfolio/${id}/refresh`, undefined, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as PortfolioDetail),
   portfolioDelete: (id: number) => http.delete(`/api/portfolio/${id}`).then((r) => r.data),
   portfolioSearch: (q: string) =>
     http.get('/api/portfolio/search', { params: { q } }).then((r) => r.data as StockSearchResult),
@@ -1961,7 +1990,7 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   // 可转债观察池：15 交易日滚动，随日更自动更新；后端 5 分钟缓存，前端慢轮询即可
   cbVolumePool: () => http.get('/api/cb-volume/pool').then((r) => r.data as CbVolumeResult),
   cbVolumeBackfill: (force = false, days = 45) =>
-    http.post('/api/cb-volume/backfill', null, { params: { force, days } })
+    http.post('/api/cb-volume/backfill', null, { params: { force, days }, timeout: LONG_REQUEST_TIMEOUT })
       .then((r) => r.data as { status: string; date: string; detected?: number; saved?: number }),
   // 美股观察：腾讯免费源当下快照，后端 15s 缓存；盘后为收盘定格值
   usMarketSnapshot: () => http.get('/api/us-market/snapshot').then((r) => r.data as UsMarketResult),
@@ -1990,9 +2019,9 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   backfillControl: (body: { action: 'start' | 'stop'; year_from?: number; year_to?: number; force?: boolean; auto?: boolean }) =>
     http.post('/api/admin/backfill', body).then((r) => r.data as { on: boolean; message: string; pending?: number[] }),
   backfillDeleteYear: (year: number) =>
-    http.post('/api/admin/backfill/delete', { year }).then((r) => r.data as { deleted: number; message: string }),
+    http.post('/api/admin/backfill/delete', { year }, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as { deleted: number; message: string }),
   backfillRebuildCoverage: () =>
-    http.post('/api/admin/backfill/rebuild-coverage').then((r) => r.data as { years: number; code_years: number; message: string }),
+    http.post('/api/admin/backfill/rebuild-coverage', undefined, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as { years: number; code_years: number; message: string }),
   // 手工补跑当日日更。日更实测要 20 分钟以上，故异步返回 task_id 轮询。
   // lightOnly=true 只补「秒级」那组（成交额/快照/板块资金/涨停跟踪入池/昨涨停表现），
   // 返回失败步骤名数组（空数组=全成）；false 则重跑全流程（force=True 绕过

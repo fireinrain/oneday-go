@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { PAGE_PERMISSIONS, can, isAdmin, token, verify } from './auth'
+import { PAGE_PERMISSIONS, can, isAdmin, verify } from './auth'
 
 const routes = [
   { path: '/', redirect: '/review' },
@@ -134,9 +134,9 @@ router.afterEach((to) => applySeo(to))
 
 let authChecked = false
 router.beforeEach(async (to) => {
-  // 旧版 localStorage 只有 token、没有权限点；先等服务端下发角色再判断，
-  // 否则直接以书签访问受保护页会被「空权限」误拦到登录页。
-  if (!authChecked && token.value) {
+  // 登录态在 HttpOnly Cookie 中，前端无法直接判断是否存在；首次导航先向 /api/auth/me
+  // 校验身份，避免刷新页面时被本地空角色误判为游客。
+  if (!authChecked) {
     await verify()
     authChecked = true
   }
@@ -152,7 +152,8 @@ router.beforeEach(async (to) => {
   // 已登录但缺权限：打开切换账号弹窗（与原行为一致）。
   const perm = (to.meta.perm as string | undefined) || PAGE_PERMISSIONS[to.path]
   if (perm && !can(perm)) {
-    return { path: '/review', query: { login: '1' } }
+    // 已登录但权限不足：打开切换账号弹窗并明确告知缺少哪个页面的权限。
+    return { path: '/review', query: { login: '1', denied: to.path } }
   }
 })
 

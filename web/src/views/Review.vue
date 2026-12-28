@@ -629,6 +629,7 @@ const sortedLimitUp = computed(() => {
                   <td class="muted" :title="s.up_reason || ''" style="max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">{{ s.up_reason || '-' }}</td>
                   <td>
                     <button
+                      v-if="wl.canToggle.value"
                       class="ghost wl-mini"
                       :class="{ on: wl.isAdded(s.code) }"
                       :disabled="wl.isPending(s.code)"
@@ -665,6 +666,7 @@ const sortedLimitUp = computed(() => {
                   <td class="muted">{{ s.industry }}</td>
                   <td>
                     <button
+                      v-if="wl.canToggle.value"
                       class="ghost wl-mini"
                       :class="{ on: wl.isAdded(s.code) }"
                       :disabled="wl.isPending(s.code)"
@@ -696,6 +698,7 @@ const sortedLimitUp = computed(() => {
                   <td class="muted">{{ s.industry }}</td>
                   <td>
                     <button
+                      v-if="wl.canToggle.value"
                       class="ghost wl-mini"
                       :class="{ on: wl.isAdded(s.code) }"
                       :disabled="wl.isPending(s.code)"

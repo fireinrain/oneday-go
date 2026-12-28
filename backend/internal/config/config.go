@@ -134,6 +134,9 @@ type AuthConfig struct {
 	LoginIPMaxFails int `toml:"login_ip_max_fails"`
 	// LoginWindowSec：限流窗口秒数（默认 900）。
 	LoginWindowSec int `toml:"login_window_sec"`
+	// CookieSecure 强制会话 Cookie 带 Secure（HTTPS 代理未传 X-Forwarded-Proto 时使用）。
+	// 请求本身为 TLS 或反向代理传入 X-Forwarded-Proto: https 时会自动启用。
+	CookieSecure bool `toml:"cookie_secure"`
 }
 
 // TasksConfig 是后台任务池（模块内固定 Worker + 有界队列）的配置。
@@ -212,6 +215,7 @@ func Default() Config {
 			LoginMaxFails:    5,
 			LoginIPMaxFails:  20,
 			LoginWindowSec:   900,
+			CookieSecure:     false,
 		},
 		Log: LogConfig{
 			Level:       "info",
@@ -433,6 +437,14 @@ func applyEnv(cfg *Config) {
 	if v := os.Getenv("LOGIN_WINDOW_SEC"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.Auth.LoginWindowSec = n
+		}
+	}
+	if v := os.Getenv("AUTH_COOKIE_SECURE"); v != "" {
+		switch strings.ToLower(v) {
+		case "1", "true", "yes", "on":
+			cfg.Auth.CookieSecure = true
+		default:
+			cfg.Auth.CookieSecure = false
 		}
 	}
 	if v := os.Getenv("STOCK_REPORT_DIR"); v != "" {

@@ -18,7 +18,7 @@ import { computed, ref } from 'vue'
 import { api } from '../api'
 import { limitPct } from '../utils/limitUp'
 import type { WatchlistQuote } from '../api'
-import { isAdmin } from '../auth'
+import { can } from '../auth'
 
 export type RuleType =
   | 'price_up'
@@ -1272,9 +1272,9 @@ export async function scan(force = false) {
     scanNote.value = '没有启用中的条件'
     return { rules: 0, checked: 0, fired: 0, skipped: 'no-rules' as const }
   }
-  if (!isAdmin.value) {
-    scanNote.value = '需要管理员登录'
-    return { rules: enabled.length, checked: 0, fired: 0, skipped: 'guest' as const }
+  if (!can('watchlist:write')) {
+    scanNote.value = '当前账号缺少自选观察写入权限（watchlist:write）'
+    return { rules: enabled.length, checked: 0, fired: 0, skipped: 'forbidden' as const }
   }
   if (!force && !inAlertWindow()) {
     marketStatus.value = cnMarketStatus()
@@ -1407,22 +1407,26 @@ export async function scan(force = false) {
 let engineStarted = false
 let timer: ReturnType<typeof setInterval> | null = null
 
+// 跨标签页同步（同一浏览器两个窗口同时开着时，规则/记录别各写各的）
+function onAlertStorage(e: StorageEvent): void {
+  if (e.key === RULES_KEY) rules.value = loadRules()
+  else if (e.key === EVENTS_KEY) events.value = loadEvents()
+  else if (e.key === SETTINGS_KEY) settings.value = loadSettings()
+}
+
+// 切回页面立刻补一轮：后台标签页的定时器会被浏览器降到 1 分钟一次
+function onAlertVisibility(): void {
+  if (!document.hidden) void scan()
+}
+
 /** App.vue 只调一次；重复调用无副作用 */
 export function startAlertEngine(): void {
   if (engineStarted) return
   engineStarted = true
   // 音色列表是异步就绪的；提前绑定，等真的触发时不用再等 getVoices
   initVoices()
-  // 跨标签页同步（同一浏览器两个窗口同时开着时，规则/记录别各写各的）
-  window.addEventListener('storage', (e) => {
-    if (e.key === RULES_KEY) rules.value = loadRules()
-    else if (e.key === EVENTS_KEY) events.value = loadEvents()
-    else if (e.key === SETTINGS_KEY) settings.value = loadSettings()
-  })
-  // 切回页面立刻补一轮：后台标签页的定时器会被浏览器降到 1 分钟一次
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) void scan()
-  })
+  window.addEventListener('storage', onAlertStorage)
+  document.addEventListener('visibilitychange', onAlertVisibility)
   timer = setInterval(() => {
     if (document.hidden) return
     void scan()
@@ -1432,6 +1436,8 @@ export function startAlertEngine(): void {
 export function stopAlertEngine(): void {
   if (timer) clearInterval(timer)
   timer = null
+  window.removeEventListener('storage', onAlertStorage)
+  document.removeEventListener('visibilitychange', onAlertVisibility)
   engineStarted = false
 }
 

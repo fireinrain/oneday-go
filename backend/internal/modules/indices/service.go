@@ -80,11 +80,11 @@ func (s *Service) Minute(ctx context.Context) (map[string]any, error) {
 	wg.Wait()
 
 	items := make([]map[string]any, 0, len(Indexes))
-	lastErr := ""
+	var lastErr error
 	for i, it := range Indexes {
 		data, err := results[i].data, results[i].err
 		if err != nil {
-			lastErr = err.Error()
+			lastErr = err
 			continue
 		}
 		rows := make([]map[string]any, 0, len(data.Rows))
@@ -106,7 +106,7 @@ func (s *Service) Minute(ctx context.Context) (map[string]any, error) {
 		})
 	}
 	if len(items) == 0 {
-		return nil, apperr.New(502, 502, "腾讯指数行情暂不可用："+lastErr)
+		return nil, apperr.Upstream("腾讯指数行情暂不可用", lastErr)
 	}
 	return map[string]any{
 		"date":          s.now().In(timeutil.CN).Format("2006-01-02"),
@@ -123,7 +123,7 @@ func (s *Service) Kline(ctx context.Context, code string, days int) (map[string]
 	}
 	rows, err := s.src.Kline(ctx, idx.Symbol, days)
 	if err != nil {
-		return nil, apperr.New(502, 502, "指数日K暂不可用："+err.Error())
+		return nil, apperr.Upstream("指数日K暂不可用", err)
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {

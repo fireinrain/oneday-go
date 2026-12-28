@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   api, PERF_COMBO_LABELS,
@@ -15,6 +15,10 @@ import Backtest from './Backtest.vue'
 import WencaiPick from './WencaiPick.vue'
 
 const COMBOS: PerfCombo[] = ['r_oo', 'r_oc', 'r_co', 'r_cc']
+let copiedTimer: ReturnType<typeof setTimeout> | null = null
+onBeforeUnmount(() => {
+  if (copiedTimer) { clearTimeout(copiedTimer); copiedTimer = null }
+})
 
 const dates = ref<string[]>([])
 const date = ref('')
@@ -443,7 +447,11 @@ async function copyPlan() {
   try {
     await navigator.clipboard.writeText(text)
     copied.value = true
-    setTimeout(() => (copied.value = false), 1500)
+    if (copiedTimer) clearTimeout(copiedTimer)
+    copiedTimer = setTimeout(() => {
+      copiedTimer = null
+      copied.value = false
+    }, 1500)
   } catch {
     err.value = '复制失败，请手动选择'
   }

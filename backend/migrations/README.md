@@ -19,6 +19,7 @@
   - 新库：直接执行建表；
   - 已由 Python 初始化的旧库（存在 `meta` 表）：只登记为已应用，不重复建表。
 - `0002_call_auction_daily_stat.sql`：竞价按日汇总表（原系统由启动 `create_all` 建）。
+- `0007_wencai_global_scope.sql`：移除 `wencai_favorite` / `wencai_subscription` 的 `user_id` 与用户级唯一约束，改为全局 `question_hash` 唯一；历史重复问句保留最小 id，重复订阅关联运行/入选明细一并清理。
 - `postgres/`、`mysql/`：由 `backend/scripts/gen_{pg,mysql}_schema.py` 从基线生成的方言迁移集，
   由 `MigrateDialect` 执行；不要手工修改生成文件，改基线后重新生成。
 - 连接串通过 `STOCK_DATABASE_URL` 指定（`sqlite:///...`、`postgres://...`、`mysql://...`），

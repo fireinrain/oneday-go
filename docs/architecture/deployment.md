@@ -15,6 +15,7 @@ cd backend && make web && make build
 ```
 
 `web/dist` 会被复制到 `backend/internal/webdist/dist` 后再编译；
+静态资源由 Go 二进制内嵌并**启动时预读**：`assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable` + 内容 ETag，`index.html` 返回 `Cache-Control: no-cache` + ETag，支持 `If-None-Match` 304；缺失的 `/assets/*` 或带扩展名资源直接 404（不回退 SPA），仅无扩展名的前端路由回退 `index.html`。Go 直连时对 >=1KB 的文本类资源按 `Accept-Encoding: gzip` 预压缩返回（`Vary: Accept-Encoding`，区分编码 ETag）；Nginx 亦已开启 gzip。
 仓库里只提交占位的 `index.html`，构建产物不入库。
 
 ## 运行

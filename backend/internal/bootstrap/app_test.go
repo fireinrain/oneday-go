@@ -2,7 +2,6 @@ package bootstrap
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -23,6 +22,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	httptransport "github.com/fireinrain/oneday-go/backend/internal/transport/http"
+	authh "github.com/fireinrain/oneday-go/backend/internal/transport/http/handlers/auth"
 )
 
 type fakeKlineRange struct{ calls int }
@@ -35,7 +35,7 @@ func (f *fakeKlineRange) DailyKlineRange(_ context.Context, code, _, _ string) (
 	}}, nil
 }
 
-func doJSON(t *testing.T, e *echo.Echo, method, path, body, token string) *httptest.ResponseRecorder {
+func doJSON(t *testing.T, e *echo.Echo, method, path, body, session string) *httptest.ResponseRecorder {
 	t.Helper()
 	var reader io.Reader
 	if body != "" {
@@ -45,14 +45,17 @@ func doJSON(t *testing.T, e *echo.Echo, method, path, body, token string) *httpt
 	if body != "" {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 	}
-	if token != "" {
-		req.Header.Set(echo.HeaderAuthorization, "Bearer "+token)
+	if session != "" {
+		// 浏览器主流程走 HttpOnly Cookie；写请求附带同源 Origin 以通过 CSRF 校验。
+		req.Header.Set("Cookie", authh.SessionCookieName+"="+session)
+		req.Header.Set("Origin", "http://example.com")
 	}
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	return rec
 }
 
+// login 登录并返回 HttpOnly 会话 Cookie 的值（响应 JSON 不再包含 token）。
 func login(t *testing.T, e *echo.Echo, account, password string) string {
 	t.Helper()
 	rec := doJSON(t, e, http.MethodPost, "/api/auth/login",
@@ -60,19 +63,17 @@ func login(t *testing.T, e *echo.Echo, account, password string) string {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("login %s = %d %s", account, rec.Code, rec.Body.String())
 	}
-	var body struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == authh.SessionCookieName && c.Value != "" {
+			return c.Value
+		}
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Data.Token == "" {
-		t.Fatalf("login decode: %v", err)
-	}
-	return body.Data.Token
+	t.Fatalf("login %s 未设置会话 Cookie: %s", account, rec.Body.String())
+	return ""
 }
 
 // TestWiringEndToEnd 验证 bootstrap 装配后的完整路由：全局鉴权、
-// 复盘接口、策略日 K 的 data:write 补抓权限。
+// 复盘接口、策略日 K 的 data:write 补抓权限，以及自选/日记的写权限隔离。
 func TestWiringEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	cfg := config.Default()
@@ -148,6 +149,96 @@ func TestWiringEndToEnd(t *testing.T) {
 	}
 	if fake.calls != 1 {
 		t.Fatalf("viewer 不应触发补抓, calls = %d", fake.calls)
+	}
+
+	// 只读分析页面的读接口统一要求 data:read（viewer 具备），写接口仍要求 data:write。
+	for _, path := range []string{
+		"/api/review/dates",
+		"/api/ff/dates",
+		"/api/nt/latest-date",
+		"/api/track/summary",
+	} {
+		if rec := doJSON(t, e, http.MethodGet, path, "", viewerToken); rec.Code != http.StatusOK {
+			t.Errorf("viewer GET %s = %d, want 200 (body=%s)", path, rec.Code, rec.Body.String())
+		}
+	}
+	for _, ep := range []struct{ method, path string }{
+		{http.MethodPost, "/api/track/refresh"},
+		{http.MethodPost, "/api/track/catch-up"},
+		{http.MethodDelete, "/api/track/pool/999"},
+		{http.MethodPost, "/api/ff/fetch"},
+		{http.MethodPost, "/api/nt/sync"},
+	} {
+		if rec := doJSON(t, e, ep.method, ep.path, "", viewerToken); rec.Code != http.StatusForbidden {
+			t.Errorf("viewer %s %s = %d, want 403 (body=%s)", ep.method, ep.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 自选观察/复盘日记：除登录外还必须校验 watchlist:write / diary:write。
+	if _, err := authSvc.CreateUser(ctx, auth.CreateUserInput{
+		Username: "manager1", Email: "manager1@example.com", Password: "secret2", Role: "admin",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	managerToken := login(t, e, "manager1", "secret2")
+	allowed := []struct {
+		role  string
+		token string
+	}{
+		{"admin", managerToken},
+		{"super_admin", adminToken},
+	}
+	guarded := []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/api/watchlist?with_quote=false&with_pct=false", ""},
+		{http.MethodPost, "/api/watchlist", `{"code":"600000","name":"浦发银行"}`},
+		{http.MethodPost, "/api/watchlist/import", `{}`},
+		{http.MethodDelete, "/api/watchlist", `{"ids":[]}`},
+		{http.MethodDelete, "/api/watchlist/999", ""},
+		{http.MethodPut, "/api/watchlist/999/alerts", `{}`},
+		{http.MethodGet, "/api/watchlist/quote?codes=600000", ""},
+		{http.MethodGet, "/api/watchlist/groups", ""},
+		{http.MethodPost, "/api/watchlist/groups", `{"name":"权限测试"}`},
+		{http.MethodPut, "/api/watchlist/groups/999", `{"name":"权限测试2"}`},
+		{http.MethodDelete, "/api/watchlist/groups/999", ""},
+		{http.MethodPost, "/api/watchlist/groups/999/items", `{"watchlist_id":1}`},
+		{http.MethodDelete, "/api/watchlist/groups/999/items/1", ""},
+		{http.MethodPost, "/api/diary", `{"date":"2026-01-06","market_note":"权限测试"}`},
+		{http.MethodGet, "/api/diary/entry/2026-01-06", ""},
+		{http.MethodGet, "/api/diary/list", ""},
+		{http.MethodDelete, "/api/diary/entry/2026-01-06", ""},
+		{http.MethodGet, "/api/diary/moods", ""},
+		{http.MethodGet, "/api/diary/profit-series", ""},
+		{http.MethodPost, "/api/diary/auto-fill", `{"date":"2026-01-06"}`},
+		{http.MethodGet, "/api/diary/export", ""},
+		{http.MethodPost, "/api/diary/import", `{"rows":[]}`},
+		{http.MethodDelete, "/api/diary", ""},
+	}
+	for _, ep := range guarded {
+		if rec := doJSON(t, e, ep.method, ep.path, ep.body, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s 未登录 = %d, want 401", ep.method, ep.path, rec.Code)
+		}
+		if rec := doJSON(t, e, ep.method, ep.path, ep.body, viewerToken); rec.Code != http.StatusForbidden {
+			t.Errorf("%s %s viewer = %d, want 403 (body=%s)", ep.method, ep.path, rec.Code, rec.Body.String())
+		}
+		for _, role := range allowed {
+			rec := doJSON(t, e, ep.method, ep.path, ep.body, role.token)
+			if rec.Code == http.StatusUnauthorized || rec.Code == http.StatusForbidden {
+				t.Errorf("%s %s %s = %d, 不应被权限拦截 (body=%s)", ep.method, ep.path, role.role, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	// 具备权限的管理员/超级管理员可正常读取。
+	for _, role := range allowed {
+		for _, ep := range []struct{ method, path string }{
+			{http.MethodGet, "/api/watchlist?with_quote=false&with_pct=false"},
+			{http.MethodGet, "/api/diary/moods"},
+		} {
+			if rec := doJSON(t, e, ep.method, ep.path, "", role.token); rec.Code != http.StatusOK {
+				t.Errorf("%s %s %s = %d, want 200 (body=%s)", ep.method, ep.path, role.role, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }
 

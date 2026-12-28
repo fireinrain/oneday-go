@@ -121,7 +121,7 @@ func buildOpenAPI(e *echo.Echo) []byte {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title":       apiDocsTitle,
-			"description": "日盈一个点 · A 股复盘与选股回测系统 API。所有 /api/* 接口（除健康检查、登录流程与本文档端点）都需要登录，并在 Authorization 头中携带 Bearer token。统一响应信封：{code, message, data}。",
+			"description": "日盈一个点 · A 股复盘与选股回测系统 API。所有 /api/* 接口（除健康检查、登录流程与本文档端点）都需要登录：浏览器使用登录接口下发的 HttpOnly 会话 Cookie（写请求需同源 Origin/Referer 防 CSRF）；API 客户端也可在 Authorization 头中携带 Bearer token。统一响应信封：{code, message, data}。",
 			"version":     apiDocsVersion,
 		},
 		"servers": []map[string]string{{"url": "/"}},

@@ -5,7 +5,7 @@ import { ADMIN_PAGES, PAGE_PERMISSIONS, ROLE_LABEL, can, displayName, email, isA
 import AlertCenter from './components/AlertCenter.vue'
 import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
-import { startAlertEngine } from './alerts/localAlerts'
+import { startAlertEngine, stopAlertEngine } from './alerts/localAlerts'
 import { http } from './api'
 
 const route = useRoute()
@@ -38,21 +38,21 @@ function closeMobileMenu() {
 }
 
 const navs = [
-  { path: '/hot-rank', label: '全网热榜', icon: '☀' },
-  { path: '/watchlist', label: '自选观察', icon: '☆', perm: 'watchlist:write' },
-  { path: '/review', label: '每日复盘', icon: '◧' },
-  { path: '/ff', label: '资金趋势', icon: '◉' },
-  { path: '/cloud', label: '大盘云图', icon: '☁' },
-  { path: '/live', label: '盘面动态', icon: '✳' },
-  { path: '/track', label: '涨停跟踪', icon: '⊕', perm: 'data:write' },
+  { path: '/hot-rank', label: '全网热榜', icon: '☀', perm: 'data:read' },
+  { path: '/watchlist', label: '自选观察', icon: '☆', perm: 'data:read' },
+  { path: '/review', label: '每日复盘', icon: '◧', perm: 'data:read' },
+  { path: '/ff', label: '资金趋势', icon: '◉', perm: 'data:read' },
+  { path: '/cloud', label: '大盘云图', icon: '☁', perm: 'data:read' },
+  { path: '/live', label: '盘面动态', icon: '✳', perm: 'data:read' },
+  { path: '/track', label: '涨停跟踪', icon: '⊕', perm: 'data:read' },
   { path: '/pick', label: '策略选股', icon: '◆', perm: 'pick:run' },
   { path: '/game', label: '模拟游戏', icon: '◈', perm: 'game:play' },
   { path: '/portfolio', label: '组合模拟', icon: '▦', perm: 'portfolio:write' },
   { path: '/diary', label: '复盘日记', icon: '✎', perm: 'diary:write' },
   { path: '/reports', label: '每日报告', icon: '▤', perm: 'reports:read' },
-  { path: '/xuanxue', label: '玄学预测', icon: '☯' },
-  { path: '/nt', label: '国家投资', icon: '⚖' },
-  { path: '/quotes', label: '股市名言', icon: '❝' },
+  { path: '/xuanxue', label: '玄学预测', icon: '☯', perm: 'data:read' },
+  { path: '/nt', label: '国家投资', icon: '⚖', perm: 'data:read' },
+  { path: '/quotes', label: '股市名言', icon: '❝', perm: 'data:read' },
   { path: '/data', label: '数据管理', icon: '⛁', perm: 'data:read' },
 ]
 
@@ -70,12 +70,13 @@ const loginErr = ref('')
 const loggingIn = ref(false)
 let redirect: string | null = null
 
-function go(n: { path: string; admin?: boolean; perm?: string }) {
+function go(n: { path: string; label?: string; admin?: boolean; perm?: string }) {
   const needed = n.perm || (n.admin ? PAGE_PERMISSIONS[n.path] : undefined)
   if (needed && !can(needed)) {
     redirect = n.path
-    loginErr.value = ''
+    loginErr.value = `当前账号缺少访问「${n.label || n.path}」的权限，请切换有权限的账号`
     loginOpen.value = true
+    closeMobileMenu()
     return
   }
   router.push(n.path)
@@ -120,14 +121,27 @@ async function submitLogin() {
 }
 
 function doLogout() {
-  logout()
+  void logout()
   router.push('/login')
 }
 
 watch(
-  () => route.query.login,
-  (v) => {
-    if (v === '1' && !isAdmin.value) openLogin()
+  () => `${route.query.login || ''}|${route.query.denied || ''}`,
+  (key) => {
+    if (!key.startsWith('1|')) return
+    if (!isAdmin.value) {
+      // 游客不带登录态参数，避免登录后重定向回带 login=1 的地址再次触发弹窗。
+      const raw = typeof route.query.redirect === 'string' ? route.query.redirect : route.path
+      const redirectPath = raw && raw.startsWith('/') && !raw.startsWith('//') ? raw : '/review'
+      void router.replace({ path: '/login', query: { redirect: redirectPath } })
+      return
+    }
+    const denied = typeof route.query.denied === 'string' ? route.query.denied : ''
+    redirect = denied || null
+    loginErr.value = denied
+      ? `当前账号没有访问 ${denied} 页面的权限，请切换有权限的账号或联系管理员`
+      : ''
+    loginOpen.value = true
   },
 )
 
@@ -139,6 +153,10 @@ function toggleFullscreen() {
   } else {
     document.exitFullscreen().catch(() => {})
   }
+}
+
+function onFullscreenChange() {
+  isFullscreen.value = !!document.fullscreenElement
 }
 
 const nowTime = ref('')
@@ -215,9 +233,7 @@ onMounted(() => {
   verify()
   updateClock()
   clockTimer = setInterval(updateClock, 1000)
-  document.addEventListener('fullscreenchange', () => {
-    isFullscreen.value = !!document.fullscreenElement
-  })
+  document.addEventListener('fullscreenchange', onFullscreenChange)
   checkMobile()
   window.addEventListener('resize', checkMobile)
   // 预警判定是纯前端的：页面打开时每 5s 跑一轮，切回标签页立刻补一轮。
@@ -226,8 +242,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
-  if (clockTimer) clearInterval(clockTimer)
+  if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
   stopTradingDayPoll()
+  stopAlertEngine()
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('resize', checkMobile)
 })
 </script>

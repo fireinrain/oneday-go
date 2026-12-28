@@ -4,7 +4,7 @@
 // 这里只做「展示与操作」——判定、去重、存储全部在 `src/alerts/localAlerts.ts`。
 // 组件同时挂在 App.vue 上，所以任何页面都能收到未读红点、提示音与桌面通知。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { isAdmin } from '../auth'
+import { can } from '../auth'
 import {
   ackAll as ackAllLocal,
   clearEvents,
@@ -194,7 +194,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="isAdmin" class="ac-root">
+  <div v-if="can('watchlist:write')" class="ac-root">
     <!-- 浮动铃铛：桌面与手机同一套，不依赖侧边栏/抽屉菜单 -->
     <button
       class="ac-bell"
