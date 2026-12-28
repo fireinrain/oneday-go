@@ -22,6 +22,8 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // SectorSnapshotSource 抓取板块资金最新快照。
@@ -396,11 +398,29 @@ func (s *Service) RankHistory(ctx context.Context, board, code, date string, day
 			"error": "需要 code 或 date",
 		}, nil
 	}
+	if stockcode.IsExcludedCode(code) {
+		return map[string]any{"board": board, "code": code, "rows": []map[string]any{}}, nil
+	}
 	rows, err := s.store.FFRankSeries(ctx, b, code, days)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{"board": board, "code": code, "rows": rows}, nil
+}
+
+// filterFundflowStocks 过滤北交所/北证/新三板股票及含相关文本的行。
+func filterFundflowStocks(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		code := dbval.String(r, "code")
+		if stockcode.IsExcludedCode(code) || stockcode.ContainsBeijingText(code) ||
+			stockcode.ContainsBeijingText(dbval.String(r, "name")) ||
+			stockcode.ContainsBeijingText(dbval.String(r, "stock_name")) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 func parseBoard(board string) (store.RankBoard, error) {
@@ -503,7 +523,7 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 		if err != nil {
 			slog.Default().Warn("成交额榜: 东财数据源失败，降级新浪", "error", err)
 		} else {
-			rows = got
+			rows = filterFundflowStocks(got)
 		}
 	}
 	if len(rows) == 0 {
@@ -513,7 +533,7 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 			if err != nil {
 				slog.Default().Warn("成交额榜: 新浪数据源失败，降级本地快照", "error", err)
 			} else {
-				rows = got
+				rows = filterFundflowStocks(got)
 			}
 		}
 	}
@@ -533,7 +553,7 @@ func (s *Service) MarketAmountTop(ctx context.Context, limit int) (map[string]an
 				slog.Default().Warn("成交额榜: 读取本地快照失败", "date", last, "error", err)
 			}
 			filtered := make([]map[string]any, 0, len(snap))
-			for _, r := range snap {
+			for _, r := range filterFundflowStocks(snap) {
 				if dbval.AsFloat(r["amount"]) != nil {
 					filtered = append(filtered, r)
 				}
@@ -613,6 +633,7 @@ func (s *Service) tradingOrUnknown(ctx context.Context, date string) bool {
 
 // persistAmountTop 计算日间名次变化，并在收盘后落库。
 func (s *Service) persistAmountTop(ctx context.Context, rows []map[string]any, dateHint string, persist bool) (string, string) {
+	rows = filterFundflowStocks(rows)
 	dataDate, closed := s.amountTopDataDate(ctx)
 	if dateHint != "" && dateHint != dataDate {
 		dataDate, closed = dateHint, false
@@ -670,7 +691,7 @@ func (s *Service) fillIndustry(ctx context.Context, rows []map[string]any) {
 	miss := make([]string, 0)
 	for _, r := range rows {
 		ind := dbval.String(r, "industry")
-		if code := dbval.String(r, "code"); code != "" && (ind == "" || ind == "-") {
+		if code := dbval.String(r, "code"); code != "" && !stockcode.IsExcludedCode(code) && (ind == "" || ind == "-") {
 			miss = append(miss, code)
 		}
 	}

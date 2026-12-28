@@ -71,7 +71,7 @@ func TestTxSymbol(t *testing.T) {
 		"300001": "sz300001",
 		"110001": "sh110001",
 		"123001": "sz123001",
-		"830001": "bj830001",
+		"830001": "",
 	}
 	for in, want := range cases {
 		if got := txSymbol(in); got != want {

@@ -15,7 +15,7 @@ var pickCombos = []string{"r_oo", "r_oc", "r_co", "r_cc"}
 
 // PickPerfSummary 按策略聚合四种买卖组合的毛收益与净收益。
 func (s *Store) PickPerfSummary(ctx context.Context, start, end string, onlyTradeable bool) ([]map[string]any, error) {
-	clauses := []string{"status = 'done'"}
+	clauses := []string{"status = 'done'", notExcludedSQL("code")}
 	args := make([]any, 0, 2)
 	if start != "" {
 		clauses = append(clauses, "signal_date >= ?")
@@ -113,8 +113,10 @@ func comboView(n int64, avg, net, win, best, worst sql.NullFloat64) map[string]a
 // PickPerfOverlap 返回策略两两重叠度（可买信号口径）。
 func (s *Store) PickPerfOverlap(ctx context.Context, start, end string) ([]map[string]any, error) {
 	base := []string{"a.status = 'done'", "a.tradeable = 1", "COALESCE(a.untradable,0) = 0",
-		"b.status = 'done'", "b.tradeable = 1", "COALESCE(b.untradable,0) = 0"}
-	singleClauses := []string{"status = 'done'", "tradeable = 1", "COALESCE(untradable,0) = 0"}
+		"b.status = 'done'", "b.tradeable = 1", "COALESCE(b.untradable,0) = 0",
+		notExcludedSQL("a.code"), notExcludedSQL("b.code")}
+	singleClauses := []string{"status = 'done'", "tradeable = 1", "COALESCE(untradable,0) = 0",
+		notExcludedSQL("code")}
 	args := make([]any, 0, 2)
 	if start != "" {
 		base = append(base, "a.signal_date >= ?")
@@ -201,7 +203,7 @@ func (s *Store) PickPerfOverlap(ctx context.Context, start, end string) ([]map[s
 // PickPerfDates 返回已有统计的信号日（升序）。
 func (s *Store) PickPerfDates(ctx context.Context) ([]string, error) {
 	return s.queryStrings(ctx,
-		`SELECT DISTINCT signal_date FROM strategy_pick_perf ORDER BY signal_date`)
+		`SELECT DISTINCT signal_date FROM strategy_pick_perf WHERE `+notExcludedSQL("code")+` ORDER BY signal_date`)
 }
 
 // PickPerfCounts 返回区间内总数/已结算/待结算。
@@ -223,7 +225,7 @@ func (s *Store) PickPerfCounts(ctx context.Context, start, end string, onlyTrade
 func (s *Store) PendingPickPerfReasonCounts(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT status, COALESCE(pending_reason,'') AS reason, COUNT(*) AS n
-		 FROM strategy_pick_perf GROUP BY status, reason`)
+		 FROM strategy_pick_perf WHERE `+notExcludedSQL("code")+` GROUP BY status, reason`)
 	if err != nil {
 		return nil, err
 	}
@@ -292,6 +294,17 @@ func (s *Store) UpsertPickPerf(ctx context.Context, rows []map[string]any) (int,
 	if len(rows) == 0 {
 		return 0, nil
 	}
+	clean := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		if isExcludedRowCode(r) {
+			continue
+		}
+		clean = append(clean, r)
+	}
+	rows = clean
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	now := s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")
 	for _, r := range rows {
 		r["updated_at"] = now
@@ -336,7 +349,7 @@ func (s *Store) PendingPickPerfDatesBefore(ctx context.Context, cutoff string) (
 	return s.queryStrings(ctx,
 		`SELECT DISTINCT signal_date FROM strategy_pick_perf
 		 WHERE status = 'pending' AND signal_date < ?
-		   AND COALESCE(pending_reason,'') <> 'awaiting_date'
+		   AND COALESCE(pending_reason,'') <> 'awaiting_date' AND `+notExcludedSQL("code")+`
 		 ORDER BY signal_date`, cutoff)
 }
 

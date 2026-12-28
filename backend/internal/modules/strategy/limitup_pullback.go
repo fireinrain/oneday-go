@@ -184,9 +184,7 @@ func (m *LimitUpPullback) Run(ctx context.Context, from, to string, params map[s
 			upChg := 0.0
 			if di > 0 {
 				prevClose := kfloat(kl[di-1], "close")
-				if prevClose != 0 {
-					upChg = numutil.Round((ktClose/prevClose-1)*100, 2)
-				}
+				upChg = numutil.Round(dayPctOf(kt, ktClose, prevClose), 2)
 			}
 
 			ktHigh, ktLow := kfloat(kt, "high"), kfloat(kt, "low")

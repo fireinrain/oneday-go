@@ -16,6 +16,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -52,6 +53,9 @@ func (s *Service) WithKlineEnsurer(f KlineEnsurer) *Service {
 
 // latestKline 读最新日线；本地没有时补 400 天再读一次（失败按无数据处理）。
 func (s *Service) latestKline(ctx context.Context, code string) (map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return nil, nil
+	}
 	last, err := s.store.LatestKline(ctx, code)
 	if err != nil || last != nil || s.ensure == nil {
 		return last, err
@@ -119,7 +123,7 @@ func (s *Service) refreshPositionPrices(ctx context.Context, pid int64, position
 	seen := make(map[string]bool, len(positions))
 	for _, pos := range positions {
 		code := dbval.String(pos, "code")
-		if code != "" && !seen[code] {
+		if code != "" && !stockcode.IsExcludedCode(code) && !seen[code] {
 			seen[code] = true
 			codes = append(codes, code)
 		}
@@ -154,6 +158,9 @@ func (s *Service) refreshPositionPrices(ctx context.Context, pid int64, position
 
 // klineOn 读指定日线；本地没有时只补该日再读一次（失败按无数据处理）。
 func (s *Service) klineOn(ctx context.Context, code, date string) (map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return nil, nil
+	}
 	row, err := s.store.KlineOn(ctx, code, date)
 	if err != nil || row != nil || s.ensure == nil {
 		return row, err
@@ -224,7 +231,11 @@ func (s *Service) List(ctx context.Context, page, pageSize int) ([]map[string]an
 		if err != nil {
 			return nil, 0, 0, apperr.Internal(err)
 		}
-		m := metrics(naves, dbval.OrZero(dbval.Float(row, "capital")), trades)
+		divIncome, err := s.store.PortfolioDividendIncome(ctx, pid)
+		if err != nil {
+			return nil, 0, 0, apperr.Internal(err)
+		}
+		m := metrics(naves, dbval.OrZero(dbval.Float(row, "capital")), trades, divIncome)
 		item := map[string]any{
 			"id":             row["id"],
 			"name":           row["name"],
@@ -261,12 +272,15 @@ func (s *Service) Search(ctx context.Context, q string, limit int) ([]SearchItem
 	}
 	for _, r := range rows {
 		code := dbval.String(r, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		seen[code] = true
 		out = append(out, SearchItem{Code: code, Name: dbval.String(r, "name"), Kind: "stock"})
 	}
 	if s.smartbox != nil && len(out) < limit {
 		for _, it := range s.smartbox(ctx, q, limit) {
-			if seen[it.Code] {
+			if stockcode.IsExcludedCode(it.Code) || seen[it.Code] {
 				continue
 			}
 			seen[it.Code] = true
@@ -312,6 +326,9 @@ func (s *Service) Rename(ctx context.Context, pid int64, name string) (map[strin
 
 // Refresh 用最新收盘价刷新持仓并返回快照。
 func (s *Service) Refresh(ctx context.Context, pid int64) (map[string]any, error) {
+	if _, err := s.applyCorporateActions(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
+		return nil, err
+	}
 	p, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -345,6 +362,16 @@ func (s *Service) RefreshAll(ctx context.Context, date string) (int, error) {
 			continue
 		}
 		pid := int64(dbval.Int(p, "id"))
+		if _, err := s.applyCorporateActions(ctx, pid, date); err != nil {
+			return refreshed, err
+		}
+		p, err = s.store.GetPortfolio(ctx, pid)
+		if err != nil {
+			return refreshed, apperr.Internal(err)
+		}
+		if p == nil {
+			continue
+		}
 		positions, err := s.store.PortfolioPositions(ctx, pid)
 		if err != nil {
 			return refreshed, apperr.Internal(err)
@@ -392,6 +419,9 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 	if len(code) != 6 || !isDigits(code) {
 		return nil, apperr.BadRequest("代码需为 6 位数字")
 	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
 
 	price, date, err := s.resolvePrice(ctx, code, in.Date, in.Price)
 	if err != nil {
@@ -407,6 +437,17 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 	amount := round2(price * float64(shares))
 	fee := tradeFee(side, kind, amount)
 
+	// 除权除息在成交日开盘前生效：先结算 <= 成交日的公司行动，再按原始价撮合。
+	if _, err := s.applyCorporateActions(ctx, pid, date); err != nil {
+		return nil, err
+	}
+	p, err = s.store.GetPortfolio(ctx, pid)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	if p == nil {
+		return nil, apperr.NotFound("组合不存在")
+	}
 	positions, err := s.store.PortfolioPositions(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -432,7 +473,11 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 		if newShares > 0 {
 			avgCost = round4((oldCost*float64(oldShares) + amount + fee) / float64(newShares))
 		}
-		if err := s.store.UpsertPortfolioPosition(ctx, pid, code, name, kind, newShares, avgCost); err != nil {
+		openedAt := date
+		if pos != nil && oldShares > 0 {
+			openedAt = dbval.String(pos, "opened_at")
+		}
+		if err := s.store.UpsertPortfolioPosition(ctx, pid, code, name, kind, newShares, avgCost, openedAt); err != nil {
 			return nil, apperr.Internal(err)
 		}
 		if err := s.store.UpdatePortfolio(ctx, pid, map[string]any{"cash": round2(cash - totalCost)}); err != nil {
@@ -469,7 +514,7 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 			if posKind == "" {
 				posKind = kind
 			}
-			if err := s.store.UpsertPortfolioPosition(ctx, pid, code, posName, posKind, remain, avgCost); err != nil {
+			if err := s.store.UpsertPortfolioPosition(ctx, pid, code, posName, posKind, remain, avgCost, dbval.String(pos, "opened_at")); err != nil {
 				return nil, apperr.Internal(err)
 			}
 		}
@@ -514,6 +559,9 @@ func (s *Service) Trade(ctx context.Context, pid int64, in TradeInput) (map[stri
 }
 
 func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, error) {
+	if _, err := s.applyCorporateActions(ctx, pid, s.now().In(timeutil.CN).Format(timeutil.DateLayout)); err != nil {
+		return nil, err
+	}
 	p, err := s.store.GetPortfolio(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -526,6 +574,10 @@ func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, erro
 		return nil, apperr.Internal(err)
 	}
 	trades, err := s.store.PortfolioTrades(ctx, pid)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	corporateActions, err := s.store.PortfolioCorporateActions(ctx, pid)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -547,7 +599,11 @@ func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, erro
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	m := metrics(navRows, capital, trades)
+	dividendIncome := 0.0
+	for _, ca := range corporateActions {
+		dividendIncome += dbval.OrZero(dbval.Float(ca, "dividend_cash"))
+	}
+	m := metrics(navRows, capital, trades, dividendIncome)
 
 	portfolioView := make(map[string]any, len(p)+8)
 	for k, v := range p {
@@ -604,11 +660,12 @@ func (s *Service) snapshot(ctx context.Context, pid int64) (map[string]any, erro
 	}
 
 	return map[string]any{
-		"portfolio": portfolioView,
-		"positions": posViews,
-		"trades":    trades,
-		"nav_curve": navCurve,
-		"capital":   capital,
+		"portfolio":         portfolioView,
+		"positions":         posViews,
+		"trades":            trades,
+		"corporate_actions": corporateActions,
+		"nav_curve":         navCurve,
+		"capital":           capital,
 	}, nil
 }
 
@@ -623,7 +680,7 @@ func (s *Service) markPrices(ctx context.Context, pid int64, positions []map[str
 			continue
 		}
 		code := dbval.String(pos, "code")
-		if code != "" && !seen[code] {
+		if code != "" && !stockcode.IsExcludedCode(code) && !seen[code] {
 			seen[code] = true
 			missingCodes = append(missingCodes, code)
 		}
@@ -770,7 +827,7 @@ func positionsValue(positions []map[string]any) float64 {
 	return round2(total)
 }
 
-func metrics(navRows []map[string]any, capital float64, trades []map[string]any) map[string]any {
+func metrics(navRows []map[string]any, capital float64, trades []map[string]any, dividendIncome float64) map[string]any {
 	nav := capital
 	if len(navRows) > 0 {
 		nav = dbval.OrZero(dbval.Float(navRows[len(navRows)-1], "nav"))
@@ -790,7 +847,7 @@ func metrics(navRows []map[string]any, capital float64, trades []map[string]any)
 	}
 	sells := 0
 	wins := 0
-	realized := 0.0
+	tradeRealized := 0.0
 	for _, tr := range trades {
 		if dbval.String(tr, "side") != "sell" {
 			continue
@@ -803,8 +860,9 @@ func metrics(navRows []map[string]any, capital float64, trades []map[string]any)
 		if *pnl > 0 {
 			wins++
 		}
-		realized += *pnl
+		tradeRealized += *pnl
 	}
+	realized := round2(tradeRealized + dividendIncome)
 	retPct := 0.0
 	if capital != 0 {
 		retPct = round2((nav/capital - 1) * 100)
@@ -814,15 +872,16 @@ func metrics(navRows []map[string]any, capital float64, trades []map[string]any)
 		winRate = round2(float64(wins) * 100 / float64(sells))
 	}
 	return map[string]any{
-		"nav":          round2(nav),
-		"total_pnl":    round2(nav - capital),
-		"ret_pct":      retPct,
-		"max_drawdown": round2(mdd),
-		"realized":     round2(realized),
-		"unrealized":   round2(nav - capital - realized),
-		"sell_count":   sells,
-		"win_sells":    wins,
-		"win_rate":     winRate,
+		"nav":             round2(nav),
+		"total_pnl":       round2(nav - capital),
+		"ret_pct":         retPct,
+		"max_drawdown":    round2(mdd),
+		"realized":        round2(realized),
+		"unrealized":      round2(nav - capital - realized),
+		"dividend_income": round2(dividendIncome),
+		"sell_count":      sells,
+		"win_sells":       wins,
+		"win_rate":        winRate,
 	}
 }
 

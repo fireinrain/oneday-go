@@ -52,10 +52,11 @@ func (s *Store) DatabaseSize() map[string]any {
 // KlineDatesRecent 返回最近 limit 个有日线的交易日（升序）。
 func (s *Store) KlineDatesRecent(ctx context.Context, limit int) ([]string, error) {
 	if limit <= 0 {
-		return s.queryStrings(ctx, `SELECT DISTINCT date FROM daily_kline ORDER BY date`)
+		return s.queryStrings(ctx,
+			`SELECT DISTINCT date FROM daily_kline WHERE `+notExcludedSQL("code")+` ORDER BY date`)
 	}
 	rows, err := s.queryStrings(ctx,
-		`SELECT DISTINCT date FROM daily_kline ORDER BY date DESC LIMIT ?`, limit)
+		`SELECT DISTINCT date FROM daily_kline WHERE `+notExcludedSQL("code")+` ORDER BY date DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -68,15 +69,16 @@ func (s *Store) KlineDatesRecent(ctx context.Context, limit int) ([]string, erro
 // KlineStatsCounts 返回日线覆盖的交易日数、股票数与最新日期。
 func (s *Store) KlineStatsCounts(ctx context.Context) (dates, codes int, maxDate string, err error) {
 	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT date) FROM daily_kline`).Scan(&dates); err != nil {
+		`SELECT COUNT(DISTINCT date) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&dates); err != nil {
 		return
 	}
 	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT code) FROM daily_kline`).Scan(&codes); err != nil {
+		`SELECT COUNT(DISTINCT code) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&codes); err != nil {
 		return
 	}
 	var latest *string
-	if err = s.db.QueryRowContext(ctx, `SELECT MAX(date) FROM daily_kline`).Scan(&latest); err != nil {
+	if err = s.db.QueryRowContext(ctx,
+		`SELECT MAX(date) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&latest); err != nil {
 		return
 	}
 	if latest != nil {
@@ -88,7 +90,7 @@ func (s *Store) KlineStatsCounts(ctx context.Context) (dates, codes int, maxDate
 // KlineMaxDates 返回每只股票的最大日线日期。
 func (s *Store) KlineMaxDates(ctx context.Context) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT code, MAX(date) FROM daily_kline GROUP BY code`)
+		`SELECT code, MAX(date) FROM daily_kline WHERE `+notExcludedSQL("code")+` GROUP BY code`)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +111,8 @@ func (s *Store) KlineMaxDates(ctx context.Context) (map[string]string, error) {
 
 // StockCodes 返回股票池代码（升序去重）。
 func (s *Store) StockCodes(ctx context.Context) ([]string, error) {
-	return s.queryStrings(ctx, `SELECT DISTINCT code FROM stock_list ORDER BY code`)
+	return s.queryStrings(ctx,
+		`SELECT DISTINCT code FROM stock_list WHERE `+notExcludedSQL("code")+` ORDER BY code`)
 }
 
 // NextTradingDay 返回 date 之后第一个交易日；日历缺失时退回下一个工作日。
@@ -142,6 +145,7 @@ func (s *Store) NextTradingDay(ctx context.Context, date string) (string, error)
 // 复用 upsertGrouped：列名排序、同类列集合多行 VALUES 批量写入，
 // 避免逐行遍历 map 生成列顺序随机、每行都不同的 SQL 文本。
 func (s *Store) SaveDailyKline(ctx context.Context, rows []map[string]any) (int, error) {
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -159,11 +163,13 @@ func (s *Store) SaveDailyKline(ctx context.Context, rows []map[string]any) (int,
 // 汇总为空（新库或尚未重建）时退回全表统计。交易日按年互不重叠，可直接求和。
 func (s *Store) KlineStatsFast(ctx context.Context) (dates, codes int, maxDate string, err error) {
 	var sumDates sql.NullInt64
-	if err = s.db.QueryRowContext(ctx, `SELECT SUM(dates) FROM kline_year_stat`).Scan(&sumDates); err != nil {
+	if err = s.db.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT date) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&sumDates); err != nil {
 		return
 	}
 	var maxD *string
-	if err = s.db.QueryRowContext(ctx, `SELECT MAX(date) FROM daily_kline`).Scan(&maxD); err != nil {
+	if err = s.db.QueryRowContext(ctx,
+		`SELECT MAX(date) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&maxD); err != nil {
 		return
 	}
 	if maxD != nil {
@@ -174,7 +180,7 @@ func (s *Store) KlineStatsFast(ctx context.Context) (dates, codes int, maxDate s
 	}
 	dates = int(sumDates.Int64)
 	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT code) FROM kline_year_code_cnt`).Scan(&codes); err != nil {
+		`SELECT COUNT(DISTINCT code) FROM kline_year_code_cnt WHERE `+notExcludedSQL("code")).Scan(&codes); err != nil {
 		return
 	}
 	if codes == 0 {

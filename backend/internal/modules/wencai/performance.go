@@ -7,16 +7,22 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // enrichPicks 根据最新日线计算每只入选股票「从入选到最新收盘」的涨跌幅。
 // 若最新日线日期早于入选日（或没有日线），ReturnPct 留空，前端显示「—」。
-func enrichPicks(picks []store.WencaiSubscriptionPick, latest map[string]map[string]any) ([]Pick, RunStats) {
+func enrichPicks(picks []store.WencaiSubscriptionPick, latest map[string]map[string]any,
+	events map[string][]klineadjust.Event) ([]Pick, RunStats) {
 	out := make([]Pick, 0, len(picks))
 	var returns []float64
 	latestDate := ""
 	for _, sp := range picks {
+		if stockcode.IsExcludedCode(sp.Code) {
+			continue
+		}
 		pv := Pick{Code: sp.Code, Name: sp.Name, PickPrice: sp.PickPrice, ChangePct: sp.ChangePct}
 		if sp.PickPrice != nil && *sp.PickPrice > 0 {
 			if k := latest[sp.Code]; k != nil {
@@ -26,7 +32,10 @@ func enrichPicks(picks []store.WencaiSubscriptionPick, latest map[string]map[str
 					lp := *closeVal
 					pv.LatestPrice = &lp
 					pv.LatestDate = kdate
-					ret := roundTo((lp-*sp.PickPrice) / *sp.PickPrice * 100, 4)
+					// pick_price 是入选日原始价；把入选价按区间内除权事件换算到最新基准，
+					// 再与最新原始收盘比较，避免除权日造成假亏损/假盈利。
+					basis := adjustedPickPrice(*sp.PickPrice, sp.TradeDate, kdate, events[sp.Code])
+					ret := roundTo((lp-basis)/basis*100, 4)
 					pv.ReturnPct = &ret
 					returns = append(returns, ret)
 					if kdate > latestDate {
@@ -38,6 +47,13 @@ func enrichPicks(picks []store.WencaiSubscriptionPick, latest map[string]map[str
 		out = append(out, pv)
 	}
 	return out, summarizeReturns(returns, latestDate)
+}
+
+func adjustedPickPrice(price float64, fromDate, toDate string, events []klineadjust.Event) float64 {
+	if price <= 0 || fromDate == "" || toDate == "" || toDate <= fromDate || len(events) == 0 {
+		return price
+	}
+	return klineadjust.QFQ(price, fromDate, klineadjust.SortEvents(events), toDate)
 }
 
 func summarizeReturns(returns []float64, latestDate string) RunStats {
@@ -76,10 +92,14 @@ func (s *Service) buildRunViews(ctx context.Context, runs []store.WencaiSubscrip
 	byRun := make(map[int64][]store.WencaiSubscriptionPick, len(runs))
 	codeSet := make(map[string]struct{})
 	for _, p := range picks {
+		if stockcode.IsExcludedCode(p.Code) {
+			continue
+		}
 		byRun[p.RunID] = append(byRun[p.RunID], p)
 		codeSet[p.Code] = struct{}{}
 	}
 	latest := map[string]map[string]any{}
+	events := map[string][]klineadjust.Event{}
 	if s.store != nil && len(codeSet) > 0 {
 		codes := make([]string, 0, len(codeSet))
 		for c := range codeSet {
@@ -92,6 +112,11 @@ func (s *Service) buildRunViews(ctx context.Context, runs []store.WencaiSubscrip
 		} else if got != nil {
 			latest = got
 		}
+		if ev, err := s.store.AdjustEventsMany(ctx, codes); err != nil {
+			slog.Default().Warn("问财订阅: 读取复权因子失败，收益按不复权计算", "codes", len(codes), "error", err)
+		} else if ev != nil {
+			events = ev
+		}
 	}
 	pickViews := make(map[int64][]Pick, len(runs))
 	out := make([]Run, 0, len(runs))
@@ -99,7 +124,7 @@ func (s *Service) buildRunViews(ctx context.Context, runs []store.WencaiSubscrip
 	totalPicks := 0
 	for _, r := range runs {
 		rv := runView(r)
-		pv, st := enrichPicks(byRun[r.ID], latest)
+		pv, st := enrichPicks(byRun[r.ID], latest, events)
 		rv.Stats = st
 		pickViews[r.ID] = pv
 		out = append(out, rv)

@@ -117,3 +117,20 @@ type IntradayProvider interface {
 type IndexAmountProvider interface {
 	IndexAmount(ctx context.Context, code, date string) (*float64, error)
 }
+
+// AdjustEvent 是一次除权除息事件（数值单位：每 10 股，与通达信 GBBQ XRXD 一致）。
+type AdjustEvent struct {
+	Code        string
+	Date        string // YYYYMMDD 除权除息日
+	Fenhong     float64
+	Peigujia    float64
+	Songzhuangu float64
+	Peigu       float64
+}
+
+// AdjustEventProvider 提供除权除息事件。
+// AllAdjustEvents 用于每日全市场刷新；AdjustEvents 用于单只股票按需兜底。
+type AdjustEventProvider interface {
+	AllAdjustEvents(ctx context.Context) ([]AdjustEvent, error)
+	AdjustEvents(ctx context.Context, code string) ([]AdjustEvent, error)
+}

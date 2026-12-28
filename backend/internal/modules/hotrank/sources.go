@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // 三平台抓取地址（测试可覆盖）。
@@ -164,12 +165,12 @@ func (f *Fetcher) THS(ctx context.Context, limit int) ([]RankRow, error) {
 	}
 
 	out := make([]RankRow, 0, limit)
-	for i, item := range resp.Data.StockList {
-		if i >= limit {
+	for _, item := range resp.Data.StockList {
+		if len(out) >= limit {
 			break
 		}
 		code := strings.TrimSpace(asString(item["code"]))
-		if code == "" {
+		if code == "" || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		rank := asInt(item["order"])
@@ -213,12 +214,16 @@ func (f *Fetcher) DFCF(ctx context.Context, limit int) ([]RankRow, error) {
 	}
 
 	out := make([]RankRow, 0, limit)
-	for i, item := range resp.Data {
-		if i >= limit {
+	for _, item := range resp.Data {
+		if len(out) >= limit {
 			break
 		}
-		sc := asString(item["sc"])
+		sc := strings.ToUpper(strings.TrimSpace(asString(item["sc"])))
 		if len(sc) < 8 {
+			continue
+		}
+		code := sc[len(sc)-6:]
+		if stockcode.IsExcludedCode(sc) || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		rc := asInt(item["rc"])
@@ -227,7 +232,7 @@ func (f *Fetcher) DFCF(ctx context.Context, limit int) ([]RankRow, error) {
 		}
 		out = append(out, RankRow{
 			Rank:    asInt(item["rk"]),
-			Code:    sc[len(sc)-6:],
+			Code:    code,
 			RankChg: rc,
 		})
 	}
@@ -286,8 +291,9 @@ func (f *Fetcher) TGB(ctx context.Context, limit int) ([]RankRow, error) {
 
 	out := make([]RankRow, 0, limit)
 	for _, it := range data.DTO {
-		code := tgbSymbolToCode(asString(it["fullCode"]))
-		if code == "" {
+		rawCode := asString(it["fullCode"])
+		code := tgbSymbolToCode(rawCode)
+		if code == "" || stockcode.IsExcludedCode(rawCode) || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		name := strings.TrimSpace(asString(it["stockName"]))
@@ -322,6 +328,14 @@ func (f *Fetcher) enrich(ctx context.Context, rows []RankRow) []RankRow {
 	if f.quotes == nil || len(rows) == 0 {
 		return rows
 	}
+	// 过滤北交所/新三板后再补行情。
+	clean := rows[:0]
+	for _, r := range rows {
+		if !stockcode.IsExcludedCode(r.Code) {
+			clean = append(clean, r)
+		}
+	}
+	rows = clean
 	codes := make([]string, 0, len(rows))
 	for _, r := range rows {
 		codes = append(codes, r.Code)

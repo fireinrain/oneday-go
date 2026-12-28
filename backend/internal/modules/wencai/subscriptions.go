@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -247,6 +248,9 @@ func (s *Service) ListSubscriptions(ctx context.Context, userID int64) ([]Subscr
 	}
 	out := make([]Subscription, 0, len(rows))
 	for _, r := range rows {
+		if isExcludedQuestion(r.Question) || isExcludedQuestion(r.Name) {
+			continue
+		}
 		out = append(out, subscriptionView(r))
 	}
 	return out, nil
@@ -310,7 +314,7 @@ func (s *Service) ownedSubscription(ctx context.Context, userID, id int64) (*sto
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	if sub == nil || sub.UserID != userID {
+	if sub == nil || sub.UserID != userID || isExcludedQuestion(sub.Question) || isExcludedQuestion(sub.Name) {
 		return nil, apperr.NotFound("策略订阅不存在或已被删除")
 	}
 	return sub, nil
@@ -408,7 +412,7 @@ func picksFromRows(rows []map[string]any) []store.WencaiSubscriptionPick {
 	out := make([]store.WencaiSubscriptionPick, 0, len(rows))
 	for _, row := range rows {
 		code := extractStockCode(row)
-		if code == "" {
+		if code == "" || stockcode.IsExcludedCode(code) || wencaiRowContainsBeijingContent(row) {
 			continue
 		}
 		if _, ok := seen[code]; ok {
@@ -438,6 +442,9 @@ func picksFromRows(rows []map[string]any) []store.WencaiSubscriptionPick {
 
 // executeSubscription 执行一次订阅（定时或手动），并把运行结果与入选快照落库。
 func (s *Service) executeSubscription(ctx context.Context, sub store.WencaiSubscription, tradeDate string, force bool) (Run, error) {
+	if isExcludedQuestion(sub.Question) || isExcludedQuestion(sub.Name) {
+		return Run{}, apperr.Validation("系统已按规则排除北交所/北证/新三板内容，该订阅不再执行")
+	}
 	attempts := 1
 	if existing, err := s.store.GetWencaiSubscriptionRunByDate(ctx, sub.ID, tradeDate); err == nil && existing != nil {
 		if !force && existing.Attempts > 0 {
@@ -558,6 +565,10 @@ func (s *Service) RunDueSubscriptions(ctx context.Context, now time.Time) error 
 	}
 	var errs []string
 	for _, sub := range subs {
+		if isExcludedQuestion(sub.Question) || isExcludedQuestion(sub.Name) {
+			slog.Default().Warn("问财订阅: 问句涉及北交所/北证/新三板，已跳过", "subscription_id", sub.ID)
+			continue
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

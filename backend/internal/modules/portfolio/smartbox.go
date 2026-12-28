@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 const defaultSmartboxURL = "https://smartbox.gtimg.cn/s3/"
@@ -78,7 +80,7 @@ func ParseSmartbox(text string, limit int) []SearchItem {
 		}
 		code := strings.TrimSpace(fields[1])
 		name := strings.Trim(strings.TrimSpace(fields[2]), `"`)
-		if code == "" || name == "" {
+		if code == "" || name == "" || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		name = unescapeUnicode(name)

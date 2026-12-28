@@ -3,11 +3,14 @@ package auction
 import (
 	"context"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Store 是本模块实际使用的数据访问能力（由消费方定义，*store.Store 天然满足）。
 type Store interface {
+	AdjustEvents(ctx context.Context, code string) ([]klineadjust.Event, error)
+	AdjustEventsMany(ctx context.Context, codes []string) (map[string][]klineadjust.Event, error)
 	CallAuctionDailyStatDates(ctx context.Context) ([]string, error)
 	CallAuctionDailyStats(ctx context.Context, limit int) ([]map[string]any, error)
 	CallAuctionDates(ctx context.Context) ([]string, error)

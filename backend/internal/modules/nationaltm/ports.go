@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
@@ -19,8 +20,10 @@ type Store interface {
 	NTLatestPositionCount(ctx context.Context) (int, error)
 	NTLatestPositions(ctx context.Context) ([]map[string]any, error)
 	NTLatestPrices(ctx context.Context) (map[string]float64, error)
+	NTLatestDates(ctx context.Context) (map[string]string, error)
 	NTLatestUpdate(ctx context.Context) (string, error)
 	NTMarketRows(ctx context.Context, code string) ([]map[string]any, error)
+	NTMarketRowsRange(ctx context.Context, tsCode string, start string, end string) ([]map[string]any, error)
 	NTOverviewAggregate(ctx context.Context, holder string, groupPatterns []string, status []string, confidence []string) (store.NTOverviewAgg, error)
 	NTPositionHistory(ctx context.Context, tsCode string, holder string) ([]map[string]any, error)
 	NTPositions(ctx context.Context, f store.NTPositionFilter) ([]map[string]any, int, error)
@@ -36,8 +39,10 @@ type Store interface {
 	StockCodes(ctx context.Context) ([]string, error)
 	StockNames(ctx context.Context) (map[string]string, error)
 	UpdateNTPositionCostsBatch(ctx context.Context, items []store.NTPositionCostUpdate) error
+	AdjustEvents(ctx context.Context, code string) ([]klineadjust.Event, error)
+	AdjustEventsMany(ctx context.Context, codes []string) (map[string][]klineadjust.Event, error)
 	UpsertNTFundamentals(ctx context.Context, rows []map[string]any) (int, error)
-	UpsertNTHistoryCost(ctx context.Context, code string, holder string, histCost float64, totalInvest float64, totalShares float64, firstBuy string, calcDate string) error
+	UpsertNTHistoryCost(ctx context.Context, code string, holder string, rec store.NTHistoryCostRecord) error
 	UpsertNTMarketData(ctx context.Context, rows []map[string]any) (int, error)
 	UpsertNTShareholders(ctx context.Context, rows []map[string]any) (int, error)
 	UpsertNTStockBasics(ctx context.Context, rows []map[string]any) error

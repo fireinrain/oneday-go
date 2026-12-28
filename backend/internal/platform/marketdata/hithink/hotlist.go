@@ -3,6 +3,8 @@ package hithink
 import (
 	"context"
 	"net/url"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // HotStock 是热股榜单条目。
@@ -35,7 +37,29 @@ func (c *Client) HotStockList(ctx context.Context, period string, limit int) ([]
 	if err := c.get(ctx, "/api/a-share/special-data/hot-stock-list", params, &data); err != nil {
 		return nil, 0, err
 	}
-	return data.Item, data.Timestamp, nil
+	return filterHotStocks(data.Item), data.Timestamp, nil
+}
+
+func filterHotStocks(items []HotStock) []HotStock {
+	out := make([]HotStock, 0, len(items))
+	for _, it := range items {
+		if stockcode.IsExcludedCode(it.Ticker) || stockcode.IsExcludedCode(it.THSCode) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func filterHotStockHistory(items []HotStockHistoryItem) []HotStockHistoryItem {
+	out := make([]HotStockHistoryItem, 0, len(items))
+	for _, it := range items {
+		if stockcode.IsExcludedCode(it.Ticker) || stockcode.IsExcludedCode(it.THSCode) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // HotStockHistoryItem 是历史热股榜条目。
@@ -57,7 +81,7 @@ func (c *Client) HotStockHistory(ctx context.Context, date string) ([]HotStockHi
 	if err := c.get(ctx, "/api/a-share/special-data/hot-stock-list-history", params, &data); err != nil {
 		return nil, "", 0, err
 	}
-	return data.Item, data.Date, data.DateMS, nil
+	return filterHotStockHistory(data.Item), data.Date, data.DateMS, nil
 }
 
 // HotStockRankPoint 是热榜排名走势点。
@@ -71,6 +95,9 @@ type HotStockRankPoint struct {
 
 // HotStockRankTrend 查询单只 A 股在 [start, end] 内的热榜排名走势。
 func (c *Client) HotStockRankTrend(ctx context.Context, thscode, start, end string) ([]HotStockRankPoint, int64, error) {
+	if stockcode.IsExcludedCode(thscode) {
+		return []HotStockRankPoint{}, 0, nil
+	}
 	params := url.Values{"thscode": {thscode}, "start_date": {start}, "end_date": {end}}
 	var data struct {
 		Timestamp int64               `json:"timestamp"`
@@ -79,7 +106,14 @@ func (c *Client) HotStockRankTrend(ctx context.Context, thscode, start, end stri
 	if err := c.get(ctx, "/api/a-share/special-data/hot-stock-rank-trend", params, &data); err != nil {
 		return nil, 0, err
 	}
-	return data.Item, data.Timestamp, nil
+	out := make([]HotStockRankPoint, 0, len(data.Item))
+	for _, it := range data.Item {
+		if stockcode.IsExcludedCode(it.Ticker) || stockcode.IsExcludedCode(it.THSCode) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, data.Timestamp, nil
 }
 
 // SkyrocketList 返回 A 股热度排名飙升榜。
@@ -101,5 +135,5 @@ func (c *Client) SkyrocketList(ctx context.Context, period string, limit int) ([
 	if err := c.get(ctx, "/api/a-share/special-data/skyrocket-list", params, &data); err != nil {
 		return nil, 0, err
 	}
-	return data.Item, data.Timestamp, nil
+	return filterHotStocks(data.Item), data.Timestamp, nil
 }

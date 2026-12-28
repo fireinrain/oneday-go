@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"database/sql"
+	"math"
 	"testing"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
@@ -307,4 +308,54 @@ func TestEnsureKlineRange(t *testing.T) {
 	}
 	// 未注入时不应 panic。
 	(&Service{}).ensureKlineRange(context.Background(), []string{"600000"}, "20260101", "20260201")
+}
+
+func TestPickPerfUsesAdjustedReturn(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`INSERT INTO limit_up_pool(date, code, name) VALUES ('20260105','000099','占位'), ('20260106','000099','占位')`,
+		`INSERT INTO limit_up_pool(date, code, name, price, pct, amount, turnover, break_count, consecutive, first_seal) VALUES
+			('20260106','600000','甲',10,10,500000000,12,2,1,'093000')`,
+		`INSERT INTO trade_calendar(cal_date, is_open) VALUES
+			('20260105',1), ('20260106',1), ('20260107',1), ('20260108',1)`,
+		// 2026-01-08 每 10 股转增 10 股（m=2），原始价减半。
+		`INSERT INTO adjust_factor(code, date, songzhuangu, qfq_mul, qfq_add, source) VALUES
+			('600000', '20260108', 10, 0.5, 0, 'test')`,
+		`INSERT INTO daily_kline(code, date, open, high, low, close, volume) VALUES
+			('600000','20260106',9.8,10,9.7,10,1000),
+			('600000','20260107',10.5,10.9,10.4,10.6,1200),
+			('600000','20260108',5.4,5.5,5.3,5.45,1300)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(store.New(db))
+	if _, err := svc.RunDate(ctx, "20260106", []string{"stock-skill"}, true); err != nil {
+		t.Fatal(err)
+	}
+	var rOO, rCO, rCC float64
+	var open2, close2 float64
+	err = db.QueryRow(`SELECT r_oo, r_co, r_cc, open_2, close_2
+		FROM strategy_pick_perf WHERE signal_date='20260106' AND strategy='stock-skill' AND code='600000'`).
+		Scan(&rOO, &rCO, &rCC, &open2, &close2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 卖出日除权：5.4/0.5=10.8，5.45/0.5=10.9，换算到买入日基准。
+	if math.Abs(rCC-2.83) > 0.011 || math.Abs(close2-10.9) > 1e-6 {
+		t.Fatalf("r_cc=%.3f close_2=%.3f, want adjusted 2.83 / 10.9", rCC, close2)
+	}
+	if math.Abs(rOO-2.857) > 0.002 || math.Abs(open2-10.8) > 1e-6 || math.Abs(rCO-1.887) > 0.002 {
+		t.Fatalf("r_oo=%.3f r_co=%.3f open_2=%.3f", rOO, rCO, open2)
+	}
 }

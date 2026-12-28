@@ -17,7 +17,9 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/modules/strategy"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
@@ -54,6 +56,9 @@ func (s *Service) ensureKlines(ctx context.Context, datesByCode map[string][]str
 	}
 	codes := make([]string, 0, len(datesByCode))
 	for code := range datesByCode {
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		codes = append(codes, code)
 	}
 	sort.Strings(codes)
@@ -153,6 +158,9 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 	}
 	tradable := make([]sbase.Signal, 0, len(raw))
 	for _, sig := range raw {
+		if stockcode.IsExcludedCode(sig.Code) {
+			continue
+		}
 		if !strings.Contains(sig.Mode, "回避") {
 			tradable = append(tradable, sig)
 		}
@@ -198,6 +206,10 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 	lo, hi := klineWindow(from, to, holdDays)
 
 	slices, err := s.store.KlineSeriesMany(ctx, codes, lo, hi)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
@@ -272,13 +284,16 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 			skipped = append(skipped, signalMap(sig, "T+1 无日线"))
 			continue
 		}
+		evs := adjustEvents[code]
 		openPx := dbval.OrZero(dbval.Float(k1, "open"))
+		// sig.Price 来自策略的前复权序列，锚定日可能是回测末日/未来窗口，不能直接当 T 日原始收盘。
+		// 回测只认原始日线收盘；仅当原始 K 缺失时才退回信号价（兼容无日线的旧数据）。
+		rawPrev := rawSignalClose(km, sig.Price, d)
+		// 竞价缺口按 T 日收盘到 T+1 的除权参考昨收计算，避免除权日被误判为低开。
 		var prevClose *float64
-		if sig.Price != 0 {
-			v := sig.Price
+		if rawPrev != nil {
+			v := klineadjust.ReferenceClose(*rawPrev, d, nxt, evs)
 			prevClose = &v
-		} else if k := km[d]; k != nil {
-			prevClose = dbval.Float(k, "close")
 		}
 
 		var gap *float64
@@ -316,12 +331,8 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 			}
 		}
 
+		// 原始 K 线 + 除权参考昨收，精确判断 T+1 是否封死涨停。
 		sealedBase := prevClose
-		if k := km[d]; k != nil {
-			if v := dbval.Float(k, "close"); v != nil {
-				sealedBase = v
-			}
-		}
 		limit := sbase.LimitPct(code, sig.Name)
 		if buyOn == "open" && sealedBase != nil &&
 			sbase.IsSealedLimitUp(k1, *sealedBase, &limit) {
@@ -346,7 +357,8 @@ func (s *Service) Run(ctx context.Context, strategyName, from, to string,
 				exitReason += "·" + why
 			}
 		} else if k2 != nil && dbval.Float(k2, "open") != nil {
-			v := dbval.OrZero(dbval.Float(k2, "open"))
+			// 卖出日可能在买入日之后发生除权，价格换算到买入日基准再算收益。
+			v := klineadjust.InBasis(dbval.OrZero(dbval.Float(k2, "open")), nxt, t2, evs)
 			exitPx = &v
 		} else if v := dbval.Float(k1, "close"); v != nil {
 			exitPx = v
@@ -403,6 +415,20 @@ func signalMap(sig sbase.Signal, reason string) map[string]any {
 		"mode": sig.Mode, "price": sig.Price, "score": sig.Score,
 		"meta_json": sig.MetaJSON, "tradeable": sig.Tradeable, "reason": reason,
 	}
+}
+
+// rawSignalClose 返回信号日 T 的原始收盘价；优先读原始日线，避免把策略前复权价误当原始价。
+func rawSignalClose(km map[string]map[string]any, sigPrice float64, date string) *float64 {
+	if k := km[date]; k != nil {
+		if v := dbval.Float(k, "close"); v != nil {
+			return v
+		}
+	}
+	if sigPrice != 0 {
+		v := sigPrice
+		return &v
+	}
+	return nil
 }
 
 func gapVal(g *float64) any {

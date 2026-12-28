@@ -146,3 +146,72 @@ func TestEnsureKlines(t *testing.T) {
 		t.Fatalf("got = %v", got)
 	}
 }
+
+func TestRunUsesAdjustedGapAcrossExDate(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{
+		`INSERT INTO limit_up_pool(date, code, name) VALUES ('20260105','000099','占位'), ('20260106','000099','占位')`,
+		`INSERT INTO limit_up_pool(date, code, name, price, pct, amount, turnover, break_count, consecutive, first_seal) VALUES
+			('20260106','600000','甲',10,10,500000000,12,2,1,'093000')`,
+		`INSERT INTO trade_calendar(cal_date, is_open) VALUES
+			('20260105',1), ('20260106',1), ('20260107',1), ('20260108',1)`,
+		// T+1（20260107）每 10 股转增 10 股：原始开盘 5.25 对应除权参考昨收 5.0，竞价高开 5%。
+		`INSERT INTO adjust_factor(code, date, songzhuangu, qfq_mul, qfq_add, source) VALUES
+			('600000', '20260107', 10, 0.5, 0, 'test')`,
+		`INSERT INTO daily_kline(code, date, open, high, low, close, volume) VALUES
+			('600000','20260106',9.8,10,9.7,10,1000),
+			('600000','20260107',5.25,5.5,5.2,5.3,1200),
+			('600000','20260108',5.4,5.5,5.3,5.45,1300)`,
+	}
+	for _, stmt := range stmts {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := NewService(store.New(db))
+	res, err := svc.Run(ctx, "stock-skill", "20260105", "20260108", map[string]any{"buy_on": "open"}, "confirm", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trades, _ := res["trades"].([]map[string]any)
+	if len(trades) != 1 {
+		t.Fatalf("trades = %d, skipped=%v res=%v", len(trades), res["skipped"], res)
+	}
+	tr := trades[0]
+	if tr["code"] != "600000" {
+		t.Fatalf("trade = %v", tr)
+	}
+	gapPtr, _ := tr["gap"].(*float64)
+	if gapPtr == nil || *gapPtr < 4.99 || *gapPtr > 5.01 {
+		t.Fatalf("gap = %v, want 5.0 (ex-right reference close)", tr["gap"])
+	}
+	pnl, _ := tr["pnl"].(float64)
+	if pnl < 2.85 || pnl > 2.87 {
+		t.Fatalf("pnl = %v, want 2.86", tr["pnl"])
+	}
+}
+
+func TestRawSignalClosePrefersRawKline(t *testing.T) {
+	km := map[string]map[string]any{
+		"20260106": {"date": "20260106", "close": 10.0},
+	}
+	// 策略把 T 日价格按末日基准前复权成 5.0；回测缺口/涨停判断必须用原始 10.0。
+	if got := rawSignalClose(km, 5.0, "20260106"); got == nil || *got != 10.0 {
+		t.Fatalf("rawSignalClose = %v, want 10.0", got)
+	}
+	// 原始日线缺失时退回信号价。
+	if got := rawSignalClose(map[string]map[string]any{}, 5.0, "20260106"); got == nil || *got != 5.0 {
+		t.Fatalf("fallback rawSignalClose = %v, want 5.0", got)
+	}
+	if got := rawSignalClose(map[string]map[string]any{}, 0, "20260106"); got != nil {
+		t.Fatalf("empty rawSignalClose = %v, want nil", got)
+	}
+}

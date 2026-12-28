@@ -13,6 +13,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/marketclock"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -57,6 +58,15 @@ func (s *Service) List(ctx context.Context, withQuote, withPct bool) (map[string
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
+	// 历史自选可能包含北交所/北证/新三板标的，读取时统一剔除。
+	cleanItems := make([]map[string]any, 0, len(items))
+	for _, it := range items {
+		if stockcode.IsExcludedCode(dbval.String(it, "code")) {
+			continue
+		}
+		cleanItems = append(cleanItems, it)
+	}
+	items = cleanItems
 	if len(items) == 0 {
 		return map[string]any{"items": []map[string]any{}, "market_status": s.status()}, nil
 	}
@@ -97,6 +107,9 @@ func (s *Service) Add(ctx context.Context, in AddInput) (map[string]any, error) 
 	code := strings.TrimSpace(in.Code)
 	if len(code) != 6 || !isDigits(code) {
 		return nil, apperr.BadRequest("code 必须为 6 位数字")
+	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
 	}
 	var addPrice *float64
 	if s.quotes != nil {
@@ -144,7 +157,7 @@ func (s *Service) Import(ctx context.Context, in ImportInput) (store.ImportResul
 	seen := make(map[string]bool, total)
 	collect := func(code string) {
 		code = strings.TrimSpace(code)
-		if len(code) == 6 && isDigits(code) && !seen[code] {
+		if len(code) == 6 && isDigits(code) && !stockcode.IsExcludedCode(code) && !seen[code] {
 			seen[code] = true
 			codes = append(codes, code)
 		}
@@ -221,6 +234,14 @@ func (s *Service) SetAlerts(ctx context.Context, id int64, in AlertsInput) error
 
 // Quote 按代码批量返回行情（缓存 5s）。
 func (s *Service) Quote(ctx context.Context, codes []string) (map[string]any, error) {
+	clean := make([]string, 0, len(codes))
+	for _, code := range codes {
+		if code == "" || stockcode.IsExcludedCode(code) {
+			continue
+		}
+		clean = append(clean, code)
+	}
+	codes = clean
 	if len(codes) == 0 {
 		return map[string]any{"quotes": map[string]Quote{}}, nil
 	}
@@ -248,6 +269,11 @@ func (s *Service) Quote(ctx context.Context, codes []string) (map[string]any, er
 		return nil, err
 	}
 	quotes, _ := raw.(map[string]Quote)
+	for code := range quotes {
+		if stockcode.IsExcludedCode(code) {
+			delete(quotes, code)
+		}
+	}
 	return map[string]any{"quotes": quotes, "market_status": s.status()}, nil
 }
 
@@ -256,6 +282,17 @@ func (s *Service) Groups(ctx context.Context) ([]map[string]any, error) {
 	groups, err := s.store.ListWatchlistGroups(ctx)
 	if err != nil {
 		return nil, apperr.Internal(err)
+	}
+	for _, g := range groups {
+		items, _ := g["items"].([]map[string]any)
+		clean := make([]map[string]any, 0, len(items))
+		for _, it := range items {
+			if stockcode.IsExcludedCode(dbval.String(it, "code")) {
+				continue
+			}
+			clean = append(clean, it)
+		}
+		g["items"] = clean
 	}
 	return groups, nil
 }
@@ -321,7 +358,7 @@ func (s *Service) RemoveGroupItem(ctx context.Context, groupID, watchlistID int6
 // 注：曾评估过一次窗口函数批量查询，75 只票实测 272ms，
 // 远慢于逐票 LIMIT 查询（7.7ms），故保留逐票。
 func (s *Service) rangeData(ctx context.Context, code string) map[string]any {
-	if s.ranges == nil {
+	if s.ranges == nil || stockcode.IsExcludedCode(code) {
 		return map[string]any{}
 	}
 	compute := func(ctx context.Context) any {

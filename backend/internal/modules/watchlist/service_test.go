@@ -320,3 +320,27 @@ func TestRangeDataFetchesWhenNoLocalKline(t *testing.T) {
 		t.Fatalf("data = %v", data)
 	}
 }
+
+func TestKlineRecentMAPctAdjustsExDate(t *testing.T) {
+	_, db := newTestService(t, nil, nil, false)
+	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close) VALUES
+		('603596','20261109',27.11), ('603596','20261110',19.53)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO adjust_factor(code,date,songzhuangu,qfq_mul,qfq_add,source)
+		VALUES('603596','20261110',4.2,0.7042253521126761,0,'test')`); err != nil {
+		t.Fatal(err)
+	}
+	ma, pct, err := store.New(db).KlineRecentMAPct(context.Background(), "603596", []int{2}, []int{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 前复权后 11-09 收盘 19.091549，与 19.53 的均值 19.311。
+	if ma["ma2"] != 19.311 {
+		t.Fatalf("ma2 = %v", ma["ma2"])
+	}
+	// 真实单日 +2.30%，不含除权缺口。
+	if pct["pct_1"] != 2.3 {
+		t.Fatalf("pct_1 = %v", pct["pct_1"])
+	}
+}

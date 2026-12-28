@@ -29,13 +29,13 @@ func (s *Store) RefreshKlineYearStat(ctx context.Context) (int, int, error) {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO kline_year_stat(year, dates, codes, rows, refreshed_at)
 		SELECT substr(date,1,4), COUNT(DISTINCT date), COUNT(DISTINCT code), COUNT(*), ?
-		FROM daily_kline GROUP BY substr(date,1,4)`, now); err != nil {
+		FROM daily_kline WHERE `+notExcludedSQL("code")+` GROUP BY substr(date,1,4)`, now); err != nil {
 		return 0, 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO kline_year_code_cnt(year, code, cnt)
 		SELECT substr(date,1,4), code, COUNT(*)
-		FROM daily_kline GROUP BY substr(date,1,4), code`); err != nil {
+		FROM daily_kline WHERE `+notExcludedSQL("code")+` GROUP BY substr(date,1,4), code`); err != nil {
 		return 0, 0, err
 	}
 
@@ -54,7 +54,8 @@ func (s *Store) RefreshKlineYearStat(ctx context.Context) (int, int, error) {
 
 // KlineYearCodeCounts 读取按年每票行数汇总。
 func (s *Store) KlineYearCodeCounts(ctx context.Context) ([]map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT year, code, cnt FROM kline_year_code_cnt`)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT year, code, cnt FROM kline_year_code_cnt WHERE `+notExcludedSQL("code"))
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +77,8 @@ func (s *Store) KlineYearStatRows(ctx context.Context) ([]map[string]any, error)
 // StockCodeCount 返回股票池中的代码数。
 func (s *Store) StockCodeCount(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT code) FROM stock_list`).Scan(&n)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT code) FROM stock_list WHERE `+notExcludedSQL("code")).Scan(&n)
 	return n, err
 }
 

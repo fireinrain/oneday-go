@@ -1,5 +1,156 @@
 # 迁移进度
 
+## 2026-12-28（国家队 K-051 深度补齐 · 第五阶段）
+
+### 已完成
+
+- 迁移 `0006_nationaltm_history_cost_v2.sql`（三方言）：`nt_history_cost` 新增 `basis_date VARCHAR(16)`、`calc_version INTEGER NOT NULL DEFAULT 1`；不新增表（仍 56 张）。
+- `nationaltm/adjust.go`：重构为 `CalcSingleHolderSeries` 按披露期重建状态：送转自动加股不计成本；配股按披露股数增量推定参与比例（0~1），被动股数单列 `PassiveDelta/BonusShares/RightsShares`，超出足额配股部分才归主动增持、低于仅送转部分归主动减持；现金分红按机构类型简化税后冲减净成本；主动增持按报告期 90 日 VWAP×0.95、减持按移动平均净成本结转；>180 天重置持有段；首期缺行情标记 `CostKnown=false`；同一报告期 `TOP10/TOP10_FLOAT` 去重优先 `TOP10`。
+- `nationaltm/historytrace.go` + `store/nationaltm.go`：`NTHistoryCostRows/NTHistoryCosts` 读取 v2 字段；`UpsertNTHistoryCost` 改为 `store.NTHistoryCostRecord`；`RunHistoryTrace` 写入实际披露股数/名义净成本/`basis_date`/`calc_version=2`；增量考古目标纳入 `calc_version<2` 旧档案。
+- `nationaltm/engine.go`：`RunAnalysis` 自动回填/升级缺失、旧版或落后于最新披露的 `nt_history_cost`，并用当期披露序列重建 `nt_positions_analysis`；成本/当前价换算按持有人视角事件（税后分红、按参与比例缩放配股）；`generateChangeAnalysis` 剥离送转/配股被动变化，纯被动不再误报增持/减持，被动与主动抵消/叠加分别列示；`RepairAnalysis` 改为直接全量重建。
+- 前端：`NtHistoryCost` 接口补 `basis_date/calc_version`；`NationalTm.vue` 历史成本表头改为“回溯净成本/最新披露持股(万股)/净成本投入(万)/口径基准”。
+- 测试：更新原有跨除权断言（送转后成本 4.75、实际股数 200、净投入 950 万元；跨除权盈亏 15.79%；修复 profit_opt 21.88%）；新增 `k051_test.go` 覆盖配股未参与/半额/足额/超额主动增持、红利税（0%/10%）、TOP10 与 TOP10_FLOAT 去重、变动文案主动/被动拆分；`adjust_test.go` 增加旧 `nt_history_cost` 自动回填与重复披露只生成一条分析结果断言。
+- 文档：D-035、K-051、D-033、feature-matrix、data-lineage、migrations README。
+
+### 已知边界（公开披露数据限制）
+
+- 披露数据只有报告期期末持股，无法还原区间内每笔主动买卖的精确时点；按“区间持续持有 + 除权日顺序模拟”拆分，主动增减归集到报告期，配股与主动买卖同区间时参与比例只能推定。
+- 红利税为简化假设：长期国家队机构 0%、其他机构 10%，不构成税务意见；不处理持股期限分档、红利税递延到卖出等细则。
+- `nt_history_cost` 自动回填基于本地 `nt_shareholders` 可见披露；更早的完整历史仍需 `RunHistoryTrace(full)` 全量考古，增量考古会自动重试旧版本档案。
+- `nt_positions_analysis.curr_price` 仍为原始最新价，跨除权日不可直接与复权盈亏率相减核对。
+
+### 验证
+
+- 后端：`gofmt -l internal` 无输出；`go vet ./...`、`go build ./...`、`go test ./...` 全部通过（`internal/modules/nationaltm` 全量测试通过，含新增 K-051 配股/红利税/去重/文案/自动回填用例；数据库迁移三方言集成测试通过，表数仍为 56）。
+- 前端：`web` 下 `npm run build`（含 `vue-tsc -b`）通过。
+
+## 2026-12-28（组合 portfolio 公司行动账本 · 第四阶段）
+
+### 已完成
+
+- 迁移 `0005_portfolio_corporate_actions.sql`（三方言）：`portfolio_position.opened_at` 记录当前持仓段首次买入日；新增 `portfolio_corporate_action` 幂等账本（唯一键 `portfolio_id+code+ex_date`），记录事件快照、股数/成本/现金变动、状态与说明；新库 56 张表。
+- `store/portfolio.go`：`UpsertPortfolioPosition` 写入/保留 `opened_at`；新增 `ApplyPortfolioCorporateAction`（事务：查重 -> 更新持仓并清空旧价 -> 更新组合现金/已实现 -> 写流水）、`PortfolioCorporateActions`、`PortfolioDividendIncome`；`DeletePortfolio` 同步清理流水。
+- `modules/portfolio/corporate.go` + `service.go`：
+  - `applyCorporateActions` 懒结算：送转加股摊薄成本、现金分红（含税简化）入现金与已实现、配股默认自动足额参与（现金不足整笔放弃并记 `partial`/`skipped` 原因），事件按除权日排序；`ex_date > opened_at` 判断享权，除权日当天买入不享权。
+  - `Trade` 成交前先结算至成交日再按原始价撮合；`Detail/snapshot`、`Refresh`、`RefreshAll`（盘后 `portfolio_refresh`）自动补记；`adjust_factors` 日更顺序在组合刷新之前。
+  - 组合指标新增 `dividend_income`，`realized` = 卖出已实现 + 累计分红；详情响应新增 `corporate_actions`。
+- 前端 `Portfolio.vue` + `api/index.ts`：新增“公司行动”流水表（除权日、方案说明、股数/现金变动、成本、状态）与“累计分红”展示。
+- 测试：新增 `modules/portfolio/corporate_test.go` 覆盖送转+派息、配股足额/不足/部分、除权日买入不享权、除权日卖出先结算，以及重复查询/刷新幂等。
+- 文档：`docs/architecture/corporate-action-ledger.md` 更新为组合已实施/模交未实施；D-034、K-052、K-050、feature-matrix、data-lineage、migrations README。
+
+### 已知边界（K-052）
+
+- 不做历史交易全量重放：旧库 `opened_at` 迁移按最早买入交易回填，旧持仓若曾在除权日前后部分买卖需人工核对；旧 `portfolio_trade.pnl` / 历史 `portfolio_nav` 不回溯重算。
+- 补录早于已处理除权日的交易不会回溯调整，建议按时间顺序录入或重建组合。
+- 现金分红按含税不扣红利税；配股默认自动足额参与，不支持逐事件选择参与/放弃；送转/配股股数四舍五入取整，不考虑碎股/停牌特殊规则。
+- 模拟交易 `game` 仍按用户确认维持原样。
+
+### 验证
+
+- `gofmt -l internal` 无输出；`go vet ./...`、`go build ./...`、`go test ./...` 全部通过（含新增 `TestCorporateAction*` 与迁移表数 56 断言）。
+- 前端 `npm run build`（含 `vue-tsc -b`）通过。
+
+## 2026-12-28（国家队持仓复权口径补齐 · 第三阶段）
+
+### 已完成
+
+- `shared/klineadjust`：新增 `ShareMultiplier(fromDate,toDate,events)`（区间送转/配股股数倍率）、`PriceToBasis(price,baseDate,date,events)`（任意日原始价换算到指定基准，date 早/晚于基准分别走 QFQ/InBasis）、`VolumeToBasis(volume,baseDate,date,events)`（成交量按股数倍率折算到基准股本），并补跨除权单测。
+- `nationaltm` 核心计算改复权口径：
+  - 新增 `nationaltm/adjust.go`：`windowVWAPInBasis` 对窗口内每日原始 VWAP（`amount/(volume*100)`）和成交量都换算到基准日再加权；无除权事件时退化为原 `SUM(amount)/(SUM(volume)*100)`，结果与改造前完全一致。
+  - `CalcSingleHolder` 保留旧签名转调 `CalcSingleHolderAdjusted`：连续持有段以 `first_buy_date` 为基准，90 日买入 VWAP 按基准复权，买入/卖出股数按 `ShareMultiplier` 折算到基准股本，返回成本/股数/投入均为基准口径；`RunHistoryTrace` 读取 `adjust_factor` 后调用，写回 `nt_history_cost`。
+  - `engine.RunAnalysis` / `RepairAnalysis`：读取 `NTLatestDates`（每票最新交易日）和 `adjust_factor`；30/60/90 日 VWAP 换算到报告期 `end_date` 基准；原始最新价保留写入 `curr_price` 供展示与市值计算，但盈亏率/状态/`change_analysis` 用「折算到报告期基准的现价」对比同基准的成本；`nt_history_cost` 的历史成本按 `first_buy_date -> end_date` 换算后再对比。
+  - `store/nationaltm.go` + `ports.go`：新增 `AdjustEvents` / `AdjustEventsMany`、`NTMarketRowsRange`、`NTLatestDates`。
+- 测试：新增 `nationaltm/adjust_test.go` 覆盖 `CalcSingleHolderAdjusted` 跨 10 转 10、`RunAnalysis`/`RepairAnalysis` 跨除权（原始现价 5.5 展示、复权盈亏 10%、修复 `profit_rate_opt=0.1579`）、`RunHistoryTrace` 从 `adjust_factor` 读取事件（cost 9.5 / shares 150 / invest 1425）。
+- 文档：`decisions.md`（D-033）、`known-issues.md`（K-050、新增 K-051）、`feature-matrix.md`、`data-lineage.md`。
+
+### 已知边界（复杂规则，只记录不实现）
+
+- 东财股东披露股数变化不剥离送转/配股导致的被动增减：`diff>0` 仍按「买入」、`diff<0` 仍按「卖出」处理；送转后披露股数增加会被当作买入，按 `ShareMultiplier` 折算为基准股本，因此基准股数不完全等于实际披露股数，`total_shares`/`total_invest` 为基准口径。
+- 未处理配股是否参与、现金红利税、股东报告期与实际除权日之间的精确对应/买入时点拆分。
+- 历史 `nt_history_cost` 旧数据不会自动回溯；需重新执行 `RunHistoryTrace(full)`（UI 历史追溯全量模式）才会按新口径重算。旧 `nt_positions_analysis` 需重跑 `RunAnalysis` 或修复分析后刷新。
+- `nt_positions_analysis` 的 `curr_price` 仍为原始最新价（展示/市值不变）；`profit_rate`/成本区间为复权口径，两者跨除权日不可直接相减核对。
+
+### 验证
+
+- `gofmt -l internal` 无输出；`go vet ./...`、`go build ./...`、`go test ./...` 全部通过（含新增跨除权测试）。
+- 前端 `npm run build` 通过。
+
+## 2026-12-28（复权口径全量审计：收益/回测/策略/跟踪统一 · 第二阶段）
+
+### 已完成
+
+- `shared/klineadjust`：新增 `InBasis(price, baseDate, date, events)`（把 date 原始价换算回 baseDate 原始价轴，局部后复权）与逆变换 `FromBasis`；`AdjustRows` 同步调整 `vwap`。
+- 收益与回测：
+  - `strategy/pickperf_run.go`：买卖价按买入日基准换算，`open_2/close_2/r_oo/r_oc/r_co/r_cc/n_*` 全部复权口径；封死涨停判断仍用原始 `pre_close`；新增跨除权单测（10 转 10 后 `r_cc≈2.83%`）。
+  - `backtest/service.go`：T+1 竞价缺口用除权参考昨收，T+2 卖出价用 `InBasis` 回到买入日基准；T 日昨收优先读原始日线收盘（`sig.Price` 来自策略复权序列，不能直接当原始价），仅缺失时回退信号价；新增跨除权单测（T+1 除权，gap=5%，pnl≈2.86%）与 `rawSignalClose` 回归测试。
+  - `auction/validation.go`：T+1 跌停判断用 `ReferenceClose`，退出收益率与 MFE/MAE 日线用 `InBasis`；新增跨除权单测（000001 10 转 10 后平均净收益≈2.528%）。
+- 策略与指标：
+  - 新增 `strategy/adjusted_store.go`：为所有策略提供以查询末日为基准的前复权日线，并注入 `day_pct`（原始收盘相对除权参考昨收）与复权 `vwap`；5 个策略逻辑文件改用 `dayPctOf`（`mabreak/moneyflow/limitup_pullback/zhaban/trendresonance`），避免把除权缺口当成涨停/放量。
+  - `store/watchlist.go` `KlineRecentMAPct`：按最新日期为基准前复权后计算均线与区间涨幅；新增跨除权单测。
+  - `modules/xuanxue`：`Predict` 昨收用除权参考昨收，`techMetrics`/`Settlement`/`kline5d` 使用前复权序列；新增 `kline5d` 跨除权单测（5 日涨幅应为 +9.0% 而非 -45.5%）。
+- 涨停跟踪：
+  - 新增 `track/adjust.go`（`rowsToBaseForward` / `rowsToBaseBackward` / `fromBasisAny`）；建池前历史日线 QFQ 到 `zt_date`，后续日线 `InBasis` 回基准。
+  - `RefreshOne`/`RefreshEntered` 按 `basis_date` 计算均线、支撑、回撤、止损/止盈/移动止盈；`Confirm` 把涨停日基准的 `entry_price/entry_stop` 换算到入场最新日原始价并同步写顶层字段；`Exit` 把退出价换算回 `basis_date` 基准。
+  - 新增 `RefreshEntered` 跨除权（不触发假止损，peak 正确）与 `Confirm/Exit` 跨除权专项单测。
+- 文档：`decisions.md`（D-033）、`known-issues.md`（K-050）、`feature-matrix.md`、`data-lineage.md`；新增 `docs/architecture/corporate-action-ledger.md`（组合/模拟交易账本调研存档，**暂不实施**）。
+
+### 已知边界
+
+- 组合 `portfolio` 与模拟交易 `game` 经用户确认（2026-12-28）**维持原样**：直接记录，暂不考虑送转调整持股数、配股扣款、现金分红入账这些因素，不做代码改动，也不作为待办。
+- 历史已写入的 `picked` 表现与 `track_daily` 行不自动回溯重算；旧 `track_pool` 无 `basis_date` 的记录继续走原始价逻辑（不做历史迁移）。
+- `xuanxue` 的成交量比等量能指标未做送转股本体量调整。
+
+### 验证
+
+```
+go test ./internal/shared/klineadjust       通过
+go test ./internal/modules/strategy         通过
+go test ./internal/modules/backtest         通过
+go test ./internal/modules/auction          通过
+go test ./internal/modules/watchlist        通过
+go test ./internal/modules/xuanxue          通过
+go test ./internal/modules/track            通过
+```
+
+## 2026-12-28（复权因子体系：原始日线 + GBBQ 因子 + 前复权自绘 K 线）
+
+### 已完成
+
+- 新增迁移 `0004_adjust_factor.sql`（SQLite/MySQL/PostgreSQL 三方言）：
+  - `adjust_factor(code,date,fenhong,peigujia,songzhuangu,peigu,qfq_mul,qfq_add,source,updated_at)`
+    按除权除息日保存通达信 GBBQ XRXD 事件；`daily_kline` 保持不复权原始价不动；
+  - `adjust_factor_sync` 记录 `code='*'` 全市场同步与单只按需同步时间，避免重复抓取；
+  - 迁移后新库 55 张表。
+- 新增 `shared/klineadjust`：按「每 10 股」口径的仿射复权（现金分红/送转/配股精确），
+  提供 `qfq`、`hfq`、`none` 以及 `pre_close`（除权参考昨收）计算；单测覆盖送转、分红、配股、多事件复合。
+- 数据源与同步：
+  - `tdx.Provider.AllAdjustEvents` 每日 HTTPS 下载一次 `gbbq.zip`（约 6MB、6.9 万条 XRXD），
+    `AdjustEvents(code)` 通过 `GetGbbq` 单只兜底；
+  - `klinefill.FactorSyncer`：`SyncAll` 原子全量替换；`EnsureCode` 按 24h TTL 单只兜底；
+  - 日更重活组新增 `adjust_factors` 步骤（全市场日线更新之后执行）；
+  - `klinefill.Ensurer` 在补线写入或命中缓存时顺带确保因子最新（失败仅告警不阻断 K 线）。
+- `GET /api/stock/:code/kline` 新增 `adjust=qfq|hfq|none`（缺省 `qfq`）：
+  - 返回 `kline` 复权序列 + `raw_kline` 原始序列（带 `pre_close` 除权参考昨收）、`adjust`、`factor_count`；
+  - 非法 `adjust` 返回 422；涨停判断仍用原始价，不拿复权价硬比。
+- `KlineModal.vue` 展示默认前复权，涨停标注改读 `raw_kline` + `pre_close`，标注价跟随复权价格轴；
+  区间统计使用复权序列；`api.kline` 默认 `adjust=qfq` 并补充类型。
+- 问财策略订阅「选出后至今表现」：入选价按区间除权事件折算到最新基准后计算收益，
+  避免除权日造成假亏损（例如 603596 除权后应约 +2.3%，不是 -28%）。
+- 文档：`migrations/README.md`、`decisions.md`（D-032）、`known-issues.md`（K-049）、`feature-matrix.md`。
+
+### 验证
+
+```
+gofmt -l internal                      无输出
+go build ./...                       通过
+go test ./internal/...               全部通过
+go vet ./...                         通过
+cd web && npm run build              vue-tsc + vite build 通过
+真实 GBBQ 同步（临时库）              69,803 条事件；603596 qfq 27.11→19.0915、hfq 19.53→59.5689
+```
+
+未完成/说明：MySQL/PostgreSQL 真实库迁移仍依赖 CI `db-matrix`；本地无 PG/MySQL 实例未实跑。
+
 ## 2026-12-27（修正国家队 prev_row：变动分析不再恒为首见）
 
 ### 已完成
@@ -835,3 +986,49 @@ trading days: 243 (last 20261223)
 - 前端：`npx vue-tsc -b`、`npm run build` 通过；问句检测工具覆盖缺单位/已带单位/无单位/到至区间等用例全部通过。
 - 后端：恢复后 `gofmt` 无改动，`go test ./...` 58 个包全部通过；已重新编译并重启本地后端（通过 `STOCK_DATABASE_URL` 指向旧项目数据库）。
 - 原问句不再由后端自动补单位；用户在页面点击查询前会看到「区间『大于100亿小于300』中的第二个数值缺少单位『亿』，建议改为『大于100亿小于300亿』」，可点「按建议修正」后再查询。
+
+
+## 2026-12-28（第一百三十七轮：全系统硬性排除北交所/北证/新三板）
+
+### 背景
+
+用户提出硬性规定：整个系统不要处理任何涉及北交所股票的数据，也不要处理北交所/北证/新三板内容，优先处理。
+
+### 实现摘要
+
+- 新增 `backend/internal/shared/stockcode`（统一代码/市场/文本识别与 SQL 谓词）及 `backend/internal/store/stock_scope.go`（Store 读写过滤助手），覆盖全部 Store 查询/计数/汇总与写入。
+- 数据源层过滤：东财涨停/炸板/跌停池、自由流通股本、资金流排行，腾讯行情/分时/日 K，同花顺热股/异动，通达信代码表/行情/日 K/指数成交额/复权事件（bj 交易所不再支持），thsweb 可转债正股，klinefill 补线拒绝北交所。
+- 业务层过滤/拒绝：策略入口与各策略出口、问财问句与结果、收藏/订阅/盘后执行/至今表现、组合交易/搜索/行情/公司行动、自选、模拟游戏、跟踪池、国家队同步与历史回溯/分析、集合竞价采集与快照/验证、回测、指数白名单、玄学、资金流、全网热榜/异动/电报、曾涨停、可转债观察。
+- 问财前端校验：`stockScope.ts` 与 `wencaiQuestion.ts` 增加北交所文本识别，`WencaiPick` / `WencaiFavorites` / `WencaiSubscriptions` 提交前直接提示；`Game` / `Watchlist` / `Portfolio` 代码输入同步拦截；A 股类型提示改为“沪深上市公司（不含北交所/北证/新三板）”。
+- 原第三方全网热度列表 iframe 及同源代理停用：`HotRank.vue` 移除入口与 iframe，`heatlist_proxy.go` 返回 410（新增/更新单测验证不再请求上游）。
+- 文档：新增 `docs/architecture/beijing-exchange-exclusion.md`，并更新 `architecture/overview.md`、`migration/data-lineage.md`、`migration/decisions.md`（D-036）、`migration/known-issues.md`（K-053）、`migration/feature-matrix.md`。
+
+### 验证
+
+- 后端：`go build ./...`、`go vet ./...`、`gofmt` 检查无输出；`go test ./...` 全部通过（含新增 `stockcode` 单测、停用代理测试、指数白名单测试、数据源/热榜/竞价/国家队等更新后的既有测试）。
+- 前端：`npm run build`（`vue-tsc -b && vite build`）通过。
+- 未做：生产历史库北交所数据物理清理（需用户批准），浏览器人工逐页验收。
+
+### 备注
+
+- 当前工作区原有复权/组合/国家队等未提交改动与本轮改动均未提交、未推送、未发布；未执行 `git reset/checkout/clean` 或覆盖用户改动。
+
+
+## 2026-12-28（第一百三十八轮：数据管理新增“清理北交所”线上物理清理入口）
+
+### 背景
+
+用户要求在「数据管理 → 本地状态」的“数据备份”按钮右侧新增“清理北交所”按钮，将北交所/北证/新三板数据的物理移除逻辑放到该入口，便于线上直接执行清理。
+
+### 实现摘要
+
+- Store：新增 `PurgeBeijingData(ctx)`（`backend/internal/store/purge_bse.go`）与单测；动态读取三方言 schema，单事务按子表优先清理游戏/跟踪/自选/问财子表后删主表，再按代码列与文本列通用清理；板块表与可转债观察表按领涨股/正股清理；跳过用户私有内容与账本汇总表；提交后重算 `kline_year_stat`/`kline_year_code_cnt`、竞价日统计（分组写回，兼容 MySQL）与 `pick_perf_snapshot` 计数。
+- dataadmin：Store 接口新增 `PurgeBeijingData`；Service 新增 `PurgeBeijing` 并在成功后失效 `api:` 缓存；HTTP 新增 `POST /api/data/purge-beijing`（`adminMW` 超级管理员，与备份一致）。
+- 前端：`DataManage.vue` 在“本地状态”面板“数据备份”右侧新增“清理北交所”按钮（仅超级管理员显示），点击二次确认并提示先备份；新增 `api.purgeBeijing()` 与结果类型；成功后展示清理条数、涉及表分布并刷新本地状态；清理期间禁用备份/清理按钮。
+- 文档：更新 `architecture/beijing-exchange-exclusion.md`、`migration/decisions.md`（D-036 补充）、`migration/known-issues.md`（K-053）、`migration/feature-matrix.md`。
+
+### 验证
+
+- `go test ./internal/store -run TestPurgeBeijingData -v` 通过；`go test ./internal/modules/dataadmin ./internal/store` 通过；`go build ./...` 通过。
+- `web` 下 `npm run build`（`vue-tsc -b && vite build`）通过。
+- 未做：未在真实生产库执行物理清理（需操作者线上点击确认并先备份）；未在浏览器人工验收按钮。

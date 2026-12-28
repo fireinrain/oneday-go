@@ -747,6 +747,30 @@ export interface IndicesMinute {
   items: IndexMinute[]
 }
 
+export type KlineAdjust = 'qfq' | 'hfq' | 'none'
+
+export interface KlineRow {
+  code?: string
+  date: string
+  open: number
+  close: number
+  high: number
+  low: number
+  volume: number
+  amount?: number | null
+  /** 按当日除权事件调整后的昨收（仅 raw_kline 返回，用于涨停判断） */
+  pre_close?: number | null
+}
+
+export interface KlineResp {
+  code: string
+  kline: KlineRow[]
+  raw_kline?: KlineRow[]
+  adjust?: KlineAdjust
+  factor_count?: number
+  error?: string
+}
+
 export interface IndexKline {
   code: string
   kline: Array<{ code?: string; date: string; open: number; close: number; high: number; low: number; volume: number; amount?: number | null }>
@@ -894,6 +918,27 @@ export interface PortfolioTrade {
   pnl: number | null
 }
 
+export interface PortfolioCorporateAction {
+  id: number
+  portfolio_id: number
+  code: string
+  name: string | null
+  ex_date: string
+  fenhong: number
+  peigujia: number
+  songzhuangu: number
+  peigu: number
+  shares_before: number
+  shares_delta: number
+  cash_delta: number
+  dividend_cash: number
+  avg_cost_before: number
+  avg_cost_after: number
+  status: string
+  note: string | null
+  created_at: string | null
+}
+
 export interface PortfolioInfo {
   id: number
   name: string
@@ -913,12 +958,14 @@ export interface PortfolioInfo {
   sell_count?: number
   win_sells?: number
   win_rate?: number | null
+  dividend_income?: number
 }
 
 export interface PortfolioDetail {
   portfolio: PortfolioInfo
   positions: PortfolioPosition[]
   trades: PortfolioTrade[]
+  corporate_actions: PortfolioCorporateAction[]
   nav_curve: { date: string; nav: number }[]
   capital: number
 }
@@ -1407,6 +1454,14 @@ export interface DataStatus {
   db_size: DatabaseSize
 }
 
+/** 物理清理北交所/北证/新三板数据的执行结果。 */
+export interface PurgeBeijingResult {
+  total_deleted: number
+  tables: Record<string, number>
+  refreshed?: Record<string, unknown>
+  warnings?: string[]
+}
+
 export interface HotRankRow {
   rank: number | null
   code: string
@@ -1716,9 +1771,10 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
     http.post('/api/pick-perf/run', null, { params }).then((r) => r.data as PickSubmitResult),
   pickPerfTask: (id: string) =>
     http.get(`/api/pick-perf/task/${id}`).then((r) => r.data as TaskResult<PerfRunResult>),
-  kline: (code: string, start?: string, end?: string) =>
-    http.get(`/api/stock/${code}/kline`, { params: { start, end } }).then((r) => r.data),
+  kline: (code: string, start?: string, end?: string, adjust: KlineAdjust = 'qfq') =>
+    http.get(`/api/stock/${code}/kline`, { params: { start, end, adjust } }).then((r) => r.data as KlineResp),
   dataStatus: () => http.get('/api/data/status').then((r) => r.data as DataStatus),
+  purgeBeijing: () => http.post('/api/data/purge-beijing').then((r) => r.data as PurgeBeijingResult),
   fetchJobStart: (start: string, end: string) =>
     http.post('/api/data/fetch', { start, end }).then((r) => r.data as { job_id: string | null; requested: number; finished: boolean }),
   fetchJobPoll: (jid: string) =>
@@ -2108,6 +2164,10 @@ export interface NtHistoryCost {
   total_invest: number
   total_shares: number
   first_buy_date: string
+  /** v2: 成本对应的报告期（YYYYMMDD）；旧数据为空，表示 first_buy_date 基准口径 */
+  basis_date?: string | null
+  /** 1=旧基准口径，2=实际披露股数/名义现金净成本口径 */
+  calc_version?: number
   calc_date: string
 }
 

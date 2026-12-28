@@ -974,7 +974,7 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
             <div class="chart-title">历史成本档案（考古回溯）</div>
             <table class="data-table sm">
               <thead>
-                <tr><th>机构</th><th>回溯成本</th><th>首次建仓日</th><th>累计持股(万股)</th><th>累计投资(万)</th></tr>
+                <tr><th>机构</th><th>回溯净成本</th><th>首次建仓日</th><th>最新披露持股(万股)</th><th>净成本投入(万)</th><th>口径基准</th></tr>
               </thead>
               <tbody>
                 <tr v-for="hc in selectedHistoryCosts" :key="hc.holder_name">
@@ -983,6 +983,7 @@ watch(activeConfidences, () => { pagination.value.page = 1; loadOverview(); load
                   <td class="mono">{{ hc.first_buy_date || '—' }}</td>
                   <td class="mono">{{ hc.total_shares ? hc.total_shares.toFixed(1) : '—' }}</td>
                   <td class="mono">{{ hc.total_invest ? fmtAmount(hc.total_invest) : '—' }}</td>
+                  <td class="mono">{{ hc.basis_date || '旧口径' }}</td>
                 </tr>
               </tbody>
             </table>

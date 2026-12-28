@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 const defaultCBURL = "https://data.10jqka.com.cn/ipo/kzz/"
@@ -63,7 +65,9 @@ func (s *Source) CBUniverse(ctx context.Context) ([]map[string]any, error) {
 		if !strings.HasPrefix(code, "11") && !strings.HasPrefix(code, "12") {
 			continue
 		}
-		if stock == "" {
+		if stock == "" || stockcode.IsExcludedCode(stock) ||
+			stockcode.ContainsBeijingText(str(x["name"])) ||
+			stockcode.ContainsBeijingText(str(x["bond_name"])) {
 			continue
 		}
 		listed := strings.ToLower(strings.TrimSpace(str(x["listing_date"])))

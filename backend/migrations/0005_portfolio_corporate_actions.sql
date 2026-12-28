@@ -1,0 +1,35 @@
+-- 005: 组合公司行动账本（送转/配股/现金分红）
+-- portfolio_position.opened_at 记录当前持仓段首次买入日，用于判断除权除息日是否有权参与。
+ALTER TABLE portfolio_position ADD COLUMN opened_at VARCHAR(191);
+
+UPDATE portfolio_position
+SET opened_at = COALESCE((
+    SELECT MIN(t.date) FROM portfolio_trade t
+    WHERE t.portfolio_id = portfolio_position.portfolio_id
+      AND t.code = portfolio_position.code
+      AND t.side = 'buy'
+), '');
+
+CREATE TABLE IF NOT EXISTS portfolio_corporate_action (
+    id INTEGER NOT NULL,
+    portfolio_id INTEGER NOT NULL,
+    code VARCHAR NOT NULL,
+    name VARCHAR(191),
+    ex_date VARCHAR NOT NULL,
+    fenhong REAL NOT NULL DEFAULT 0,
+    peigujia REAL NOT NULL DEFAULT 0,
+    songzhuangu REAL NOT NULL DEFAULT 0,
+    peigu REAL NOT NULL DEFAULT 0,
+    shares_before INTEGER NOT NULL,
+    shares_delta INTEGER NOT NULL,
+    cash_delta REAL NOT NULL DEFAULT 0,
+    dividend_cash REAL NOT NULL DEFAULT 0,
+    avg_cost_before REAL NOT NULL DEFAULT 0,
+    avg_cost_after REAL NOT NULL DEFAULT 0,
+    status VARCHAR(24) NOT NULL DEFAULT 'applied',
+    note TEXT,
+    created_at VARCHAR,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_portfolio_ca_pid_code_date UNIQUE (portfolio_id, code, ex_date)
+);
+CREATE INDEX idx_portfolio_ca_pid ON portfolio_corporate_action (portfolio_id, ex_date);

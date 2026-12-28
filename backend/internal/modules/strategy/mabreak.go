@@ -8,6 +8,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
@@ -175,28 +176,46 @@ func (m *MABreak) Run(ctx context.Context, from, to string, params map[string]an
 
 // RunStrategy 按名称分发策略（只实现了 ma-break）。
 func (s *Service) RunStrategy(ctx context.Context, name, from, to string, params map[string]any) ([]sbase.Signal, error) {
+	// 所有策略统一读取前复权日线（以查询末日为基准），并保留逐日真实涨跌幅。
+	st := newAdjustedStore(s.store)
+	var (
+		signals []sbase.Signal
+		err     error
+	)
 	switch name {
 	case "ma-break", "ma_break", "MA20突破":
-		return NewMABreak(s.store).Run(ctx, from, to, params)
+		signals, err = NewMABreak(st).Run(ctx, from, to, params)
 	case "closing-5pct", "closing_5pct":
-		return NewClosing5Pct(s.store).Run(ctx, from, to, params)
+		signals, err = NewClosing5Pct(st).Run(ctx, from, to, params)
 	case "stock-skill", "stock_skill":
-		return NewStockSkill(s.store).Run(ctx, from, to, params)
+		signals, err = NewStockSkill(st).Run(ctx, from, to, params)
 	case "money-flow", "money_flow", "资金放量共振":
-		return NewMoneyFlow(s.store).Run(ctx, from, to, params)
+		signals, err = NewMoneyFlow(st).Run(ctx, from, to, params)
 	case "limit-up-pullback", "limit_up_pullback", "涨停缩量回调":
-		return NewLimitUpPullback(s.store).Run(ctx, from, to, params)
+		signals, err = NewLimitUpPullback(st).Run(ctx, from, to, params)
 	case "xuanxue-wuxing", "xuanxue_wuxing", "玄学黄道阴阳五行":
-		return NewXuanxueWuxing(s.store).Run(ctx, from, to, params)
+		signals, err = NewXuanxueWuxing(st).Run(ctx, from, to, params)
 	case "zhaban-dip-buy", "zhaban_dip_buy", "涨停炸板次日低吸", "涨停炸板低吸":
-		return NewZhabanDipBuy(s.store).Run(ctx, from, to, params)
+		signals, err = NewZhabanDipBuy(st).Run(ctx, from, to, params)
 	case "trend-resonance", "trend_resonance", "趋势共振":
-		return NewTrendResonance(s.store).Run(ctx, from, to, params)
+		signals, err = NewTrendResonance(st).Run(ctx, from, to, params)
 	case "long-kong-long", "long_kong_long", "龙空龙":
-		return NewLongKongLong(s.store).Run(ctx, from, to, params)
+		signals, err = NewLongKongLong(st).Run(ctx, from, to, params)
 	default:
 		return nil, apperr.BadRequest("unknown strategy: " + name)
 	}
+	if err != nil {
+		return nil, err
+	}
+	// 统一出口再兜底过滤一次，任何策略实现遗漏都无法把北交所股票带出。
+	out := make([]sbase.Signal, 0, len(signals))
+	for _, sig := range signals {
+		if stockcode.IsExcludedCode(sig.Code) {
+			continue
+		}
+		out = append(out, sig)
+	}
+	return out, nil
 }
 
 func breakSignal(code, tD string, kl []map[string]any, pos map[string]int,
@@ -211,7 +230,7 @@ func breakSignal(code, tD string, kl []map[string]any, pos map[string]int,
 	if prevClose <= 0 {
 		return nil
 	}
-	pct := (curClose/prevClose - 1) * 100
+	pct := dayPctOf(cur, curClose, prevClose)
 	lmt := sbase.LimitPct(code, "")
 	if pct < lmt-0.4 {
 		return nil

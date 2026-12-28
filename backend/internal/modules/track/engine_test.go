@@ -212,3 +212,35 @@ func TestCatchUpPool(t *testing.T) {
 		t.Fatalf("second catch up = %v", out)
 	}
 }
+
+func TestRefreshEnteredBackwardAdjustsExDate(t *testing.T) {
+	svc, db := newEngineTestService(t)
+	ctx := context.Background()
+	// 入场基准日 2026-01-02，入场价 10、止损 9.5；2026-01-05 每 10 股转增 10 股。
+	if _, err := db.Exec(`INSERT INTO track_pool(id, code, zt_date, status, entry_price, entry_stop, meta_json)
+		VALUES (30,'600010','20260102','entered',10,9.5,'{"entered_price":10,"entered_stop":9.5,"entered_at":"2026-01-02T15:00:00","basis_date":"20260102","peak_price":10}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO adjust_factor(code, date, songzhuangu, qfq_mul, qfq_add, source) VALUES
+		('600010','20260105',10,0.5,0,'test')`); err != nil {
+		t.Fatal(err)
+	}
+	// 除权后原始最低 4.85 看似跌破 9.5，换算回基准日为 9.7，不应触发止损；收盘 5.2 对应 10.4。
+	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, open, high, low, close) VALUES
+		('600010','20260105',5.0,5.3,4.85,5.2)`); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return time.Date(2026, 1, 6, 10, 0, 0, 0, timeutil.CN) }
+	row, _ := svc.store.TrackByID(ctx, 30)
+	if _, err := svc.RefreshEntered(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	row, _ = svc.store.TrackByID(ctx, 30)
+	if dbval.String(row, "status") != "entered" {
+		t.Fatalf("status = %v, exit_reason = %v（复权后不应假止损）", row["status"], row["exit_reason"])
+	}
+	meta := parseMeta(dbval.String(row, "meta_json"))
+	if peak, _ := meta["peak_price"].(float64); peak < 10.59 || peak > 10.61 {
+		t.Fatalf("peak_price = %v, want 10.6", meta["peak_price"])
+	}
+}

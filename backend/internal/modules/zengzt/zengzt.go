@@ -17,6 +17,8 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 const (
@@ -66,7 +68,7 @@ func (s *Service) Pool(ctx context.Context) (map[string]any, error) {
 	times := make(map[string]int)
 	for _, r := range rows {
 		code := strings.TrimSpace(dbval.String(r, "code"))
-		if code == "" {
+		if code == "" || stockcode.IsExcludedCode(code) || stockcode.ContainsBeijingText(dbval.String(r, "name")) {
 			continue
 		}
 		times[code]++

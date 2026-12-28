@@ -119,6 +119,21 @@ func (s *Service) Status(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+// PurgeBeijing 物理清理北交所/北证/新三板数据，并清空接口缓存，避免仍读到清理前的统计。
+func (s *Service) PurgeBeijing(ctx context.Context) (*store.PurgeBeijingResult, error) {
+	res, err := s.store.PurgeBeijingData(ctx)
+	// 清理可能在提交后因汇总重算返回告警/错误，无论结果如何都失效接口缓存，避免继续读取旧统计。
+	if s.cache != nil && s.cache.Available() {
+		if _, cerr := s.cache.InvalidatePrefix(ctx, "api:"); cerr != nil {
+			slog.Default().Warn("清理北交所数据后失效缓存失败", "error", cerr)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
 // statusCacheKey 与 statusCacheTTL 是数据状态接口的缓存参数。
 const (
 	statusCacheKey = "api:dataadmin:status"

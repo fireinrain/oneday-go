@@ -14,15 +14,17 @@
 | 策略选股 | `routers/strategy.py`, `strategy/*` | `modules/strategy` | Pick | 测试通过 | 9/9 套策略 + picker + `/pick` + pick-perf；回测由 `modules/backtest` 提供（缺 K 自动补抓见下） |
 | 选股回测 | `backtest/engine.py` | `modules/backtest` | Backtest | 测试通过 | 引擎、3 个端点、逐笔对照通过；信号窗口缺 K 自动补拉（含空洞/信号日/80% 覆盖判定，K-041） |
 | 选股历史 | `pick_perf.py` | `modules/strategy` | Pick | 测试通过 | 5 个端点全部迁移；收益计算前缺 K 自动补拉 |
+| 自绘日 K 复权（新增） | —（新增能力，非原系统） | `shared/klineadjust` + `store/adjust_factor.go` + `klinefill/adjust.go` + `tdx/adjust.go` | `KlineModal.vue` / `api.kline` | 测试通过 | 迁移 `0004_adjust_factor.sql`（2 表，三方言）；`daily_kline` 保持原始价；`GET /api/stock/:code/kline?adjust=qfq\|hfq\|none` 默认前复权并返回 `raw_kline.pre_close`；日更 `adjust_factors` 全量同步 GBBQ，补线/查询按需兜底；自绘 K 线展示前复权、涨停用原始价；问财订阅至今表现用复权收益；真实 GBBQ 同步与 603596 样本验证通过 |
+| 复权收益/回测/指标（第二阶段） | —（新增能力，非原系统） | `shared/klineadjust`（`InBasis/FromBasis/ShareMultiplier/PriceToBasis/VolumeToBasis`）、`strategy/pickperf_run.go`、`backtest/service.go`、`auction/validation.go`、`strategy/adjusted_store.go`、`store/watchlist.go`、`xuanxue`、`track`、`nationaltm`、`portfolio` | Portfolio / NationalTm | 测试通过 | 收益/回测/指标统一复权口径（D-033）；策略注入复权日线与原始 `day_pct`；跟踪按 `basis_date` 局部复权并处理确认/退出换算；国家队核心计算复权（K-051/D-035：实际披露股数、送转/配股被动剥离、配股参与推定、税后分红净成本、自动回填）；组合落地公司行动账本（D-034/K-052）；模拟交易 `game` 维持原样（D-033/K-050） |
 | 问财选股（新增） | —（新增能力，非原系统） | `modules/wencai` + `handlers/wencai` | WencaiPick | 测试通过 | `POST /api/wencai/query`，`pick:run` 权限；基于 `github.com/fireinrain/wencai-go`；参数校验（问句≤200字/类型/页大小≤100）、30s 缓存、`Refresh` 强制回源、上游错误映射（403/429/401→友好提示）、按问财列元数据还原列顺序与单位；单测+真实接口联调通过；前端 `vue-tsc`/build 通过，未浏览器实测 |
 | 问财收藏 / 策略订阅 / 回测（新增） | —（新增能力，非原系统） | `modules/wencai`（favorites/subscriptions/performance/values）+ `store/wencai` + `handlers/wencai/collections` + `jobs/wencai` | `WencaiPick.vue` / `WencaiFavorites.vue` / `WencaiSubscriptions.vue` | 测试通过 | 迁移 `0003_wencai_subscriptions.sql`（4 表，含 pg/mysql 方言）；收藏与订阅按用户隔离；订阅创建试查 >100 只返回 422 不落库；每个交易日 15:40–23:55 自动运行并落库 picks；支持改名/启停/删除/立即运行/运行明细/入选 K 线与回测（至今涨跌幅、均收益、胜率、最佳最差）；单测+真实接口联调通过（含周末手动运行归属最近交易日修复）；前端 typecheck/build 通过，待浏览器人工验收 |
 | 数据管理 | `routers/data.py` | `modules/dataadmin` | Data | 测试通过 | 12/12 端点；`today` 缺快照与涨停原因补充（K-026） |
 | K 线回补 | `backfill.py`, `routers/backfill_admin.py` | `modules/backfill` + `internal/jobs` | Data | 测试通过 | 7/7 端点；开关控制、按年回补 worker、日更补跑/任务轮询已迁移；停止可中断当前年份（K-040） |
 | 涨停跟踪 | `routers/track.py`, `track/engine.py` | `modules/track` | Track | 测试通过 | 15/15 端点；状态流转已迁移，建议再做分值对照 |
 | 资金趋势 | `routers/fundflow.py`, `fundflow.py` | `modules/fundflow` | FundFlow | 测试通过 | 10/10 端点；实时资金流直连失败时降级 socks5 代理池（D-026 修订） |
-| 指数行情 | `routers/indices.py` | `modules/indices` | — | 测试通过 | 腾讯源；解析/聚合有 httptest 覆盖，真实行情待联调 |
+| 指数行情 | `routers/indices.py` | `modules/indices` | — | 测试通过 | 腾讯源；仅沪深主要指数白名单，北证指数（如 899050）及非白名单指数返回 400；解析/聚合有 httptest 覆盖 |
 | 市场情绪 | `routers/sentiment.py` | `modules/sentiment` | — | 测试通过 | AShareHub 抓取 + 缓存 + stale 回退；真实上游待联调 |
-| 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移 |
+| 全网热榜 | `routers/hot_rank.py`, `rank_fetcher.py` | `modules/hotrank` | HotRank | 测试通过 | 7 个端点全部迁移；capture 现需 data:write；拟合快照兜底未迁移；原第三方全网热度列表 iframe/代理已按北交所排除规则停用（410） |
 | 盘面动态 | `routers/live.py`, `market_live.py` | `modules/live` + `hithink` | Live | 测试通过 | 7 个端点；同花顺 changes/popularity 接入官方 hithink，未配置 Key 时 503 |
 | 自选观察 | `routers/watchlist.py` | `modules/watchlist` | Watchlist | 测试通过 | 后端 13/13；前端为原页面源码；区间涨幅缺 K 时补 180 天 |
 | 曾涨停观察 | `routers/zengzt.py` | `modules/zengzt` | Watchlist | 测试通过 | 15 交易日滚动、档位与次数 |
@@ -31,11 +33,11 @@
 | 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
 | 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job） |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
-| 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日 |
+| 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日；已按 D-034 落地公司行动账本：送转加股、配股扣款、现金分红入账，详情新增 `corporate_actions`/`dividend_income`，前端展示公司行动流水；复杂/历史边界见 K-052 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析 |
 | 每日报告 | `routers/report.py` | `modules/report` | Reports | 测试通过 | 4/4 端点；本地优先 + GitHub 回退 |
 | 玄学预测 | `routers/xuanxue.py`, `xuanxue/*` | `modules/xuanxue` | Xuanxue | 测试通过 | 9/9 端点；日历/行业/盘局/个股/回测/预测/结算；整月涨停计数为真实计数（K-022/K-044） |
-| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；`prev_row` 已按 D-023 修订为每行更新（变动分析识别增持/减持）；基本面衍生字段现状见 D-025；股东/历史成本字段标准化（K-044） |
+| 国家投资 | `routers/nationaltm.py`, `nationaltm/*` | `modules/nationaltm` | NationalTM | 测试通过 | 20/20 端点；`prev_row` 已按 D-023 修订为每行更新（变动分析识别增持/减持）；基本面衍生字段现状见 D-025；股东/历史成本字段标准化（K-044）；复权口径补齐（D-033/D-035：VWAP 与盈亏按报告期复权，原始 `curr_price` 保留；`nt_history_cost` v2 实际披露股数/名义净成本与 `basis_date/calc_version`；送转/配股被动剥离、配股参与推定、税后分红；旧档案自动回填、旧分析全量重建；剩余边界见 K-051） |
 | 用户管理 | `routers/users.py` | `modules/auth` | Users | 测试通过 | 仅 super_admin；Go 端已实现 |
 | 后台调度 | `scheduler.py` | `internal/jobs` | — | 测试通过 | 7 个 Cron Job（nt-sync / hot-rank / cb-rescan / proxy / auction / daily / backfill）；日更轻量组 9 步 + 重活组 10 步；代理池刷新每 30 分钟检查、距上次刷新 > 6 小时重拉（D-026） |
 | 行情数据源 | `data/fetcher.py` 等 | `platform/marketdata` | — | 测试通过 | `injoyai/tdx` v2.3.0 + 腾讯/东财/财联社/同花顺官方 hithink |
@@ -60,3 +62,5 @@
 | 架构守卫 | — | `internal/archtest` | — | 测试通过 | 静态检查包依赖方向，随 `go test ./...` 执行 |
 | API 文档 | FastAPI `/api/docs`、`/api/openapi.json` | `transport/http/docs.go` | — | 测试通过 | OpenAPI 3.0.3 动态生成 + Swagger UI |
 | 模块边界 | `routers/` + 业务 Service | `modules/*` + `transport/http/handlers/*` | — | 测试通过 | 24 个模块的 HTTP 适配已迁出 modules；20 个模块定义 Store 小接口（*store.Store 天然满足）；archtest 白名单 0 项 |
+
+| 北交所/北证/新三板排除（硬性规则） | —（数据边界规则） | `shared/stockcode` + Store 过滤 + 各模块/数据源 | 全部页面输入校验 | 测试通过 | 2026-12-28 D-036：只处理沪深股票与内容；4/8/92 前缀、BJ/BSE 标识、北证指数、含北交所/北证/新三板文本的问句与记录全部拦截/过滤；前后端双保险；详见 `docs/architecture/beijing-exchange-exclusion.md`；已提供「数据管理 → 本地状态 → 清理北交所」线上物理清理按钮与 `POST /api/data/purge-beijing`（超级管理员、二次确认、清理后重算统计）；生产库是否执行由线上操作者确认（K-053） |

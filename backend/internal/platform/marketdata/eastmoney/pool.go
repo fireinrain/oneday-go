@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 const (
@@ -25,8 +26,12 @@ func (s *Source) LimitUpPool(ctx context.Context, date string) ([]map[string]any
 	}
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
+		code := pStr(it["c"])
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		out = append(out, map[string]any{
-			"date": date, "code": pStr(it["c"]), "name": pStr(it["n"]),
+			"date": date, "code": code, "name": pStr(it["n"]),
 			"pct": pNum(it["zdp"]), "price": pPrice(it["p"]), "amount": pNum(it["amount"]),
 			"float_mv": pNum(it["ltsz"]), "total_mv": pNum(it["tshare"]),
 			"turnover": pNum(it["hs"]), "seal_amt": pNum(it["fund"]),
@@ -46,8 +51,12 @@ func (s *Source) BreakPool(ctx context.Context, date string) ([]map[string]any, 
 	}
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
+		code := pStr(it["c"])
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		out = append(out, map[string]any{
-			"date": date, "code": pStr(it["c"]), "name": pStr(it["n"]),
+			"date": date, "code": code, "name": pStr(it["n"]),
 			"pct": pNum(it["zdp"]), "price": pPrice(it["p"]),
 			"limit_price": pPrice(it["ztp"]), "amount": pNum(it["amount"]),
 			"float_mv": pNum(it["ltsz"]), "total_mv": pNum(it["tshare"]),
@@ -67,8 +76,12 @@ func (s *Source) LimitDownPool(ctx context.Context, date string) ([]map[string]a
 	}
 	out := make([]map[string]any, 0, len(items))
 	for _, it := range items {
+		code := pStr(it["c"])
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		out = append(out, map[string]any{
-			"date": date, "code": pStr(it["c"]), "name": pStr(it["n"]),
+			"date": date, "code": code, "name": pStr(it["n"]),
 			"pct": pNum(it["zdp"]), "price": pPrice(it["p"]), "amount": pNum(it["amount"]),
 			"float_mv": pNum(it["ltsz"]), "total_mv": pNum(it["tshare"]),
 			"turnover": pNum(it["hs"]), "seal_amt": pNum(it["fund"]),

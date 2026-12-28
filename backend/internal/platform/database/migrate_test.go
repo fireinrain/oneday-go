@@ -89,6 +89,9 @@ func TestMySQLMigrationsDoNotContainSQLiteAutoincrement(t *testing.T) {
 		if strings.Contains(string(b), "AUTOINCREMENT") {
 			t.Errorf("MySQL 迁移 %s 含 SQLite 专属 AUTOINCREMENT", entry.Name())
 		}
+		if strings.Contains(string(b), "INDEX IF NOT EXISTS") {
+			t.Errorf("MySQL 迁移 %s 含不支持的 INDEX IF NOT EXISTS", entry.Name())
+		}
 	}
 }
 

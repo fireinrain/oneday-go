@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -57,6 +59,10 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 		code, name = strings.TrimSpace(code), strings.TrimSpace(name)
 		if len(code) != 6 || !allDigits(code) {
 			res.Invalid = append(res.Invalid, map[string]any{"code": code, "reason": "代码须为 6 位数字"})
+			return "", false
+		}
+		if stockcode.IsExcludedCode(code) {
+			res.Invalid = append(res.Invalid, map[string]any{"code": code, "reason": "已按规则排除北交所/北证/新三板股票"})
 			return "", false
 		}
 		if _, ok := names[code]; !ok {
@@ -248,17 +254,25 @@ func (s *Store) ImportWatchlist(ctx context.Context, groups []ImportGroup, rows 
 
 // ListWatchlist 返回全部自选（按 sort_order, id）。
 func (s *Store) ListWatchlist(ctx context.Context) ([]map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT * FROM watchlist ORDER BY sort_order, id`)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM watchlist WHERE `+notExcludedSQL("code")+` ORDER BY sort_order, id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(list, "code"), nil
 }
 
 // AddWatchlist 添加自选；已存在则返回原 id（幂等）。
 // addPrice 由调用方通过行情获得，store 不访问网络。
 func (s *Store) AddWatchlist(ctx context.Context, code, name, kind string, addPrice *float64) (int64, error) {
+	if stockcode.IsExcludedCode(code) {
+		return 0, fmt.Errorf("已按规则排除北交所/北证/新三板股票")
+	}
 	var existing int64
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM watchlist WHERE code = ?`, code).Scan(&existing)
 	if err == nil {
@@ -364,6 +378,7 @@ func (s *Store) ListWatchlistGroups(ctx context.Context) ([]map[string]any, erro
 		       w.code, w.name, w.kind, w.sort_order AS wl_sort_order
 		FROM watchlist_group_item gi
 		JOIN watchlist w ON w.id = gi.watchlist_id
+		WHERE `+notExcludedSQL("w.code")+`
 		ORDER BY gi.group_id, gi.sort_order, gi.id`)
 	if err != nil {
 		return nil, err
@@ -373,6 +388,7 @@ func (s *Store) ListWatchlistGroups(ctx context.Context) ([]map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
+	items = filterExcludedStockRows(items, "code")
 
 	byGroup := make(map[int64][]map[string]any)
 	for _, it := range items {
@@ -545,9 +561,45 @@ func (s *Store) KlineRecentMAPct(ctx context.Context, code string, periods, days
 	if maxDays+1 > need {
 		need = maxDays + 1
 	}
-	closes, err := s.RecentCloses(ctx, code, need)
+	if need <= 0 {
+		ma, pct := maPctOfCloses(nil, periods, days)
+		return ma, pct, nil
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT date, close FROM daily_kline WHERE code = ? AND close IS NOT NULL
+		 ORDER BY date DESC LIMIT ?`, code, need)
 	if err != nil {
 		return nil, nil, err
+	}
+	defer rows.Close()
+	dates := make([]string, 0, need)
+	closes := make([]float64, 0, need)
+	for rows.Next() {
+		var d string
+		var c float64
+		if err := rows.Scan(&d, &c); err != nil {
+			return nil, nil, err
+		}
+		dates = append(dates, d)
+		closes = append(closes, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	// 反转为日期升序。
+	for i, j := 0, len(dates)-1; i < j; i, j = i+1, j-1 {
+		dates[i], dates[j] = dates[j], dates[i]
+		closes[i], closes[j] = closes[j], closes[i]
+	}
+	if len(dates) > 0 {
+		events, err := s.AdjustEvents(ctx, code)
+		if err != nil {
+			return nil, nil, err
+		}
+		anchor := dates[len(dates)-1]
+		for i := range closes {
+			closes[i] = klineadjust.QFQ(closes[i], dates[i], events, anchor)
+		}
 	}
 	ma, pct := maPctOfCloses(closes, periods, days)
 	return ma, pct, nil

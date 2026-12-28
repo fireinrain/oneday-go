@@ -40,7 +40,12 @@ func (s *Store) GetPool(ctx context.Context, kind PoolKind, start, end string) (
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	// 行情池历史数据可能包含北交所/新三板标的，读取时统一剔除。
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // MarketAmount 是一日的两市成交额（单位：亿元）。
@@ -145,7 +150,7 @@ func (s *Store) DistinctKlineDatesBefore(ctx context.Context, date string, limit
 		return nil, nil
 	}
 	return s.queryStrings(ctx,
-		`SELECT DISTINCT date FROM daily_kline WHERE date < ? ORDER BY date DESC LIMIT ?`, date, limit)
+		`SELECT DISTINCT date FROM daily_kline WHERE date < ? AND `+notExcludedSQL("code")+` ORDER BY date DESC LIMIT ?`, date, limit)
 }
 
 // KlinePoints 返回指定代码在指定日期集合上的收盘价与成交量。
@@ -153,6 +158,16 @@ func (s *Store) KlinePoints(ctx context.Context, codes, dates []string) ([]Kline
 	if len(codes) == 0 || len(dates) == 0 {
 		return nil, nil
 	}
+	cleanCodes := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if !isExcludedCodeValue(c) {
+			cleanCodes = append(cleanCodes, c)
+		}
+	}
+	if len(cleanCodes) == 0 {
+		return nil, nil
+	}
+	codes = cleanCodes
 	codePH := strings.TrimSuffix(strings.Repeat("?,", len(codes)), ",")
 	datePH := strings.TrimSuffix(strings.Repeat("?,", len(dates)), ",")
 	args := make([]any, 0, len(codes)+len(dates))
@@ -177,6 +192,9 @@ func (s *Store) KlinePoints(ctx context.Context, codes, dates []string) ([]Kline
 		if err := rows.Scan(&p.Code, &p.Date, &p.Close, &p.Volume); err != nil {
 			return nil, err
 		}
+		if isExcludedCodeValue(p.Code) {
+			continue
+		}
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -186,6 +204,13 @@ func (s *Store) KlinePoints(ctx context.Context, codes, dates []string) ([]Kline
 // 空区间或空代码返回空 map。
 func (s *Store) KlineSeriesMany(ctx context.Context, codes []string, start, end string) (map[string][]map[string]any, error) {
 	out := make(map[string][]map[string]any, len(codes))
+	clean := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if !isExcludedCodeValue(c) {
+			clean = append(clean, c)
+		}
+	}
+	codes = clean
 	if len(codes) == 0 {
 		return out, nil
 	}
@@ -210,6 +235,9 @@ func (s *Store) KlineSeriesMany(ctx context.Context, codes []string, start, end 
 		}
 		for _, r := range list {
 			code := dbvalString(r["code"])
+			if isExcludedCodeValue(code) {
+				continue
+			}
 			out[code] = append(out[code], r)
 		}
 	}
@@ -235,13 +263,17 @@ func (s *Store) MarketSnapshot(ctx context.Context, date string) ([]map[string]a
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // KlineCodesByAmount 返回某日成交额 >= minAmount 的代码（按成交额降序）。
 func (s *Store) KlineCodesByAmount(ctx context.Context, date string, minAmount float64) ([]string, error) {
 	return s.queryStrings(ctx,
-		`SELECT code FROM daily_kline WHERE date = ? AND amount >= ? ORDER BY amount DESC`,
+		`SELECT code FROM daily_kline WHERE date = ? AND amount >= ? AND `+notExcludedSQL("code")+` ORDER BY amount DESC`,
 		date, minAmount)
 }
 
@@ -270,6 +302,7 @@ func (s *Store) SavePool(ctx context.Context, kind PoolKind, rows []map[string]a
 	if !ok {
 		return 0, fmt.Errorf("未知的池类型 %q", kind)
 	}
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -287,7 +320,7 @@ func (s *Store) PoolExists(ctx context.Context, kind PoolKind, date string) (boo
 	}
 	var n int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM `+table+` WHERE date = ?`, date).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM `+table+` WHERE date = ? AND `+notExcludedSQL("code"), date).Scan(&n); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -297,7 +330,7 @@ func (s *Store) PoolExists(ctx context.Context, kind PoolKind, date string) (boo
 func (s *Store) SnapshotExists(ctx context.Context, date string) (bool, error) {
 	var n int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM market_snapshot WHERE date = ?`, date).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM market_snapshot WHERE date = ? AND `+notExcludedSQL("code"), date).Scan(&n); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -305,6 +338,7 @@ func (s *Store) SnapshotExists(ctx context.Context, date string) (bool, error) {
 
 // SaveMarketSnapshot 按 (date,code) 幂等写入全市场快照，返回行数。
 func (s *Store) SaveMarketSnapshot(ctx context.Context, date string, rows []map[string]any) (int, error) {
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}

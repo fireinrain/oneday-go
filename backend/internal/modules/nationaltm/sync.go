@@ -5,6 +5,8 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // KlineBar 是同步所需的日线字段。
@@ -106,6 +108,9 @@ func (s *Service) syncShareholders(ctx context.Context, codes []string) (int, er
 	}
 	hit := 0
 	for _, code := range codes {
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		rows, err := s.fetchHolders(ctx, Secucode(code))
 		if err != nil || len(rows) == 0 {
 			continue
@@ -136,6 +141,9 @@ func (s *Service) syncMarketData(ctx context.Context, codes []string) (int, erro
 
 	ok := 0
 	for _, code := range codes {
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		bars, err := s.fetchKlines(ctx, code, start, end)
 		if err != nil || len(bars) == 0 {
 			continue
@@ -159,6 +167,16 @@ func (s *Service) syncMarketData(ctx context.Context, codes []string) (int, erro
 // syncFundamentals 批量获取行情并写入基本面；返回写入行数。
 func (s *Service) syncFundamentals(ctx context.Context, codes []string) (int, error) {
 	if s.fetchQuotes == nil {
+		return 0, nil
+	}
+	clean := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if !stockcode.IsExcludedCode(c) {
+			clean = append(clean, c)
+		}
+	}
+	codes = clean
+	if len(codes) == 0 {
 		return 0, nil
 	}
 	quotes, err := s.fetchQuotes(ctx, codes)

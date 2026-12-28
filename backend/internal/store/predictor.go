@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"strings"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // KlineFull 是一根日 K 的常用字段。
@@ -39,10 +41,10 @@ func (s *Store) KlineDatesBefore(ctx context.Context, end string, n int, exclusi
 	}
 	if exclusive {
 		return s.queryStrings(ctx,
-			`SELECT DISTINCT date FROM daily_kline WHERE date < ? ORDER BY date DESC LIMIT ?`, end, n)
+			`SELECT DISTINCT date FROM daily_kline WHERE date < ? AND `+notExcludedSQL("code")+` ORDER BY date DESC LIMIT ?`, end, n)
 	}
 	return s.queryStrings(ctx,
-		`SELECT DISTINCT date FROM daily_kline WHERE date <= ? ORDER BY date DESC LIMIT ?`, end, n)
+		`SELECT DISTINCT date FROM daily_kline WHERE date <= ? AND `+notExcludedSQL("code")+` ORDER BY date DESC LIMIT ?`, end, n)
 }
 
 // DayKlines 批量取若干交易日的全市场日 K：date → code → KlineFull。
@@ -73,6 +75,9 @@ func (s *Store) DayKlines(ctx context.Context, dates []string) (map[string]map[s
 			&k.Volume, &k.Amount, &k.Turnover); err != nil {
 			return nil, err
 		}
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if out[date] == nil {
 			out[date] = make(map[string]KlineFull)
 		}
@@ -88,6 +93,16 @@ func (s *Store) StockNames(ctx context.Context) (map[string]string, error) {
 
 // KlinesBetween 返回若干代码在 [start, end] 的日 K（按日期升序）。
 func (s *Store) KlinesBetween(ctx context.Context, codes []string, start, end string) ([]KlineLite, error) {
+	if len(codes) == 0 {
+		return nil, nil
+	}
+	clean := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if !stockcode.IsExcludedCode(c) {
+			clean = append(clean, c)
+		}
+	}
+	codes = clean
 	if len(codes) == 0 {
 		return nil, nil
 	}
@@ -112,6 +127,9 @@ func (s *Store) KlinesBetween(ctx context.Context, codes []string, start, end st
 		if err := rows.Scan(&k.Code, &k.Date, &k.Close, &k.High); err != nil {
 			return nil, err
 		}
+		if stockcode.IsExcludedCode(k.Code) {
+			continue
+		}
 		out = append(out, k)
 	}
 	return out, rows.Err()
@@ -120,6 +138,16 @@ func (s *Store) KlinesBetween(ctx context.Context, codes []string, start, end st
 // KlinesOnDate 返回某日指定代码的 OHLC。
 func (s *Store) KlinesOnDate(ctx context.Context, date string, codes []string) (map[string]OHLC, error) {
 	out := make(map[string]OHLC)
+	if len(codes) == 0 {
+		return out, nil
+	}
+	clean := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if !stockcode.IsExcludedCode(c) {
+			clean = append(clean, c)
+		}
+	}
+	codes = clean
 	if len(codes) == 0 {
 		return out, nil
 	}
@@ -142,6 +170,9 @@ func (s *Store) KlinesOnDate(ctx context.Context, date string, codes []string) (
 		)
 		if err := rows.Scan(&code, &k.Open, &k.High, &k.Low, &k.Close); err != nil {
 			return nil, err
+		}
+		if stockcode.IsExcludedCode(code) {
+			continue
 		}
 		out[code] = k
 	}

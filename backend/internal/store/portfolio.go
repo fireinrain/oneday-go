@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -85,6 +87,7 @@ func (s *Store) DeletePortfolio(ctx context.Context, id int64) (int, error) {
 		`DELETE FROM portfolio_position WHERE portfolio_id = ?`,
 		`DELETE FROM portfolio_trade WHERE portfolio_id = ?`,
 		`DELETE FROM portfolio_nav WHERE portfolio_id = ?`,
+		`DELETE FROM portfolio_corporate_action WHERE portfolio_id = ?`,
 	} {
 		if _, err := tx.ExecContext(ctx, q, id); err != nil {
 			return 0, err
@@ -107,24 +110,145 @@ func (s *Store) DeletePortfolio(ctx context.Context, id int64) (int, error) {
 // PortfolioPositions 返回组合持仓（按 id）。
 func (s *Store) PortfolioPositions(ctx context.Context, pid int64) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT * FROM portfolio_position WHERE portfolio_id = ? ORDER BY id`, pid)
+		`SELECT * FROM portfolio_position WHERE portfolio_id = ? AND `+notExcludedSQL("code")+` ORDER BY id`, pid)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(list, "code"), nil
 }
 
 // UpsertPortfolioPosition 按 (portfolio_id, code) 幂等写入持仓。
-func (s *Store) UpsertPortfolioPosition(ctx context.Context, pid int64, code, name, kind string, shares int, avgCost float64) error {
+// openedAt 是当前持仓段的首次买入日（YYYYMMDD）；已有持仓应传入原值保持稳定。
+func (s *Store) UpsertPortfolioPosition(ctx context.Context, pid int64, code, name, kind string, shares int, avgCost float64, openedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO portfolio_position(portfolio_id, code, name, kind, shares, avg_cost)
-		 VALUES(?, ?, ?, ?, ?, ?)
+		`INSERT INTO portfolio_position(portfolio_id, code, name, kind, shares, avg_cost, opened_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(portfolio_id, code) DO UPDATE SET
 		   name = excluded.name, kind = excluded.kind,
-		   shares = excluded.shares, avg_cost = excluded.avg_cost`,
-		pid, code, name, kind, shares, avgCost)
+		   shares = excluded.shares, avg_cost = excluded.avg_cost,
+		   opened_at = excluded.opened_at`,
+		pid, code, name, kind, shares, avgCost, openedAt)
 	return err
+}
+
+// PortfolioCorporateAction 是一条待入账的持仓公司行动。
+type PortfolioCorporateAction struct {
+	PortfolioID   int64
+	Code          string
+	Name          string
+	ExDate        string
+	Fenhong       float64
+	Peigujia      float64
+	Songzhuangu   float64
+	Peigu         float64
+	SharesBefore  int
+	SharesDelta   int
+	CashDelta     float64
+	DividendCash  float64
+	AvgCostBefore float64
+	AvgCostAfter  float64
+	Status        string
+	Note          string
+	// 账本变更后的组合终态（仅在对应 Changed 为 true 时写回）。
+	PositionChanged  bool
+	NewShares        int
+	NewAvgCost       float64
+	PortfolioChanged bool
+	NewCash          float64
+	NewRealized      float64
+	ClearPrice       bool
+}
+
+// ApplyPortfolioCorporateAction 在一个事务里幂等应用一条公司行动：
+// 检查 (portfolio_id, code, ex_date) 是否已入账 -> 更新持仓 -> 更新组合现金/已实现 -> 写账本。
+// 返回 false 表示该事件此前已处理（重复调用不会二次加股/加现金）。
+func (s *Store) ApplyPortfolioCorporateAction(ctx context.Context, act PortfolioCorporateAction) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackTx(tx)
+
+	var exists int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM portfolio_corporate_action
+		 WHERE portfolio_id = ? AND code = ? AND ex_date = ?`,
+		act.PortfolioID, act.Code, act.ExDate).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists > 0 {
+		return false, nil
+	}
+	if act.PositionChanged {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE portfolio_position SET shares = ?, avg_cost = ?, last_price = NULL, last_date = NULL
+			 WHERE portfolio_id = ? AND code = ?`,
+			act.NewShares, act.NewAvgCost, act.PortfolioID, act.Code); err != nil {
+			return false, err
+		}
+	} else if act.ClearPrice {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE portfolio_position SET last_price = NULL, last_date = NULL
+			 WHERE portfolio_id = ? AND code = ?`,
+			act.PortfolioID, act.Code); err != nil {
+			return false, err
+		}
+	}
+	if act.PortfolioChanged {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE portfolio SET cash = ?, realized = ?, updated_at = ? WHERE id = ?`,
+			act.NewCash, act.NewRealized,
+			s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"), act.PortfolioID); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO portfolio_corporate_action(
+		   portfolio_id, code, name, ex_date, fenhong, peigujia, songzhuangu, peigu,
+		   shares_before, shares_delta, cash_delta, dividend_cash,
+		   avg_cost_before, avg_cost_after, status, note, created_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		act.PortfolioID, act.Code, act.Name, act.ExDate,
+		act.Fenhong, act.Peigujia, act.Songzhuangu, act.Peigu,
+		act.SharesBefore, act.SharesDelta, act.CashDelta, act.DividendCash,
+		act.AvgCostBefore, act.AvgCostAfter, act.Status, act.Note,
+		s.now().In(timeutil.CN).Format("2006-01-02T15:04:05")); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// PortfolioCorporateActions 返回组合的公司行动流水（按除权日升序）。
+func (s *Store) PortfolioCorporateActions(ctx context.Context, pid int64) ([]map[string]any, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM portfolio_corporate_action WHERE portfolio_id = ? AND `+notExcludedSQL("code")+` ORDER BY ex_date ASC, id ASC`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(list, "code"), nil
+}
+
+// PortfolioDividendIncome 返回组合累计现金分红（含税简化口径）。
+func (s *Store) PortfolioDividendIncome(ctx context.Context, pid int64) (float64, error) {
+	var total sql.NullFloat64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT SUM(dividend_cash) FROM portfolio_corporate_action WHERE portfolio_id = ? AND `+notExcludedSQL("code"), pid).Scan(&total); err != nil {
+		return 0, err
+	}
+	return total.Float64, nil
 }
 
 // SetPortfolioPositionPrice 更新持仓最新价与日期。
@@ -201,12 +325,16 @@ func (s *Store) AddPortfolioTrade(ctx context.Context, pid int64, tr PortfolioTr
 // PortfolioTrades 返回组合成交（按 id 升序）。
 func (s *Store) PortfolioTrades(ctx context.Context, pid int64) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT * FROM portfolio_trade WHERE portfolio_id = ? ORDER BY id ASC`, pid)
+		`SELECT * FROM portfolio_trade WHERE portfolio_id = ? AND `+notExcludedSQL("code")+` ORDER BY id ASC`, pid)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(list, "code"), nil
 }
 
 // SavePortfolioNAV 按 (portfolio_id, date) 幂等写入净值。
@@ -233,12 +361,18 @@ func (s *Store) PortfolioNAV(ctx context.Context, pid int64) ([]map[string]any, 
 
 // LatestKline 返回某票最新一根日 K；无数据返回 nil。
 func (s *Store) LatestKline(ctx context.Context, code string) (map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return nil, nil
+	}
 	return s.oneKline(ctx,
 		`SELECT * FROM daily_kline WHERE code = ? ORDER BY date DESC LIMIT 1`, code)
 }
 
 // KlineOn 返回某票指定日期的日 K；无数据返回 nil。
 func (s *Store) KlineOn(ctx context.Context, code, date string) (map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return nil, nil
+	}
 	return s.oneKline(ctx,
 		`SELECT * FROM daily_kline WHERE code = ? AND date = ? ORDER BY date DESC LIMIT 1`, code, date)
 }
@@ -258,6 +392,9 @@ func (s *Store) oneKline(ctx context.Context, query string, args ...any) (map[st
 
 // StockName 返回股票池中的名称（找不到为空串）。
 func (s *Store) StockName(ctx context.Context, code string) (string, error) {
+	if stockcode.IsExcludedCode(code) {
+		return "", nil
+	}
 	var name *string
 	err := s.db.QueryRowContext(ctx, `SELECT name FROM stock_list WHERE code = ?`, code).Scan(&name)
 	if err != nil {
@@ -276,7 +413,8 @@ func (s *Store) StockName(ctx context.Context, code string) (string, error) {
 func (s *Store) SearchStockList(ctx context.Context, q string, limit int) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT code, name FROM stock_list
-		 WHERE `+s.Dialect().ILike("code", "?")+` OR `+s.Dialect().ILike("name", "?")+` ORDER BY code LIMIT ?`,
+		 WHERE `+notExcludedSQL("code")+` AND (`+s.Dialect().ILike("code", "?")+
+			` OR `+s.Dialect().ILike("name", "?")+`) ORDER BY code LIMIT ?`,
 		q+"%", "%"+q+"%", limit)
 	if err != nil {
 		return nil, err

@@ -129,7 +129,7 @@ func TestRunAnalysisAndRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if repair["updated"] != 2 {
+	if repair["updated"] != 4 || repair["recomputed"] != true {
 		t.Fatalf("repair = %v", repair)
 	}
 	var opt, po *float64

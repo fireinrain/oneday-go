@@ -16,6 +16,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -106,6 +107,9 @@ func (s *Service) Intraday(ctx context.Context, code string) (map[string]any, er
 	if code == "" {
 		return nil, apperr.BadRequest("需要 code 参数")
 	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
 	if s.intraday == nil {
 		return nil, apperr.New(502, 502, "分时拉取失败: 未配置分时数据源")
 	}
@@ -151,6 +155,9 @@ func (s *Service) Capture(ctx context.Context, limit int) (map[string]any, error
 		items := fetched[src]
 		counts[src] = len(items)
 		for _, r := range items {
+			if stockcode.IsExcludedCode(r.Code) {
+				continue
+			}
 			rank := r.Rank
 			rows = append(rows, store.HotRankRow{
 				SnapTS: ts, Source: src, Code: r.Code,
@@ -459,6 +466,9 @@ func (s *Service) Trend(ctx context.Context, code, source string, days int) (map
 	if code == "" {
 		return nil, apperr.BadRequest("需要 code 参数")
 	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
 	if source != "" && !validSource(source) {
 		return nil, apperr.BadRequest("source 必须为 ths|dfcf|tgb")
 	}
@@ -519,6 +529,9 @@ func (s *Service) Evolution(ctx context.Context, source string, hours int) (map[
 	order := make([]string, 0)
 	for _, r := range rows {
 		code := dbval.String(r, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if _, ok := perCode[code]; !ok {
 			perCode[code] = make(map[string]cell)
 			order = append(order, code)
@@ -567,6 +580,9 @@ func (s *Service) decorate(ctx context.Context, rows []map[string]any, prevRank 
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		code := dbval.String(r, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		name := dbval.String(r, "name")
 		if name == "" {
 			name = s.stockName(ctx, code)
@@ -601,6 +617,9 @@ func (s *Service) decorate(ctx context.Context, rows []map[string]any, prevRank 
 
 // stockName 从本地股票池补全名称，5 分钟进程内缓存。
 func (s *Service) stockName(ctx context.Context, code string) string {
+	if stockcode.IsExcludedCode(code) {
+		return ""
+	}
 	s.nameMu.Lock()
 	defer s.nameMu.Unlock()
 
@@ -628,7 +647,7 @@ func validSource(src string) bool {
 func filterSource(rows []map[string]any, source string) []map[string]any {
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		if dbval.String(r, "source") == source {
+		if dbval.String(r, "source") == source && !stockcode.IsExcludedCode(dbval.String(r, "code")) {
 			out = append(out, r)
 		}
 	}
@@ -638,6 +657,9 @@ func filterSource(rows []map[string]any, source string) []map[string]any {
 func prevRankMap(rows []map[string]any) map[string]int {
 	out := make(map[string]int)
 	for _, r := range rows {
+		if stockcode.IsExcludedCode(dbval.String(r, "code")) {
+			continue
+		}
 		if _, ok := r["rank"]; ok {
 			out[dbval.String(r, "code")] = dbval.Int(r, "rank")
 		}

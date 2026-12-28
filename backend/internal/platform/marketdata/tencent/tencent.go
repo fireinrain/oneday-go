@@ -15,6 +15,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
@@ -122,13 +123,29 @@ func (s *Source) RawBatch(ctx context.Context, symbols []string) (map[string][]s
 func (s *Source) rawQuotes(ctx context.Context, codes ...string) (map[string][]string, error) {
 	symbols := make([]string, 0, len(codes))
 	for _, c := range codes {
-		symbols = append(symbols, txSymbol(c))
+		if stockcode.IsExcludedCode(c) {
+			continue
+		}
+		if sym := txSymbol(c); sym != "" {
+			symbols = append(symbols, sym)
+		}
 	}
 	return s.rawQuotesBySymbols(ctx, symbols)
 }
 
 func (s *Source) rawQuotesBySymbols(ctx context.Context, symbols []string) (map[string][]string, error) {
-	text, err := s.rawQuoteText(ctx, symbols)
+	filtered := make([]string, 0, len(symbols))
+	for _, sym := range symbols {
+		lower := strings.ToLower(strings.TrimSpace(sym))
+		if lower == "" || strings.HasPrefix(lower, "bj") || strings.Contains(lower, "bse") {
+			continue
+		}
+		filtered = append(filtered, sym)
+	}
+	if len(filtered) == 0 {
+		return map[string][]string{}, nil
+	}
+	text, err := s.rawQuoteText(ctx, filtered)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +220,7 @@ func (s *Source) Snapshots(ctx context.Context, codes ...string) (map[string]Sna
 	}
 	out := make(map[string]Snapshot, len(raw))
 	for code, f := range raw {
-		if len(f) < 35 {
+		if len(f) < 35 || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		out[code] = Snapshot{
@@ -228,6 +245,9 @@ func (s *Source) Snapshots(ctx context.Context, codes ...string) (map[string]Sna
 // Intraday 获取个股当日分时（腾讯 web.ifzq）。
 // 返回项格式为 "HHMM price volume amount"。
 func (s *Source) Intraday(ctx context.Context, code string) (marketdata.IntradayTrend, error) {
+	if stockcode.IsExcludedCode(code) {
+		return marketdata.IntradayTrend{}, fmt.Errorf("不支持北交所/北证/新三板股票")
+	}
 	key := txSymbol(code)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.minuteURL+"?code="+key, nil)
 	if err != nil {
@@ -321,13 +341,14 @@ func fieldNumScale(f []string, i int, scale float64) *float64 {
 // txSymbol 把 6 位代码映射为腾讯市场前缀（与原项目一致）：
 // 6/9/11 → 沪，0/3/12 → 深，4/8 → 北，其余 → 沪。
 func txSymbol(code string) string {
+	if stockcode.IsExcludedCode(code) {
+		return ""
+	}
 	switch {
 	case strings.HasPrefix(code, "6"), strings.HasPrefix(code, "9"), strings.HasPrefix(code, "11"):
 		return "sh" + code
 	case strings.HasPrefix(code, "0"), strings.HasPrefix(code, "3"), strings.HasPrefix(code, "12"):
 		return "sz" + code
-	case strings.HasPrefix(code, "4"), strings.HasPrefix(code, "8"):
-		return "bj" + code
 	default:
 		return "sh" + code
 	}
@@ -336,6 +357,9 @@ func txSymbol(code string) string {
 // CBKline 可转债日 K（腾讯 newfqkline，一次 640 根）。
 // 返回 date/close/volume(手)/amount(元)/pct。
 func (s *Source) CBKline(ctx context.Context, symbol, beg string) ([]map[string]any, error) {
+	if strings.Contains(strings.ToLower(symbol), "bj") {
+		return nil, fmt.Errorf("不支持北交所/北证/新三板标的")
+	}
 	if len(beg) != 8 {
 		return nil, fmt.Errorf("起始日期须为 YYYYMMDD")
 	}

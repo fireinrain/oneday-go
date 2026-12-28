@@ -68,7 +68,7 @@ func (h *Handler) Kline(c *echo.Context) error {
 	// 具备 data:write 的主体才允许触发补抓并写库。
 	canFetch := authh.HasPermission(c, auth.PermDataWrite)
 	data, err := h.svc.Kline(c.Request().Context(), c.Param("code"),
-		c.QueryParam("start"), c.QueryParam("end"), canFetch)
+		c.QueryParam("start"), c.QueryParam("end"), c.QueryParam("adjust"), canFetch)
 	if err != nil {
 		return err
 	}

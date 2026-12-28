@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -107,12 +108,16 @@ func (s *YesterdaySource) Fetch(ctx context.Context, date string, fallbackDays i
 		if len(payload.Data.Pool) > 0 {
 			items := make([]YesterdayItem, 0, len(payload.Data.Pool))
 			for _, it := range payload.Data.Pool {
+				code := asString(it["c"])
+				if stockcode.IsExcludedCode(code) {
+					continue
+				}
 				var ztDays, ztCount any
 				if zttj, ok := it["zttj"].(map[string]any); ok {
 					ztDays, ztCount = zttj["days"], zttj["ct"]
 				}
 				items = append(items, YesterdayItem{
-					Code:          asString(it["c"]),
+					Code:          code,
 					Name:          asString(it["n"]),
 					Price:         flHundred(it["p"]),
 					ZTPrice:       flHundred(it["ztp"]),

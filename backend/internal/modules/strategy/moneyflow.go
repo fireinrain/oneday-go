@@ -129,7 +129,7 @@ func boardCount(klines []map[string]any, code, name string) int {
 	for a := len(klines) - 1; a > 0; a-- {
 		c := kfloat(klines[a], "close")
 		p := kfloat(klines[a-1], "close")
-		if p != 0 && (c/p-1) >= thr {
+		if dayPctOf(klines[a], c, p) >= thr*100 {
 			n++
 		} else {
 			break
@@ -150,10 +150,7 @@ func scoreOne(d, code, name string, klines []map[string]any,
 	lmt := sbase.LimitPct(code, name)
 	prevClose := kfloat(prev, "close")
 	curClose := kfloat(cur, "close")
-	pct := 0.0
-	if prevClose != 0 {
-		pct = (curClose/prevClose - 1) * 100
-	}
+	pct := dayPctOf(cur, curClose, prevClose)
 	if pct < lmt-0.4 {
 		return nil
 	}

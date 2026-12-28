@@ -197,8 +197,8 @@ func (m *ZhabanDipBuy) Run(ctx context.Context, from, to string, params map[stri
 			}
 			prevClose := kfloat(kl[di-1], "close")
 			pct := dbval.AsFloat(row["pct"])
-			if pct == nil && prevClose != 0 {
-				v := numutil.Round((closePx/prevClose-1)*100, 2)
+			if pct == nil {
+				v := numutil.Round(dayPctOf(kt, closePx, prevClose), 2)
 				pct = &v
 			}
 			turnover := dbval.AsFloat(row["turnover"])
@@ -235,7 +235,9 @@ func (m *ZhabanDipBuy) Run(ctx context.Context, from, to string, params map[stri
 			kv := kfloat(kt, "volume")
 			ka := dbval.AsFloat(kt["amount"])
 			var vwap *float64
-			if kv > 0 && ka != nil && *ka != 0 {
+			if v := dbval.Float(kt, "vwap"); v != nil && *v != 0 {
+				vwap = v
+			} else if kv > 0 && ka != nil && *ka != 0 {
 				v := *ka / kv
 				vwap = &v
 			}

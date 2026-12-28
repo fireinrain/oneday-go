@@ -31,4 +31,5 @@ type Store interface {
 	StockListBasic(ctx context.Context) ([]map[string]any, error)
 	TradingDaysBetween(ctx context.Context, start string, end string) ([]string, error)
 	UpdateLimitUpReasons(ctx context.Context, date string, reasons map[string]string) (int, error)
+	PurgeBeijingData(ctx context.Context) (*store.PurgeBeijingResult, error)
 }

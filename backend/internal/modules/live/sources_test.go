@@ -40,21 +40,21 @@ func TestChangesFilterAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TypeName != "火箭发射" || res.Total != 4 {
+	if res.TypeName != "火箭发射" || res.Total != 3 {
 		t.Fatalf("res = %+v", res)
 	}
-	if len(res.Items) != 4 {
+	if len(res.Items) != 3 {
 		t.Fatalf("items = %d", len(res.Items))
 	}
-	// 按时间倒序（注意：原过滤只排除 4/9 开头，8 开头的北交所保留）。
-	if res.Items[0].Time != "093500" || res.Items[1].Time != "093200" || res.Items[2].Time != "093100" {
+	// 按时间倒序；830001 北交所股票按系统硬性规则已排除。
+	if res.Items[0].Time != "093500" || res.Items[1].Time != "093100" || res.Items[2].Time != "093000" {
 		t.Fatalf("order = %+v", res.Items)
 	}
 	// 同一只票当日第几次出现（在截断前统计）。
-	if res.Items[0].Times != 2 || res.Items[3].Times != 1 {
+	if res.Items[0].Times != 2 || res.Items[2].Times != 1 {
 		t.Fatalf("times = %d/%d", res.Items[0].Times, res.Items[3].Times)
 	}
-	if res.Items[3].Pct == nil || *res.Items[3].Pct != 5.12 {
+	if res.Items[2].Pct == nil || *res.Items[2].Pct != 5.12 {
 		t.Fatalf("pct = %v", res.Items[3].Pct)
 	}
 
@@ -63,8 +63,8 @@ func TestChangesFilterAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if all.Total != 6 {
-		t.Fatalf("total = %d, want 6", all.Total)
+	if all.Total != 5 {
+		t.Fatalf("total = %d, want 5", all.Total)
 	}
 
 	// limit 只截断返回列表，total 保持。
@@ -72,7 +72,7 @@ func TestChangesFilterAndOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(short.Items) != 2 || short.Total != 4 {
+	if len(short.Items) != 2 || short.Total != 3 {
 		t.Fatalf("short = %+v", short)
 	}
 }

@@ -7,8 +7,11 @@ import (
 	"sort"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // ValidationMethod 说明历史验证的成交与成本口径。
@@ -89,6 +92,20 @@ func barOHLC(bar map[string]any) (o, h, l, c *float64) {
 		return nil, nil, nil, nil
 	}
 	return finite(bar["open"]), finite(bar["high"]), finite(bar["low"]), finite(bar["close"])
+}
+
+// barInBasis 返回换算到 baseDate 价格基准的 OHLC 副本，用于跨除权日的 MFE/MAE。
+func barInBasis(bar map[string]any, baseDate, date string, events []klineadjust.Event) map[string]any {
+	if bar == nil {
+		return nil
+	}
+	out := make(map[string]any, 4)
+	for _, key := range []string{"open", "high", "low", "close"} {
+		if v := finite(bar[key]); v != nil {
+			out[key] = klineadjust.InBasis(*v, baseDate, date, events)
+		}
+	}
+	return out
 }
 
 // LimitUpLocked 判断 T 日是否一字涨停封死（买不进）：全天无波动且收在涨停价。
@@ -210,9 +227,13 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		return nil, err
 	}
 	for _, r := range allRows {
+		c := dbval.AsString(r["code"])
+		if stockcode.IsExcludedCode(c) {
+			continue
+		}
 		d := dbval.AsString(r["date"])
 		curByDate[d] = append(curByDate[d], r)
-		if c := dbval.AsString(r["code"]); c != "" {
+		if c != "" {
 			codeSet[c] = true
 		}
 	}
@@ -253,8 +274,13 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 	span := uniqueSorted(append(append(append([]string{}, before...), inSpan...), after...))
 
 	barMaps := make(map[string]map[string]map[string]any)
+	var adjustEvents map[string][]klineadjust.Event
 	if len(codes) > 0 && len(span) > 0 {
 		klinesByCode, err := s.store.KlineSeriesMany(ctx, codes, span[0], span[len(span)-1])
+		if err != nil {
+			return nil, err
+		}
+		adjustEvents, err = s.store.AdjustEventsMany(ctx, codes)
 		if err != nil {
 			return nil, err
 		}
@@ -297,7 +323,7 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		featKlines := make(map[string][]map[string]any)
 		for _, r := range cur {
 			code := dbval.AsString(r["code"])
-			if code == "" {
+			if code == "" || stockcode.IsExcludedCode(code) {
 				continue
 			}
 			bm := barMaps[code]
@@ -364,16 +390,20 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 				counted["limit_up_locked_t"]++
 				continue
 			}
-			if LimitDownLocked(code, barT1, entry) {
+			evs := adjustEvents[code]
+			// T+1 若发生除权，跌停判断使用除权参考昨收，收益和 MFE/MAE 统一换算到 T 日基准。
+			refPrev := klineadjust.ReferenceClose(*entry, d, t1, evs)
+			if LimitDownLocked(code, barT1, refPrev) {
 				counted["limit_down_locked_t1"]++
 				continue
 			}
-			ret := sbase.NetPnLPct(*entry, *exitPx)
+			adjExit := klineadjust.InBasis(*exitPx, d, t1, evs)
+			ret := sbase.NetPnLPct(*entry, adjExit)
 			if ret == nil {
 				counted["bad_price"]++
 				continue
 			}
-			mfe, mae := mfeMaePct(entry, []map[string]any{barT1})
+			mfe, mae := mfeMaePct(entry, []map[string]any{barInBasis(barT1, d, t1, evs)})
 			cand, _ := it["aqs_candidate"].(bool)
 			rowsOut = append(rowsOut, validationRow{
 				date: d, code: code, score: *score, decile: it["aqs_decile"],

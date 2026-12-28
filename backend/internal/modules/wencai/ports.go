@@ -3,6 +3,7 @@ package wencai
 import (
 	"context"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
@@ -28,6 +29,7 @@ type Store interface {
 	ListWencaiSubscriptionPicks(ctx context.Context, runID int64) ([]store.WencaiSubscriptionPick, error)
 	ListWencaiSubscriptionPicksForRuns(ctx context.Context, runIDs []int64) ([]store.WencaiSubscriptionPick, error)
 
+	AdjustEventsMany(ctx context.Context, codes []string) (map[string][]klineadjust.Event, error)
 	LatestKlineMany(ctx context.Context, codes []string) (map[string]map[string]any, error)
 	IsTradingDay(ctx context.Context, date string) (*bool, error)
 	LatestOpenDayOnOrBefore(ctx context.Context, date string) (string, error)

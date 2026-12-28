@@ -39,7 +39,8 @@
 
 | 表 | 写入来源 | 说明 |
 |---|---|---|
-| `daily_kline` | 腾讯/akshare/同花顺（Python）；Go：tdx + 回补任务 | 个股日线；`data/kline/backfill` 写 |
+| `daily_kline` | 腾讯/akshare/同花顺（Python）；Go：tdx + 回补任务 | 个股日线（不复权原始价）；`data/kline/backfill` 写 |
+| `adjust_factor` / `adjust_factor_sync` | 通达信 GBBQ（日更 `adjust_factors` 全量；补线/查询单只兜底） | 除权除息事件与同步状态；供 K 线复权、涨停/除权参考昨收、订阅收益、策略/自选/玄学指标、回测竞价收益、国家队 VWAP/历史成本复权与组合公司行动账本使用 |
 | `kline_year_stat` / `kline_year_code_cnt` | 由 `daily_kline` 物化 | 日更收尾 / 回补 / 整年删除后重算 |
 | `market_amount` | 交易所官方 → 腾讯 → 东财（Python）；Go：腾讯 → 东财 → tdx → 交易所官方 | 两市成交额（亿元） |
 | `market_snapshot` | 腾讯全市场快照（仅保留涨幅 ≥4.5% 的强势样本）；Go：`txSource.RawBatch` + `dataadmin.SpotRowsFromRaw` | 全市场行情快照 |
@@ -72,7 +73,7 @@
 | `strategy_pick_perf` / `pick_perf_snapshot` | 9 套策略 + `daily_kline` 回填 |
 | `backtest_runs` | 回测引擎结果 |
 | `game_*` | `daily_kline` / 分时（盲K训练） |
-| `portfolio_*` | 用户交易输入 + 腾讯行情 + `daily_kline` |
+| `portfolio_*` | 用户交易输入 + 腾讯行情 + `daily_kline` + `adjust_factor`；`portfolio_corporate_action` 为公司行动幂等账本（送转/配股/分红调整股数、成本、现金） |
 | `diary` | 用户输入 + 复盘概览 / `market_amount` |
 | `call_auction_snapshot` / `call_auction_daily_stat` | 腾讯 9:26 快照；按日汇总由明细聚合 |
 | `hot_rank_snapshot` | 同花顺 / 东财 / 淘股吧热榜 |
@@ -93,8 +94,8 @@
 | `nt_market_data` | 东财 / 腾讯 / akshare 日线 |
 | `nt_stock_basic` | 股票池名称 |
 | `nt_stock_fundamentals` | 行情快照（价格/市值/PE/PB 等；Go 仅价格与市值，K-027） |
-| `nt_history_cost` | 持仓考古（东财历史股东 + `nt_market_data` VWAP） |
-| `nt_positions_analysis` | 分析引擎（VWAP 成本、置信度、盈亏率） |
+| `nt_history_cost` | 持仓考古/自动回填（东财历史股东或本地披露 + `nt_market_data` 90 日 VWAP + `adjust_factor` 公司行动；v2 口径 `calc_version=2`：`total_shares` 为最新实际披露股数（万股）、`total_invest` 为名义净成本投入（万元）、`basis_date` 为成本对应报告期；`calc_version=1` 为旧 `first_buy_date` 基准口径） |
+| `nt_positions_analysis` | 分析引擎（VWAP 成本、置信度、盈亏率；按披露序列重建每期实际股数/名义净成本，剥离送转/配股被动增减，现金分红按机构类型简化税后冲减，`curr_price` 保留原始最新价；`RunAnalysis` 会自动升级旧 `nt_history_cost`/重建旧分析结果） |
 | `nt_corporate_actions` | 分红送转数据（待确认来源） |
 
 ## 3. HTTP API → 数据来源（按模块）
@@ -135,3 +136,12 @@
 - 同花顺独有数据（盘面事件、人气榜、历史涨停事件）在 Go 端不可得（D-018 / K-024）。
 - 财联社板块资金与涨停原因尚未迁移（K-026）。
 - 腾讯快照不提供 PE/PB/ROE 等基本面衍生字段（K-027）。
+
+
+## 6. 北交所 / 北证 / 新三板排除（硬性数据边界，2026-12-28）
+
+- **输入/输出边界**：系统只接受沪深股票代码与问句；`4/8/92` 开头、带 `BJ/BSE` 标识、北证指数及含“北交所/北证/新三板”等文本的输入直接拒绝，历史库中的此类记录读取时过滤隐藏。前端在提交前直接提示，后端保留最终拦截。
+- **数据写入**：日线、复权因子、行情池、热榜、异动/电报、自选、组合、游戏、跟踪、国家队、竞价、可转债正股、资金流排行、问财订阅选出/表现等写路径均过滤或拒绝北交所代码，过滤后为空不落库。
+- **数据来源**：东财、腾讯、同花顺、通达信、理杏仁/同花顺热股接口、财联社等适配器在源头过滤；通达信不再支持 bj 交易所；指数接口仅保留沪深主要指数白名单。
+- **第三方页面**：全网热度列表 iframe 及其同源代理因内容不可控已停用（HTTP 410），不再转发任何第三方资源或数据。
+- **存量库**：所有统一读写路径已过滤；已提供「数据管理 → 本地状态 → 清理北交所」线上物理清理入口（`POST /api/data/purge-beijing`，超级管理员、二次确认，建议先备份），清理后重算 `kline_year_stat`/`kline_year_code_cnt`、竞价日统计和选股快照计数。是否已在生产库执行由线上操作者确认。详见 `docs/architecture/beijing-exchange-exclusion.md`。

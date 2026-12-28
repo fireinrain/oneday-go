@@ -7,6 +7,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -248,6 +249,10 @@ func (s *Service) kline5d(ctx context.Context, codes []string, date string) (map
 	if err != nil {
 		return nil, err
 	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
+	if err != nil {
+		return nil, err
+	}
 	type cv struct {
 		close *float64
 		vol   *float64
@@ -287,7 +292,9 @@ func (s *Service) kline5d(ctx context.Context, codes []string, date string) (map
 		}
 		var chg5 any
 		if base, ok := m[baseDay]; ok && base.close != nil && *base.close > 0 {
-			chg5 = numutil.Round((*cur.close/(*base.close)-1)*100, 2)
+			// 5 日前收盘换算到当日价格基准；若区间内有除权，避免假跌/假涨。
+			baseClose := klineadjust.QFQ(*base.close, baseDay, adjustEvents[code], date)
+			chg5 = numutil.Round((*cur.close/baseClose-1)*100, 2)
 		}
 		out[code] = map[string]any{"vol_ratio": volRatio, "chg5": chg5}
 	}

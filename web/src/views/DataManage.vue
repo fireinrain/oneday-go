@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, type AdminBackfill, type BackupJobState, type DataStatus, type FetchJobState } from '../api'
+import { api, type AdminBackfill, type BackupJobState, type DataStatus, type FetchJobState, type PurgeBeijingResult } from '../api'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import UserManage from '../components/UserManage.vue'
 import { isSuperAdmin } from '../auth'
@@ -28,6 +28,19 @@ const dlEta = ref(-1)   // 秒，-1 表示还没测出速度
 let backupPollTimer: ReturnType<typeof setInterval> | null = null
 
 const backupBusy = computed(() => backupPhase.value !== 'idle')
+// 清理北交所：物理删除，不可恢复，仅超级管理员可见。
+const purgeBusy = ref(false)
+const purgeMsg = ref('')
+const purgeResult = ref<PurgeBeijingResult | null>(null)
+const purgeDetail = computed(() => {
+  const r = purgeResult.value
+  if (!r) return ''
+  return Object.entries(r.tables)
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([t, n]) => `${t} ${n}`)
+    .join('、')
+})
 const dlPercent = computed(() => {
   if (!dlTotal.value) return 0
   return Math.min(100, (dlLoaded.value / dlTotal.value) * 100)
@@ -149,6 +162,33 @@ async function backupDatabase() {
     backupPhase.value = 'idle'
   }
 }
+async function purgeBeijingData() {
+  if (purgeBusy.value) return
+  const ok = window.confirm(
+    '确认物理清理数据库中的北交所/北证/新三板股票及相关记录？\n\n' +
+    '将删除北交所代码对应的日线、复权因子、行情池、热榜、异动、国家队、竞价、自选、组合持仓/交易/公司行动、游戏、跟踪、策略选股/表现、问财收藏/订阅/运行/入选，以及名称或问句含“北交所/北证/新三板”的记录；' +
+    '并重算 K 线年度统计、竞价日统计和选股快照计数。\n\n' +
+    '此操作不可恢复，建议先点击「数据备份」。确认继续？',
+  )
+  if (!ok) return
+  purgeBusy.value = true
+  purgeMsg.value = ''
+  purgeResult.value = null
+  try {
+    const r = await api.purgeBeijing()
+    purgeResult.value = r
+    const n = r.total_deleted ?? 0
+    purgeMsg.value = (n > 0
+      ? `已清理 ${n} 条北交所相关数据（涉及 ${Object.values(r.tables || {}).filter((v) => v > 0).length} 张表）`
+      : '未发现需要清理的北交所数据') + (r.warnings?.length ? `；警告：${r.warnings.join('；')}` : '')
+    await loadStatus()
+  } catch (e: any) {
+    purgeMsg.value = '清理失败：' + (e?.response?.data?.message || e?.message || '请稍后重试')
+  } finally {
+    purgeBusy.value = false
+  }
+}
+
 const job = ref<FetchJobState | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -661,9 +701,14 @@ const dbSizeNote = computed(() => {
     <div class="panel mb16">
       <div class="dm-panel-head">
         <h3>本地状态</h3>
-        <button v-if="isSuperAdmin" class="ghost" :disabled="backupBusy" @click="backupDatabase">
-          {{ backupPhase === 'packing' ? '备份中…' : backupPhase === 'downloading' ? '下载中…' : '数据备份' }}
-        </button>
+        <div v-if="isSuperAdmin" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+          <button class="ghost" :disabled="backupBusy || purgeBusy" @click="backupDatabase">
+            {{ backupPhase === 'packing' ? '备份中…' : backupPhase === 'downloading' ? '下载中…' : '数据备份' }}
+          </button>
+          <button class="ghost" :disabled="backupBusy || purgeBusy" title="物理删除北交所/北证/新三板股票及相关内容（不可恢复）" @click="purgeBeijingData">
+            {{ purgeBusy ? '清理中…' : '清理北交所' }}
+          </button>
+        </div>
       </div>
 
       <!-- 打包阶段：服务端快照 + 压缩，进度来自轮询 -->
@@ -700,6 +745,10 @@ const dbSizeNote = computed(() => {
       </div>
 
       <div v-if="backupMsg" :class="backupMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">{{ backupMsg }}</div>
+      <div v-if="purgeMsg" :class="purgeMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">
+        {{ purgeMsg }}
+        <span v-if="purgeDetail" class="muted">（{{ purgeDetail }}）</span>
+      </div>
       <div v-if="!status" class="empty">加载中…</div>
       <template v-else>
         <div class="metric-row">

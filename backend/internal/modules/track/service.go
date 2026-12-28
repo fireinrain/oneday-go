@@ -11,6 +11,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
@@ -153,14 +154,37 @@ func (s *Service) Confirm(ctx context.Context, id int64) error {
 	if dbval.String(row, "status") != "ready" {
 		return apperr.BadRequest("只有 ready 状态的股票才能确认入场")
 	}
-	meta := mergeMeta(dbval.String(row, "meta_json"), map[string]any{
+	code := dbval.String(row, "code")
+	ztDate := dbval.String(row, "zt_date")
+	latestDate := dbval.String(row, "latest_date")
+	entryPrice := row["entry_price"]
+	entryStop := row["entry_stop"]
+	basisDate := latestDate
+	// 未入场阶段的价格/支撑位以 zt_date 为基准；确认入场时换算到入场基准日
+	// （最新日线日）的原始价轴，后续 RefreshEntered 按该基准比较。
+	if basisDate != "" && basisDate > ztDate {
+		events, err := s.store.AdjustEvents(ctx, code)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		entryPrice = fromBasisAny(entryPrice, ztDate, basisDate, events)
+		entryStop = fromBasisAny(entryStop, ztDate, basisDate, events)
+	}
+	extra := map[string]any{
 		"entered_at":      s.now().In(timeutil.CN).Format("2006-01-02T15:04:05"),
-		"entered_price":   row["entry_price"],
-		"entered_stop":    row["entry_stop"],
-		"peak_price":      row["entry_price"],
+		"entered_price":   entryPrice,
+		"entered_stop":    entryStop,
+		"peak_price":      entryPrice,
 		"trailing_active": false,
-	})
-	if err := s.store.UpdateTrackPool(ctx, id, map[string]any{"status": "entered", "meta_json": meta}); err != nil {
+	}
+	if basisDate != "" {
+		extra["basis_date"] = basisDate
+	}
+	meta := mergeMeta(dbval.String(row, "meta_json"), extra)
+	// 顶层 entry_price/entry_stop 同步写入换算后的值，避免列表/详情仍展示涨停日基准的旧价。
+	if err := s.store.UpdateTrackPool(ctx, id, map[string]any{
+		"status": "entered", "entry_price": entryPrice, "entry_stop": entryStop, "meta_json": meta,
+	}); err != nil {
 		return apperr.Internal(err)
 	}
 	return nil
@@ -178,9 +202,37 @@ func (s *Service) Exit(ctx context.Context, id int64) error {
 	if dbval.String(row, "status") != "entered" {
 		return apperr.BadRequest("只有 entered 状态的股票才能手动退出")
 	}
-	meta := mergeMeta(dbval.String(row, "meta_json"), map[string]any{
+	rawMeta := dbval.String(row, "meta_json")
+	exitPrice := row["latest_close"]
+	// 新记录统一按入场基准日价格轴保存退出价；旧记录无 basis_date 时保持原行为。
+	if basisDate := dbval.AsString(parseMeta(rawMeta)["basis_date"]); basisDate != "" {
+		code := dbval.String(row, "code")
+		events, err := s.store.AdjustEvents(ctx, code)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		today := s.now().In(timeutil.CN).Format(timeutil.DateLayout)
+		klines, err := s.store.KlineRange(ctx, code, basisDate, today)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		lastDate := ""
+		var lastClose *float64
+		for _, k := range klines {
+			d := dbval.String(k, "date")
+			if d >= lastDate {
+				lastDate = d
+				lastClose = dbval.Float(k, "close")
+			}
+		}
+		if lastClose != nil {
+			v := klineadjust.InBasis(*lastClose, basisDate, lastDate, events)
+			exitPrice = v
+		}
+	}
+	meta := mergeMeta(rawMeta, map[string]any{
 		"exit_type":  "manual",
-		"exit_price": row["latest_close"],
+		"exit_price": exitPrice,
 	})
 	if err := s.store.UpdateTrackPool(ctx, id, map[string]any{
 		"status":      "exited",

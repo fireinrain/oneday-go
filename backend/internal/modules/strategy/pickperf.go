@@ -6,6 +6,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
@@ -65,6 +66,9 @@ func (s *Service) PickPerfRows(ctx context.Context, f PickPerfFilter, page, page
 
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
+		if stockcode.IsExcludedCode(dbval.String(r, "code")) {
+			continue
+		}
 		item := make(map[string]any, len(r)+4)
 		for k, v := range r {
 			item[k] = v
@@ -106,6 +110,9 @@ func (s *Service) PickPerfSignals(ctx context.Context, date, strategyName, buyTi
 	}
 	sigs := make([]sbase.Signal, 0, len(rows))
 	for _, r := range rows {
+		if stockcode.IsExcludedCode(dbval.String(r, "code")) {
+			continue
+		}
 		sigs = append(sigs, sbase.Signal{
 			Date: date, Code: dbval.String(r, "code"), Name: dbval.String(r, "name"),
 			Strategy: strategyName, Mode: dbval.String(r, "mode"),

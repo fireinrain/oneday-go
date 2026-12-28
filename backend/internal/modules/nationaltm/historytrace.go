@@ -11,10 +11,14 @@ import (
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
+	"github.com/fireinrain/oneday-go/backend/internal/store"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // HolderFetcher 拉取某只股票的历史十大股东（东财口径）。
@@ -31,6 +35,9 @@ const traceCostDiscount = 0.95
 // Secucode 把 6 位代码转为东财 SECUCODE。
 func Secucode(code string) string {
 	c := strings.TrimSpace(code)
+	if stockcode.IsExcludedCode(c) {
+		return ""
+	}
 	if strings.Contains(c, ".") {
 		return c
 	}
@@ -47,6 +54,9 @@ func Secucode(code string) string {
 func NewEastmoneyHolderFetcher(timeout time.Duration) HolderFetcher {
 	client := &http.Client{Timeout: timeout}
 	return func(ctx context.Context, secucode string) ([]map[string]any, error) {
+		if stockcode.IsExcludedCode(secucode) {
+			return nil, fmt.Errorf("已按规则排除北交所/北证/新三板股票")
+		}
 		out := make([]map[string]any, 0)
 		// 与 Python fetch_shareholder_data 一致：RPT_F10_EH_HOLDERS 不支持
 		// HOLD_RATIO/HOLD_NUM_CHANGE，请求这些字段会报「返回字段不存在」，
@@ -128,6 +138,9 @@ func (s *Service) RunHistoryTrace(ctx context.Context, mode string) (map[string]
 	seen := make(map[string]bool)
 	for _, r := range rows {
 		code := dbval.String(r, "ts_code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if !seen[code] {
 			seen[code] = true
 			codes = append(codes, code)
@@ -138,6 +151,9 @@ func (s *Service) RunHistoryTrace(ctx context.Context, mode string) (map[string]
 
 	processed := 0
 	for _, code := range codes {
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		marketRows, err := s.store.NTMarketRows(ctx, code)
 		if err != nil || len(marketRows) == 0 {
 			continue
@@ -174,15 +190,36 @@ func (s *Service) RunHistoryTrace(ctx context.Context, mode string) (map[string]
 			continue
 		}
 
+		events, err := s.store.AdjustEvents(ctx, code)
+		if err != nil {
+			events = nil
+		}
+		events = klineadjust.SortEvents(events)
 		for _, g := range groupByHolder(matched) {
-			histCost, firstDate, shares, invest := CalcSingleHolder(g.Rows, marketRows)
-			if firstDate == nil || histCost <= 0 {
+			vwapAt := func(date string) float64 {
+				t, perr := timeutil.ParseDate(date)
+				if perr != nil {
+					return 0
+				}
+				start := t.AddDate(0, 0, -90).Format(timeutil.DateLayout)
+				return windowVWAPInBasis(marketRows, start, date, date, events)
+			}
+			series := CalcSingleHolderSeries(g.Rows, vwapAt, events, g.Holder)
+			state, ok := latestEffectiveState(series.States)
+			if !ok || state.FirstBuyDate == nil || state.EstCost <= 0 {
 				continue
 			}
 			calcDate := s.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)
-			if err := s.store.UpsertNTHistoryCost(ctx, code, g.Holder,
-				numutil.Round(histCost, 2), numutil.Round(invest, 2),
-				numutil.Round(shares, 2), *firstDate, calcDate); err == nil {
+			rec := store.NTHistoryCostRecord{
+				HistCost:    numutil.Round(state.EstCost, 2),
+				TotalInvest: numutil.Round(state.TotalInvest, 2),
+				TotalShares: numutil.Round(state.ActualShares, 2),
+				FirstBuy:    *state.FirstBuyDate,
+				BasisDate:   state.EndDate,
+				CalcDate:    calcDate,
+				CalcVersion: historyCostVersion,
+			}
+			if err := s.store.UpsertNTHistoryCost(ctx, code, g.Holder, rec); err == nil {
 				processed++
 			}
 		}
@@ -212,83 +249,4 @@ func groupByHolder(rows []map[string]any) []holderGroup {
 		out = append(out, holderGroup{Holder: name, Rows: groups[name]})
 	}
 	return out
-}
-
-// CalcSingleHolder 计算单个机构的加权平均成本。
-// 返回 (hist_cost, first_buy_date, total_shares, total_invest)。
-func CalcSingleHolder(holderRows, marketRows []map[string]any) (float64, *string, float64, float64) {
-	if len(marketRows) == 0 {
-		return 0, nil, 0, 0
-	}
-
-	type mv struct{ amount, volume float64 }
-	marketMap := make(map[string]mv)
-	for _, m := range marketRows {
-		td := dbval.AsString(m["trade_date"])
-		amt := dbval.OrZero(dbval.AsFloat(m["amount"]))
-		vol := dbval.OrZero(dbval.AsFloat(m["volume"]))
-		if vol > 0 {
-			marketMap[td] = mv{amt, vol}
-		}
-	}
-
-	sorted := make([]map[string]any, len(holderRows))
-	copy(sorted, holderRows)
-	sort.SliceStable(sorted, func(i, j int) bool {
-		return dbval.AsString(sorted[i]["end_date"]) < dbval.AsString(sorted[j]["end_date"])
-	})
-
-	totalShares, totalCost := 0.0, 0.0
-	var firstBuy, lastHoldDate *string
-	lastShares := 0.0
-
-	for _, row := range sorted {
-		dateStr := dbval.AsString(row["end_date"])
-		currShares := dbval.OrZero(dbval.AsFloat(row["hold_amount"]))
-
-		if lastHoldDate != nil {
-			d1, e1 := timeutil.ParseDate(*lastHoldDate)
-			d2, e2 := timeutil.ParseDate(dateStr)
-			if e1 == nil && e2 == nil && int(d2.Sub(d1).Hours()/24) > 180 {
-				firstBuy, totalShares, totalCost, lastShares = nil, 0, 0, 0
-			}
-		}
-		ds := dateStr
-		lastHoldDate = &ds
-
-		diff := currShares - lastShares
-		if diff > 0 {
-			if firstBuy == nil {
-				fb := dateStr
-				firstBuy = &fb
-			}
-			vwap := 0.0
-			if d, err := timeutil.ParseDate(dateStr); err == nil {
-				start := d.AddDate(0, 0, -90).Format(timeutil.DateLayout)
-				totalAmt, totalVol := 0.0, 0.0
-				for td, x := range marketMap {
-					if start <= td && td <= dateStr {
-						totalAmt += x.amount
-						totalVol += x.volume
-					}
-				}
-				if totalVol > 0 {
-					vwap = totalAmt / (totalVol * 100)
-				}
-			}
-			totalShares += diff
-			totalCost += diff * vwap * traceCostDiscount
-		} else if diff < 0 && totalShares > 0 {
-			avgCost := totalCost / totalShares
-			totalCost += diff * avgCost
-			totalShares += diff
-		}
-		lastShares = currShares
-	}
-
-	histCost := 0.0
-	if totalShares > 0 {
-		histCost = totalCost / totalShares
-	}
-	return histCost, firstBuy, totalShares, totalCost
 }

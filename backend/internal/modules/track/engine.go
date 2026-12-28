@@ -11,8 +11,10 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -62,7 +64,7 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 	seenCode := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		code := dbval.String(r, "code")
-		if strings.HasPrefix(code, "688") || strings.HasPrefix(code, "8") || strings.HasPrefix(code, "4") {
+		if strings.HasPrefix(code, "688") || stockcode.IsExcludedCode(code) {
 			continue
 		}
 		name := dbval.String(r, "name")
@@ -97,6 +99,10 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 	if err != nil {
 		return 0, err
 	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
+	if err != nil {
+		return 0, err
+	}
 
 	pending := make([]map[string]any, 0, len(candidates))
 	for _, r := range candidates {
@@ -111,7 +117,7 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 		ztClose := dbval.OrZero(dbval.Float(r, "price"))
 		ztOpen, ztLow := ztClose, ztClose
 
-		klines := klinesByCode[code]
+		klines := rowsToBaseForward(klinesByCode[code], date, adjustEvents[code])
 		var prevK map[string]any
 		if len(klines) > 1 {
 			prevK = klines[len(klines)-2]
@@ -185,6 +191,12 @@ func (s *Service) PoolFromLimitUp(ctx context.Context, date string) (int, error)
 
 // AddManual 手动把一只票加入跟踪池；已存在或数据不足返回 0。
 func (s *Service) AddManual(ctx context.Context, code, ztDate string) (int64, error) {
+	if stockcode.IsExcludedCode(code) {
+		return 0, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
+	if normalized := stockcode.Normalize(code); normalized != "" {
+		code = normalized
+	}
 	existing, err := s.store.TrackByCodeZT(ctx, code, ztDate)
 	if err != nil {
 		return 0, err
@@ -209,6 +221,11 @@ func (s *Service) AddManual(ctx context.Context, code, ztDate string) (int64, er
 	if err != nil {
 		return 0, err
 	}
+	adjustEvents, err := s.store.AdjustEvents(ctx, code)
+	if err != nil {
+		return 0, err
+	}
+	klines = rowsToBaseForward(klines, ztDate, adjustEvents)
 	var prevK map[string]any
 	if len(klines) > 1 {
 		prevK = klines[len(klines)-2]
@@ -386,6 +403,7 @@ func (s *Service) RefreshEntered(ctx context.Context, track map[string]any) (map
 	if entryPrice <= 0 {
 		return map[string]any{"updated": false}, nil
 	}
+	basisDate := dbval.AsString(meta["basis_date"])
 	enteredAt := dbval.AsString(meta["entered_at"])
 	enteredDate := ""
 	if enteredAt != "" {
@@ -411,6 +429,18 @@ func (s *Service) RefreshEntered(ctx context.Context, track map[string]any) (map
 	sort.SliceStable(klines, func(i, j int) bool {
 		return dbval.String(klines[i], "date") < dbval.String(klines[j], "date")
 	})
+	if basisDate != "" {
+		// 新记录：后续日线还原到入场基准日价格轴；旧记录无 basis_date 仍按原始逻辑兼容。
+		events, err := s.store.AdjustEvents(ctx, code)
+		if err != nil {
+			return nil, err
+		}
+		klines = rowsToBaseBackward(klines, basisDate, events)
+	}
+	skipDate := enteredDate
+	if basisDate != "" {
+		skipDate = basisDate
+	}
 
 	peak := firstTruthyAny(meta["peak_price"], entryPrice)
 	trailingActive := false
@@ -432,7 +462,7 @@ func (s *Service) RefreshEntered(ctx context.Context, track map[string]any) (map
 
 	for _, k := range klines {
 		d := dbval.String(k, "date")
-		if enteredDate != "" && d <= enteredDate {
+		if skipDate != "" && d <= skipDate {
 			continue
 		}
 		if d > today {
@@ -503,6 +533,11 @@ func (s *Service) RefreshOne(ctx context.Context, track map[string]any) (map[str
 	if len(klinesAll) == 0 {
 		return map[string]any{"updated": false}, nil
 	}
+	adjustEvents, err := s.store.AdjustEvents(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	klinesAll = rowsToBaseBackward(klinesAll, ztDate, adjustEvents)
 
 	byDate := make(map[string]map[string]any, len(klinesAll))
 	closes := make([]float64, 0, len(klinesAll))

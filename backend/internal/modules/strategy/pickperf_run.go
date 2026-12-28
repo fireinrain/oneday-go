@@ -8,6 +8,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/modules/review/storeadapter"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
@@ -117,6 +118,10 @@ func (s *Service) RunDate(ctx context.Context, d string, strategies []string, fo
 		if err != nil {
 			return nil, apperr.Internal(err)
 		}
+		adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
 		for code, list := range slices {
 			km := make(map[string]map[string]any, len(list))
 			for _, r := range list {
@@ -128,9 +133,13 @@ func (s *Service) RunDate(ctx context.Context, d string, strategies []string, fo
 		for _, r := range settled {
 			code := dbval.String(r, "code")
 			km := kmaps[code]
-			k1, k2 := km[dbval.String(r, "buy_date")], km[dbval.String(r, "sell_date")]
+			buyD, sellD := dbval.String(r, "buy_date"), dbval.String(r, "sell_date")
+			k1, k2 := km[buyD], km[sellD]
+			evs := adjustEvents[code]
 			o1, c1 := klineField(k1, "open"), klineField(k1, "close")
-			o2, c2 := klineField(k2, "open"), klineField(k2, "close")
+			// 收益统一换算到买入日基准：卖出日若在买入日之后发生除权，先还原到买入日价格轴。
+			o2 := inBasisPtr(klineField(k2, "open"), buyD, sellD, evs)
+			c2 := inBasisPtr(klineField(k2, "close"), buyD, sellD, evs)
 
 			r["open_1"], r["close_1"] = anyPtr(o1), anyPtr(c1)
 			r["open_2"], r["close_2"] = anyPtr(o2), anyPtr(c2)
@@ -143,7 +152,9 @@ func (s *Service) RunDate(ctx context.Context, d string, strategies []string, fo
 			sealed := false
 			if k1 != nil {
 				limit := sbase.LimitPct(code, dbval.String(r, "name"))
-				sealed = sbase.IsSealedLimitUp(k1, dbval.OrZero(sigClose), &limit)
+				// 涨停判断必须使用原始价与除权参考昨收，不能用前复权价硬比。
+				refPrev := klineadjust.ReferenceClose(dbval.OrZero(sigClose), d, buyD, evs)
+				sealed = sbase.IsSealedLimitUp(k1, refPrev, &limit)
 			}
 			if sealed {
 				r["untradable"] = 1
@@ -372,6 +383,14 @@ func klineField(k map[string]any, key string) *float64 {
 		return nil
 	}
 	return dbval.Float(k, key)
+}
+
+func inBasisPtr(p *float64, baseDate, date string, events []klineadjust.Event) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := klineadjust.InBasis(*p, baseDate, date, events)
+	return &v
 }
 
 func anyPtr(v *float64) any {

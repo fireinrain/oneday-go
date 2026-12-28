@@ -16,7 +16,11 @@ func (s *Store) HotRankSnapshot(ctx context.Context, ts string) ([]map[string]an
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // HotRankPrevTS 返回比 ts 更早的最近一个快照小时；没有则返回空串。
@@ -47,11 +51,18 @@ func (s *Store) HotRankRange(ctx context.Context, start, end, source string) ([]
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // HotRankTrend 返回某票在区间内的热度轨迹（按 snap_ts 升序）。
 func (s *Store) HotRankTrend(ctx context.Context, code, source, start, end string) ([]map[string]any, error) {
+	if isExcludedCodeValue(code) {
+		return []map[string]any{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT * FROM hot_rank_snapshot WHERE code = ? AND source = ?
 		 AND snap_ts BETWEEN ? AND ? ORDER BY snap_ts`, code, source, start, end)
@@ -59,7 +70,11 @@ func (s *Store) HotRankTrend(ctx context.Context, code, source, start, end strin
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // HotRankRow 是待落库的热榜快照行。
@@ -113,7 +128,8 @@ func (s *Store) SaveHotRankSnapshot(ctx context.Context, rows []HotRankRow) (int
 
 // StockNameMap 返回 stock_list 的 code → name。
 func (s *Store) StockNameMap(ctx context.Context) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT code, name FROM stock_list`)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT code, name FROM stock_list WHERE `+notExcludedSQL("code"))
 	if err != nil {
 		return nil, err
 	}

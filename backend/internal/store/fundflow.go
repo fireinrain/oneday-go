@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -49,7 +50,11 @@ func (s *Store) SectorFlow(ctx context.Context, date, biz string, src FlowSource
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedSectorRows(out), nil
 }
 
 // SectorFlowWindow 返回区间内每个板块每日的主力净额（code/date/main_net）。
@@ -88,7 +93,13 @@ func (s *Store) SectorCodes(ctx context.Context, biz, date string, src FlowSourc
 		if err := rows.Scan(&code, &name); err != nil {
 			return nil, err
 		}
+		if stockcode.ContainsBeijingText(code) {
+			continue
+		}
 		if name != nil {
+			if stockcode.ContainsBeijingText(*name) {
+				continue
+			}
 			out[code] = *name
 		} else {
 			out[code] = ""
@@ -179,7 +190,11 @@ func (s *Store) FFRankByDate(ctx context.Context, b RankBoard, date string) ([]m
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // FFRankSeries 返回某只票最近 days 条榜单记录（按日期升序）。
@@ -187,6 +202,9 @@ func (s *Store) FFRankSeries(ctx context.Context, b RankBoard, code string, days
 	cfg, err := rankBoardFor(b)
 	if err != nil {
 		return nil, err
+	}
+	if stockcode.IsExcludedCode(code) {
+		return []map[string]any{}, nil
 	}
 	if days <= 0 {
 		days = 60
@@ -202,6 +220,7 @@ func (s *Store) FFRankSeries(ctx context.Context, b RankBoard, code string, days
 	if err != nil {
 		return nil, err
 	}
+	out = filterExcludedStockRows(out, "code")
 	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
 		out[i], out[j] = out[j], out[i]
 	}
@@ -224,6 +243,10 @@ func (s *Store) SaveFlowRows(ctx context.Context, src FlowSource, rows []map[str
 	if err != nil {
 		return 0, err
 	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	rows = filterExcludedSectorRows(rows)
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -322,6 +345,19 @@ func (s *Store) SnapshotDates(ctx context.Context) ([]string, error) {
 	return s.queryStrings(ctx, `SELECT DISTINCT date FROM market_snapshot ORDER BY date`)
 }
 
+// filterExcludedSectorRows 过滤名称/代码涉及北交所、北证、新三板的板块行。
+func filterExcludedSectorRows(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		if stockcode.ContainsBeijingText(dbvalString(r["name"])) ||
+			stockcode.ContainsBeijingText(dbvalString(r["data_1"])) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
 // IndustryMap 返回 stock_industry 的 code → industry。
 func (s *Store) IndustryMap(ctx context.Context) (map[string]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT code, industry FROM stock_industry`)
@@ -335,6 +371,9 @@ func (s *Store) IndustryMap(ctx context.Context) (map[string]string, error) {
 		var industry *string
 		if err := rows.Scan(&code, &industry); err != nil {
 			return nil, err
+		}
+		if stockcode.IsExcludedCode(code) {
+			continue
 		}
 		if industry != nil {
 			out[code] = *industry
@@ -351,7 +390,11 @@ func (s *Store) FFAmountTop(ctx context.Context, date string) ([]map[string]any,
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // PrevFFAmountTopDate 返回 before 之前最近一个有榜单的日期。
@@ -369,6 +412,7 @@ func (s *Store) PrevFFAmountTopDate(ctx context.Context, before string) (string,
 
 // SaveFFAmountTop 幂等写入成交额榜，并删除同日掉出榜单的旧行。
 func (s *Store) SaveFFAmountTop(ctx context.Context, date string, rows []map[string]any) (int, error) {
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}

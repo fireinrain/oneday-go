@@ -21,6 +21,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -174,6 +175,9 @@ func normalizeRequest(in QueryRequest) (QueryRequest, error) {
 	if utf8.RuneCountInString(q) > MaxQuestionRunes {
 		return QueryRequest{}, apperr.Validation(fmt.Sprintf("问句过长，请控制在 %d 字以内", MaxQuestionRunes))
 	}
+	if stockcode.ContainsBeijingText(q) {
+		return QueryRequest{}, apperr.Validation("系统已按规则排除北交所/北证/新三板内容，请移除相关条件后查询")
+	}
 
 	qt := strings.ToLower(strings.TrimSpace(in.QueryType))
 	if qt == "" {
@@ -229,10 +233,12 @@ func buildResult(req QueryRequest, r *libwencai.Result, now time.Time) QueryResu
 		FetchedAt: now.In(timeutil.CN).Format(time.RFC3339),
 	}
 	if r != nil {
-		if r.Rows != nil {
-			out.Rows = r.Rows
+		rows, removed := filterWencaiExcludedRows(r.Rows)
+		out.Rows = rows
+		out.RowCount = r.RowCount - int64(removed)
+		if out.RowCount < 0 {
+			out.RowCount = 0
 		}
-		out.RowCount = r.RowCount
 		out.PagesFetched = r.PagesFetched
 		out.Columns = extractColumns(r)
 	}
@@ -246,6 +252,34 @@ func buildResult(req QueryRequest, r *libwencai.Result, now time.Time) QueryResu
 		out.Columns = []Column{}
 	}
 	return out
+}
+
+// filterWencaiExcludedRows 过滤北交所/北证/新三板行，并返回被过滤数量。
+func filterWencaiExcludedRows(rows []map[string]any) ([]map[string]any, int) {
+	out := make([]map[string]any, 0, len(rows))
+	removed := 0
+	for _, row := range rows {
+		code := extractStockCode(row)
+		if stockcode.IsExcludedCode(code) || wencaiRowContainsBeijingContent(row) {
+			removed++
+			continue
+		}
+		out = append(out, row)
+	}
+	return out, removed
+}
+
+func wencaiRowContainsBeijingContent(row map[string]any) bool {
+	for _, key := range []string{"股票代码", "代码", "code", "证券代码", "股票简称", "证券简称", "名称", "简称", "市场", "交易所"} {
+		if v, ok := row[key]; ok && stockcode.ContainsBeijingText(valueText(v)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isExcludedQuestion(question string) bool {
+	return stockcode.ContainsBeijingText(question)
 }
 
 // extractColumns 按问财组件 data.columns 的顺序还原列；行里出现但元数据缺失的键按名称排序补在最后。

@@ -391,7 +391,7 @@ func computeIndicators(klines []map[string]any) map[string]any {
 
 	pctToday := 0.0
 	if n >= 2 && closes[n-2] != 0 {
-		pctToday = numutil.Round((closes[n-1]/closes[n-2]-1)*100, 2)
+		pctToday = numutil.Round(dayPctOf(klines[n-1], closes[n-1], closes[n-2]), 2)
 	}
 	isRed := true
 	if open, ok := klines[n-1]["open"].(float64); ok {

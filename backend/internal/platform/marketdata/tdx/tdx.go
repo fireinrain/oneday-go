@@ -8,6 +8,7 @@ package tdx
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/injoyai/tdx/v2/protocol"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -36,11 +38,19 @@ type Provider struct {
 	mu     sync.Mutex
 	client marketClient
 	dial   func(ctx context.Context) (marketClient, error)
+
+	// 全市场 GBBQ（除权除息）压缩包地址；测试可替换。
+	gbbqURL    string
+	httpClient *http.Client
 }
 
 // New 创建通达信数据源。addr 形如 "124.71.187.122:7709"，为空表示自动选择。
 func New(addr string) *Provider {
-	p := &Provider{addr: addr}
+	p := &Provider{
+		addr:       addr,
+		gbbqURL:    defaultGBBQURL,
+		httpClient: &http.Client{Timeout: 60 * time.Second},
+	}
 	p.dial = func(ctx context.Context) (marketClient, error) {
 		var (
 			c   *tdxlib.StConn
@@ -78,6 +88,9 @@ func (p *Provider) conn(ctx context.Context) (marketClient, error) {
 
 // Codes 返回指定交易所的全部证券代码。
 func (p *Provider) Codes(ctx context.Context, ex marketdata.Exchange) ([]marketdata.Security, error) {
+	if ex == marketdata.ExchangeBJ {
+		return []marketdata.Security{}, nil
+	}
 	c, err := p.conn(ctx)
 	if err != nil {
 		return nil, err
@@ -92,7 +105,7 @@ func (p *Provider) Codes(ctx context.Context, ex marketdata.Exchange) ([]marketd
 	}
 	out := make([]marketdata.Security, 0, len(resp.List))
 	for _, item := range resp.List {
-		if item.Instrument.Code == "" {
+		if item.Instrument.Code == "" || stockcode.IsExcludedCode(item.Instrument.Code) {
 			continue
 		}
 		out = append(out, marketdata.Security{
@@ -107,17 +120,29 @@ func (p *Provider) Quotes(ctx context.Context, codes ...string) ([]marketdata.Qu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	clean := make([]string, 0, len(codes))
+	for _, code := range codes {
+		if !stockcode.IsExcludedCode(code) {
+			clean = append(clean, code)
+		}
+	}
+	if len(clean) == 0 {
+		return []marketdata.Quote{}, nil
+	}
 	c, err := p.conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetQuote(codes...)
+	resp, err := c.GetQuote(clean...)
 	if err != nil {
 		return nil, fmt.Errorf("tdx: 获取盘口: %w", err)
 	}
 	out := make([]marketdata.Quote, 0, len(resp))
 	for _, q := range resp {
 		code := q.Instrument.Code
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		var amount float64
 		if q.Standard != nil && q.Standard.Kline != nil {
 			amount = q.Standard.Kline.Amount
@@ -140,6 +165,9 @@ func (p *Provider) Quotes(ctx context.Context, codes ...string) ([]marketdata.Qu
 func (p *Provider) DailyKline(ctx context.Context, code string, start, count int) ([]marketdata.DailyBar, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, fmt.Errorf("已按规则排除北交所/北证/新三板股票")
 	}
 	if start < 0 || count < 0 || start > 0xFFFF || count > 0xFFFF {
 		return nil, fmt.Errorf("tdx: 非法 K 线范围 start=%d count=%d", start, count)
@@ -172,6 +200,9 @@ func (p *Provider) IndexAmount(ctx context.Context, code, date string) (*float64
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, nil
+	}
 	c, err := p.conn(ctx)
 	if err != nil {
 		return nil, err
@@ -199,6 +230,9 @@ func (p *Provider) IndexAmount(ctx context.Context, code, date string) (*float64
 func (p *Provider) DailyKlineRange(ctx context.Context, code, startDate, endDate string) ([]marketdata.DailyBar, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, fmt.Errorf("已按规则排除北交所/北证/新三板股票")
 	}
 	c, err := p.conn(ctx)
 	if err != nil {
@@ -282,7 +316,7 @@ func toProtocolExchange(ex marketdata.Exchange) (protocol.Exchange, error) {
 	case marketdata.ExchangeSZ:
 		return protocol.ExchangeSZ, nil
 	case marketdata.ExchangeBJ:
-		return protocol.ExchangeBJ, nil
+		return 0, fmt.Errorf("tdx: 已按规则排除北交所/北证/新三板")
 	default:
 		return 0, fmt.Errorf("tdx: 不支持的交易所 %q", ex)
 	}

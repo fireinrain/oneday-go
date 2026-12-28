@@ -3,6 +3,7 @@ package auction
 import (
 	"context"
 	"database/sql"
+	"math"
 	"testing"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
@@ -215,5 +216,33 @@ func TestValidationEmpty(t *testing.T) {
 	}
 	if len(res.Notes) != 3 {
 		t.Fatalf("notes = %v", res.Notes)
+	}
+}
+
+func TestValidationUsesAdjustedReturn(t *testing.T) {
+	db := seedValidationDB(t)
+	ctx := context.Background()
+	// T+1（20260107）000001 每 10 股转增 10 股，原始价减半。
+	if _, err := db.Exec(`INSERT INTO adjust_factor(code, date, songzhuangu, qfq_mul, qfq_add, source)
+		VALUES('000001', '20260107', 10, 0.5, 0, 'test')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE daily_kline SET open=open/2, high=high/2, low=low/2, close=close/2
+		WHERE code='000001' AND date='20260107'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewService(store.New(db)).Validation(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.All.AvgRet == nil || res.All.MedianRet == nil {
+		t.Fatalf("all = %+v", res.All)
+	}
+	// 000001 复权后毛收益 2.857%，另外两只约 2.83% / 2.80%，扣 0.302% 成本后平均 2.528%。
+	if math.Abs(*res.All.AvgRet-2.528) > 0.002 || math.Abs(*res.All.MedianRet-2.528) > 0.002 {
+		t.Fatalf("avg=%.3f median=%.3f all=%+v excluded=%v", *res.All.AvgRet, *res.All.MedianRet, res.All, res.Excluded)
+	}
+	if res.Excluded["used"] != 3 || res.Excluded["limit_down_locked_t1"] != 0 {
+		t.Fatalf("excluded = %v", res.Excluded)
 	}
 }

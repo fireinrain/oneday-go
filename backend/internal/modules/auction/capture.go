@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -78,6 +80,14 @@ func NewTencentSpotSource(
 		if err != nil {
 			return nil, nil, 0, err
 		}
+		filtered := syms[:0]
+		for _, sym := range syms {
+			if stockcode.IsExcludedCode(sym) || strings.HasPrefix(strings.ToLower(sym), "bj") {
+				continue
+			}
+			filtered = append(filtered, sym)
+		}
+		syms = filtered
 		if len(syms) == 0 {
 			return nil, nil, 0, nil
 		}
@@ -116,6 +126,10 @@ func NewTencentSpotSource(
 				rows := make([]map[string]any, 0, len(raw))
 				for _, f := range raw {
 					if row, ok := spotRow(f); ok {
+						code, _ := row["code"].(string)
+						if stockcode.IsExcludedCode(code) {
+							continue
+						}
 						rows = append(rows, row)
 					}
 				}
@@ -157,6 +171,9 @@ func spotRow(f []string) (map[string]any, bool) {
 		return nil, false
 	}
 	amount := num(37, 1e4)
+	if stockcode.IsExcludedCode(f[2]) {
+		return nil, false
+	}
 	return map[string]any{
 		"code": f[2], "name": f[1], "price": num(3, 1),
 		"pre_close": pre, "open": open,
@@ -174,6 +191,9 @@ func spotRow(f []string) (map[string]any, bool) {
 func FilterKept(raw []map[string]any, d string, low, high string) (kept []map[string]any, stale, outside int) {
 	kept = make([]map[string]any, 0, len(raw))
 	for _, r := range raw {
+		if stockcode.IsExcludedCode(dbval.AsString(r["code"])) {
+			continue
+		}
 		ts := dbval.AsString(r["ts"])
 		if len(ts) < 12 || !isDigits(ts[:8]) || !isDigits(ts[8:12]) {
 			stale++

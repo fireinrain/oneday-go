@@ -12,7 +12,8 @@ import {
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from './KlineModal.vue'
 import { openEmKline } from '../klineSwitch'
-import { findWencaiRangeIssues, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { findWencaiRangeIssues, isWencaiBeijingQuestion, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 
 const MAX_PICKS = 100
 
@@ -258,6 +259,10 @@ async function create() {
   const q = createForm.value.question.trim()
   if (!q) {
     createErr.value = '请输入一个固定问句，例如「今日涨停，非ST，封单额大于1亿」'
+    return
+  }
+  if (isWencaiBeijingQuestion(q)) {
+    createErr.value = BEIJING_EXCLUDED_MSG
     return
   }
   const issues = findWencaiRangeIssues(q)

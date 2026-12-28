@@ -12,6 +12,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
@@ -103,6 +104,9 @@ func dedupSignals(signals []sbase.Signal, topN int) []sbase.Signal {
 	seen := make(map[string]bool, len(sorted))
 	uniq := make([]sbase.Signal, 0, len(sorted))
 	for _, sig := range sorted {
+		if stockcode.IsExcludedCode(sig.Code) {
+			continue
+		}
 		k := sig.Code + "|" + sig.Mode
 		if seen[k] {
 			continue

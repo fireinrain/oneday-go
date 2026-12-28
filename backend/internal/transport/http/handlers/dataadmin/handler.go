@@ -205,3 +205,13 @@ func (h *Handler) Today(c *echo.Context) error {
 	}
 	return httpx.Success(c, res)
 }
+
+// PurgeBeijing 处理 POST /api/data/purge-beijing：物理清理北交所/北证/新三板数据。
+// 仅超级管理员可调用（与数据备份同组 adminMW），不可恢复，前端需二次确认。
+func (h *Handler) PurgeBeijing(c *echo.Context) error {
+	res, err := h.svc.PurgeBeijing(c.Request().Context())
+	if err != nil {
+		return err
+	}
+	return httpx.Success(c, res)
+}

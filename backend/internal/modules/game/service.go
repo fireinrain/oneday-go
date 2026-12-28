@@ -17,6 +17,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -86,6 +87,14 @@ var eligiblePrefixes = []string{"600", "601", "603", "605", "000", "001", "002",
 
 // New 创建训练会话并返回快照。
 func (s *Service) New(ctx context.Context, in NewInput) (map[string]any, error) {
+	if in.Code != "" {
+		if stockcode.IsExcludedCode(in.Code) {
+			return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+		}
+		if normalized := stockcode.Normalize(in.Code); normalized != "" {
+			in.Code = normalized
+		}
+	}
 	mode := in.Mode
 	if mode != "intraday" {
 		mode = "daily"
@@ -232,6 +241,9 @@ func (s *Service) pickDaily(ctx context.Context) (string, string, []map[string]a
 
 // pickIntraday 随机尝试最多 8 只股票的分时。
 func (s *Service) pickIntraday(ctx context.Context, code string) (marketdata.IntradayTrend, string, string, error) {
+	if stockcode.IsExcludedCode(code) {
+		return marketdata.IntradayTrend{}, "", "", apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
 	if code != "" {
 		name := s.stockName(ctx, code)
 		tr, err := s.intraday(ctx, code)
@@ -273,7 +285,7 @@ func (s *Service) eligibleCodes(ctx context.Context) ([]string, error) {
 	}
 	codes := make([]string, 0, len(names))
 	for code, name := range names {
-		if !hasAnyPrefix(code, eligiblePrefixes) {
+		if stockcode.IsExcludedCode(code) || !hasAnyPrefix(code, eligiblePrefixes) {
 			continue
 		}
 		upper := strings.ToUpper(name)

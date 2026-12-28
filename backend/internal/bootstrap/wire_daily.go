@@ -14,9 +14,12 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/modules/portfolio"
 	strategymod "github.com/fireinrain/oneday-go/backend/internal/modules/strategy"
 	"github.com/fireinrain/oneday-go/backend/internal/modules/track"
+	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata/klinefill"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // dailyDeps 是日更任务需要的依赖。
@@ -30,6 +33,7 @@ type dailyDeps struct {
 	portfolioSvc   *portfolio.Service
 	liveSvc        *live.Service
 	klineMgr       *dataadmin.KlineJobManager
+	factorSync     *klinefill.FactorSyncer
 }
 
 // newDailySteps 构建日更步骤（对齐 Python scheduler._run_light_steps / _job）：
@@ -48,6 +52,7 @@ type dailyDeps struct {
 // 重活组（仅 full 模式）：
 //   - related_klines：当日池/快照/跟踪/组合相关标的日 K 增量；
 //   - market_klines：全市场日 K 增量；
+//   - adjust_factors：全市场复权因子刷新（通达信 GBBQ）；
 //   - portfolio_refresh：组合持仓刷新 + 当日净值快照；
 //   - track_refresh：涨停跟踪状态流转；
 //   - track_purge：废票硬删除（meta `track_purge` 当日幂等）；
@@ -182,7 +187,19 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 			return err
 		})
 
-		// 12. 组合持仓刷新 + 当日净值快照。
+		// 12. 全市场复权因子刷新（必须在日线更新之后；一次下载覆盖全市场）。
+		step("adjust_factors", func() error {
+			if d.factorSync == nil {
+				return nil
+			}
+			n, err := d.factorSync.SyncAll(ctx)
+			if err == nil && log != nil {
+				log.Info("复权因子更新", "events", n)
+			}
+			return err
+		})
+
+		// 13. 组合持仓刷新 + 当日净值快照。
 		step("portfolio_refresh", func() error {
 			n, err := d.portfolioSvc.RefreshAll(ctx, today)
 			if err == nil && log != nil {
@@ -191,13 +208,13 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 			return err
 		})
 
-		// 13. 涨停跟踪状态流转。
+		// 14. 涨停跟踪状态流转。
 		step("track_refresh", func() error {
 			_, err := d.trackSvc.RefreshAll(ctx, track.CatchUpLookback)
 			return err
 		})
 
-		// 14. 废票清理（必须排在 refresh_all 之后；meta 当日幂等）。
+		// 15. 废票清理（必须排在 refresh_all 之后；meta 当日幂等）。
 		step("track_purge", func() error {
 			v, ok, err := d.in.store.GetFetchMeta(ctx, today, "track_purge")
 			if err != nil {
@@ -219,25 +236,25 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 			return nil
 		})
 
-		// 15. 策略选股次日收益统计。
+		// 16. 策略选股次日收益统计。
 		step("pick_perf", func() error {
 			_, err := strategymod.NewService(d.in.store).RunRecent(ctx, "", 12, nil, false, nil)
 			return err
 		})
 
-		// 16. 孤儿 pending 兜底。
+		// 17. 孤儿 pending 兜底。
 		step("reconcile_orphans", func() error {
 			_, err := strategymod.NewService(d.in.store).ReconcileOrphans(ctx, today, 5)
 			return err
 		})
 
-		// 17. 按年汇总重算（必须在 WAL checkpoint 与数据体检之前）。
+		// 18. 按年汇总重算（必须在 WAL checkpoint 与数据体检之前）。
 		step("kline_year_stat", func() error {
 			_, _, err := d.in.store.RefreshKlineYearStat(ctx)
 			return err
 		})
 
-		// 18. WAL checkpoint（不记失败，异常只记日志）。
+		// 19. WAL checkpoint（不记失败，异常只记日志）。
 		if info, err := d.in.store.Checkpoint(ctx); err != nil {
 			if log != nil {
 				log.Warn("WAL checkpoint 失败", "error", err)
@@ -246,7 +263,7 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 			log.Info("WAL checkpoint", "busy", info.Busy, "log", info.Log, "checkpointed", info.Checkpointed)
 		}
 
-		// 19. 数据体检（不记失败，只记录摘要）。
+		// 20. 数据体检（不记失败，只记录摘要）。
 		if health, err := dataadmin.NewService(d.in.store).Health(ctx); err != nil {
 			if log != nil {
 				log.Warn("数据体检失败", "error", err)
@@ -292,7 +309,7 @@ func (d *dailyDeps) catchUpRecentPools(ctx context.Context, today string, days i
 func (d *dailyDeps) relatedCodes(ctx context.Context, today string) []string {
 	seen := make(map[string]bool)
 	add := func(code string) {
-		if code != "" {
+		if code != "" && !stockcode.IsExcludedCode(code) {
 			seen[code] = true
 		}
 	}

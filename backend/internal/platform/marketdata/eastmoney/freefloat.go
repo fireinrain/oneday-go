@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // FreeFloatShares 拉取全市场自由流通股本（code → 股）。
@@ -67,7 +68,7 @@ func (s *Source) FreeFloatShares(ctx context.Context) (map[string]float64, error
 		pages = payload.Result.Pages
 		for _, x := range payload.Result.Data {
 			code := pStr(x["SECURITY_CODE"])
-			if len(code) != 6 {
+			if len(code) != 6 || stockcode.IsExcludedCode(code) {
 				continue
 			}
 			if _, exists := out[code]; exists {

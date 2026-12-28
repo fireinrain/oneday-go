@@ -346,3 +346,37 @@ func TestPredictAndSettle(t *testing.T) {
 		t.Fatalf("row = %v", row)
 	}
 }
+
+func TestKline5dAdjustsExDate(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"20260103", "20260104", "20260105", "20260106", "20260107"} {
+		if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close, volume) VALUES('A', ?, 10, 100)`, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 2026-01-08 每 10 股转增 10 股：原始价减半，5 日前收盘 10 对应除权参考 5.0。
+	if _, err := db.Exec(`INSERT INTO daily_kline(code, date, close, volume) VALUES('A', '20260108', 5.45, 200)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO adjust_factor(code, date, songzhuangu, qfq_mul, qfq_add, source)
+		VALUES('A', '20260108', 10, 0.5, 0, 'test')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewService(store.New(db)).kline5d(ctx, []string{"A"}, "20260108")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := got["A"]
+	// 5.45 / 5.0 - 1 = +9.0%，而不是 5.45/10 - 1 = -45.5%。
+	if row == nil || row["chg5"] != 9.0 {
+		t.Fatalf("chg5 = %v, want 9.0", row)
+	}
+}

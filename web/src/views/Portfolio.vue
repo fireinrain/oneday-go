@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 import { api, type PortfolioDetail, type PortfolioListItem, type PortfolioPosition, type StockSearchHit } from '../api'
 import EChart from '../components/EChart.vue'
 import KlineModal from '../components/KlineModal.vue'
@@ -190,9 +191,15 @@ async function doTrade() {
   err.value = ''
   lastTrade.value = ''
   try {
+    const tradeCode = tCode.value.trim()
+    if (isExcludedBeijingCode(tradeCode) || isBeijingText(tradeCode)) {
+      err.value = BEIJING_EXCLUDED_MSG
+      saving.value = false
+      return
+    }
     const body: any = {
       side: side.value,
-      code: tCode.value.trim(),
+      code: tradeCode,
       date: tDate.value.trim() || undefined,
       price: tPrice.value.trim() ? Number(tPrice.value) : undefined,
     }
@@ -281,6 +288,12 @@ function onSearchInput() {
     searchIdx.value = -1
     return
   }
+  if (isExcludedBeijingCode(q) || isBeijingText(q)) {
+    err.value = BEIJING_EXCLUDED_MSG
+    searchResults.value = []
+    searchIdx.value = -1
+    return
+  }
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(async () => {
     try {
@@ -326,6 +339,10 @@ function onSearchBlur() {
 const p = computed(() => detail.value?.portfolio)
 const positions = computed(() => detail.value?.positions ?? [])
 const trades = computed(() => detail.value?.trades ?? [])
+const corporateActions = computed(() => [...(detail.value?.corporate_actions ?? [])].reverse())
+const caStatusLabel = (s: string) => ({ applied: '已入账', partial: '部分入账', skipped: '未参与' }[s] ?? s)
+const fmtSigned = (v: number | null | undefined) =>
+  v == null ? '-' : (v > 0 ? '+' : '') + v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 const fmtPct = (v: number | null | undefined) => (v == null ? '-' : v.toFixed(2) + '%')
 const fmtMoney = (v: number | null | undefined) =>
@@ -622,6 +639,9 @@ const pageNumbers = computed(() => {
                   {{ fmtMoney(p!.realized) }}
                   <span class="muted" style="font-size: 12px">/ {{ fmtMoney(p!.unrealized) }}</span>
                 </div>
+                <div v-if="(p!.dividend_income ?? 0) !== 0" class="muted" style="font-size: 11px; margin-top: 2px">
+                  其中累计分红 {{ fmtSum(p!.dividend_income) }}
+                </div>
               </div>
               <div class="metric">
                 <div class="label">持仓市值 / 现金</div>
@@ -776,6 +796,47 @@ const pageNumbers = computed(() => {
               </div>
             </div>
 
+            <!-- 公司行动 -->
+            <div class="panel mb16">
+              <h3 style="margin-top: 0">
+                公司行动 <span class="tag">{{ corporateActions.length }} 条</span>
+                <span class="muted" style="font-size: 12px; font-weight: 400; margin-left: 8px">送转 / 配股 / 现金分红自动入账</span>
+              </h3>
+              <div v-if="!corporateActions.length" class="empty" style="padding: 20px 0">暂无公司行动记录</div>
+              <template v-else>
+                <div class="table-wrap" style="max-height: 280px">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>除权日</th><th>代码</th><th>名称</th><th>方案与说明</th>
+                        <th>股数变化</th><th>现金变动</th><th>每股成本</th><th>状态</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="ca in corporateActions" :key="ca.id">
+                        <td>{{ fmtDate(ca.ex_date) }}</td>
+                        <td class="code-link" @click="showKline(ca.code, ca.name || '')">{{ ca.code }}</td>
+                        <td>{{ ca.name || '-' }}</td>
+                        <td style="white-space: normal; max-width: 340px; line-height: 1.45">{{ ca.note || '-' }}</td>
+                        <td>
+                          {{ ca.shares_before.toLocaleString() }}
+                          <span v-if="ca.shares_delta !== 0" class="accent"> → {{ (ca.shares_before + ca.shares_delta).toLocaleString() }}</span>
+                        </td>
+                        <td :class="retCls(ca.cash_delta)">{{ fmtSigned(ca.cash_delta) }}</td>
+                        <td>{{ ca.avg_cost_before.toFixed(3) }} → {{ ca.avg_cost_after.toFixed(3) }}</td>
+                        <td>
+                          <span class="pill ca-status" :class="'ca-' + ca.status">{{ caStatusLabel(ca.status) }}</span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="muted mt8" style="font-size: 12px">
+                  送转自动增加股数并摊薄成本；现金分红（含税简化）计入现金与已实现收益；配股默认自动足额参与，现金不足时放弃并在此记录原因。成交与估值仍使用原始不复权价。
+                </div>
+              </template>
+            </div>
+
             <!-- 交易流水 -->
             <div class="panel">
               <h3 style="margin-top: 0">交易流水 <span class="tag">{{ trades.length }} 笔</span></h3>
@@ -885,6 +946,17 @@ const pageNumbers = computed(() => {
 .sell-pill {
   color: #f85149;
   border-color: #f85149;
+}
+.ca-status.ca-applied {
+  color: var(--up);
+  border-color: var(--up);
+}
+.ca-status.ca-partial {
+  color: #d29922;
+  border-color: #d29922;
+}
+.ca-status.ca-skipped {
+  color: var(--muted, #8b949e);
 }
 
 /* ======== 分页 ======== */

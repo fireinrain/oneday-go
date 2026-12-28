@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { BEIJING_EXCLUDED_MSG, isBeijingText, isExcludedBeijingCode } from '../utils/stockScope'
 import { api, type GameHistoryItem, type GameState } from '../api'
 import { pollTask } from '../composables/useTaskPoll'
 import { useAbortOnUnmount } from '../composables/useAbortOnUnmount'
@@ -75,6 +76,11 @@ async function newGame() {
   let ac: AbortController | null = null
   try {
     const c = code.value.trim()
+    if (isExcludedBeijingCode(c) || isBeijingText(c)) {
+      err.value = BEIJING_EXCLUDED_MSG
+      loading.value = false
+      return
+    }
     const t = await api.gameNew({
       mode: mode.value,
       style: playStyle.value,

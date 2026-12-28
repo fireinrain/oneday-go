@@ -605,6 +605,7 @@ func wireModules(in *infra) *moduleWiring {
 				in: in, poolFetch: poolFetch, snapshotSource: snapshotSource,
 				ma: ma, fundflowSvc: ffSvc, trackSvc: trackSvc,
 				portfolioSvc: portfolioSvc, liveSvc: liveSvc, klineMgr: klineMgr,
+				factorSync: in.factorSync,
 			})
 			w.dailySteps = dailySteps
 			bfHandler.SetDailyRunner(func(ctx context.Context, lightOnly bool) (any, error) {

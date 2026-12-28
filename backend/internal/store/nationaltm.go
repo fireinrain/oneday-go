@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // NTLatestPositionCount 返回最新一期的持仓分析行数。
 func (s *Store) NTLatestPositionCount(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM nt_positions_analysis WHERE is_latest = 1`).Scan(&n)
+		`SELECT COUNT(*) FROM nt_positions_analysis WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")).Scan(&n)
 	return n, err
 }
 
@@ -30,7 +32,7 @@ func (s *Store) NTCountByHolderPatterns(ctx context.Context, patterns []string) 
 	}
 	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM nt_positions_analysis WHERE is_latest = 1 AND (`+
+		`SELECT COUNT(*) FROM nt_positions_analysis WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")+` AND (`+
 			strings.Join(conds, " OR ")+`)`, args...).Scan(&n)
 	return n, err
 }
@@ -39,14 +41,14 @@ func (s *Store) NTCountByHolderPatterns(ctx context.Context, patterns []string) 
 func (s *Store) NTStatuses(ctx context.Context) ([]string, error) {
 	return s.queryStrings(ctx,
 		`SELECT DISTINCT status FROM nt_positions_analysis
-		 WHERE is_latest = 1 AND status IS NOT NULL ORDER BY status`)
+		 WHERE is_latest = 1 AND status IS NOT NULL AND `+notExcludedSQL("ts_code")+` ORDER BY status`)
 }
 
 // NTConfidenceCounts 返回最新一期各置信等级的行数。
 func (s *Store) NTConfidenceCounts(ctx context.Context) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT confidence, COUNT(*) FROM nt_positions_analysis
-		 WHERE is_latest = 1 GROUP BY confidence`)
+		 WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")+` GROUP BY confidence`)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +73,7 @@ func (s *Store) NTConfidenceCounts(ctx context.Context) (map[string]int, error) 
 func (s *Store) NTLatestUpdate(ctx context.Context) (string, error) {
 	var v sql.NullString
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT MAX(update_time) FROM nt_positions_analysis`).Scan(&v); err != nil {
+		`SELECT MAX(update_time) FROM nt_positions_analysis WHERE `+notExcludedSQL("ts_code")).Scan(&v); err != nil {
 		return "", err
 	}
 	if !v.Valid {
@@ -100,7 +102,7 @@ func (s *Store) NTHolderRank(ctx context.Context, limit int, sortBy string) ([]m
 		       SUM(hold_amount * 10000 * curr_price) AS total_val,
 		       SUM(hold_amount * 10000 * (curr_price - est_cost)) AS total_profit
 		FROM nt_positions_analysis
-		WHERE is_latest = 1 AND est_cost > 0 AND curr_price > 0
+		WHERE is_latest = 1 AND est_cost > 0 AND curr_price > 0 AND `+notExcludedSQL("ts_code")+`
 		GROUP BY holder_name
 		HAVING SUM(hold_amount * 10000 * est_cost) > 0
 		ORDER BY `+sortBy+` DESC
@@ -116,6 +118,9 @@ func (s *Store) NTHolderRank(ctx context.Context, limit int, sortBy string) ([]m
 func (s *Store) NTStockDetail(ctx context.Context, tsCode string, klineStart string) (map[string]any, error) {
 	out := map[string]any{"positions": []map[string]any{}, "fundamentals": map[string]any{},
 		"klines": []map[string]any{}, "history_costs": []map[string]any{}}
+	if stockcode.IsExcludedCode(tsCode) {
+		return out, nil
+	}
 
 	pos, err := s.queryMaps(ctx,
 		`SELECT a.*, b.name FROM nt_positions_analysis a
@@ -154,14 +159,20 @@ func (s *Store) NTStockDetail(ctx context.Context, tsCode string, klineStart str
 
 // NTHistoryCosts 返回某股票的历史成本档案。
 func (s *Store) NTHistoryCosts(ctx context.Context, tsCode string) ([]map[string]any, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return []map[string]any{}, nil
+	}
 	return s.queryMaps(ctx,
 		`SELECT ts_code, holder_name, hist_cost, total_invest,
-		        total_shares, first_buy_date, calc_date
+		        total_shares, first_buy_date, basis_date, calc_version, calc_date
 		 FROM nt_history_cost WHERE ts_code = ? ORDER BY holder_name`, tsCode)
 }
 
 // NTPositionHistory 返回单股单机构的历史持仓。
 func (s *Store) NTPositionHistory(ctx context.Context, tsCode, holder string) ([]map[string]any, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return []map[string]any{}, nil
+	}
 	return s.queryMaps(ctx,
 		`SELECT * FROM nt_positions_analysis
 		 WHERE ts_code = ? AND holder_name = ? ORDER BY period_end ASC`, tsCode, holder)
@@ -173,7 +184,12 @@ func (s *Store) queryMaps(ctx context.Context, query string, args ...any) ([]map
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	list = filterExcludedStockRows(list, "ts_code")
+	return filterExcludedStockRows(list, "code"), nil
 }
 
 // NTOverviewAgg 是概览聚合的原始结果。
@@ -195,7 +211,7 @@ func (s *Store) NTOverviewAggregate(ctx context.Context, holder string, groupPat
 		AVG(profit_rate),
 		SUM(hold_amount * 10000 * est_cost),
 		SUM(hold_amount * 10000 * curr_price)
-		FROM nt_positions_analysis WHERE is_latest = 1`
+		FROM nt_positions_analysis WHERE is_latest = 1 AND ` + notExcludedSQL("ts_code")
 	args := make([]any, 0, 8)
 
 	if holder != "" {
@@ -260,7 +276,7 @@ func (s *Store) NTPositions(ctx context.Context, f NTPositionFilter) ([]map[stri
 		) AS ann_date
 	FROM nt_positions_analysis a
 	LEFT JOIN nt_stock_basic b ON a.ts_code = b.ts_code
-	WHERE a.is_latest = 1`
+	WHERE a.is_latest = 1 AND ` + notExcludedSQL("a.ts_code")
 	args := make([]any, 0, 10)
 
 	if f.Holder != "" {
@@ -347,7 +363,7 @@ func (s *Store) NTPositions(ctx context.Context, f NTPositionFilter) ([]map[stri
 			}
 			hRows, err := s.db.QueryContext(ctx,
 				`SELECT holder_name, SUM(hold_amount * 10000 * curr_price) AS total_mv
-				 FROM nt_positions_analysis WHERE is_latest = 1
+				 FROM nt_positions_analysis WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")+`
 				 AND holder_name IN (`+placeholders(len(holders))+`) GROUP BY holder_name`, hArgs...)
 			if err == nil {
 				totals := make(map[string]float64)
@@ -420,23 +436,23 @@ func (s *Store) NTHolderPortfolioRows(ctx context.Context, holder string, status
 // NTRepairStatus 返回修复状态统计。
 func (s *Store) NTRepairStatus(ctx context.Context) (total, withHistory, needFix int, err error) {
 	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT ts_code) FROM nt_positions_analysis WHERE is_latest = 1`).Scan(&total); err != nil {
+		`SELECT COUNT(DISTINCT ts_code) FROM nt_positions_analysis WHERE is_latest = 1 AND `+notExcludedSQL("ts_code")).Scan(&total); err != nil {
 		return
 	}
 	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT ts_code) FROM nt_history_cost`).Scan(&withHistory); err != nil {
+		`SELECT COUNT(DISTINCT ts_code) FROM nt_history_cost WHERE `+notExcludedSQL("ts_code")).Scan(&withHistory); err != nil {
 		return
 	}
 	err = s.db.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT ts_code) FROM nt_positions_analysis
-		 WHERE is_latest = 1 AND cost_source LIKE '%近期估算%'`).Scan(&needFix)
+		 WHERE is_latest = 1 AND cost_source LIKE '%近期估算%' AND `+notExcludedSQL("ts_code")).Scan(&needFix)
 	return
 }
 
 // NTShareholderReportDates 返回最新财报期与公告日。
 func (s *Store) NTShareholderReportDates(ctx context.Context) (latestEnd, latestAnn string, err error) {
 	var end, ann sql.NullString
-	if err = s.db.QueryRowContext(ctx, `SELECT MAX(end_date), MAX(ann_date) FROM nt_shareholders`).Scan(&end, &ann); err != nil {
+	if err = s.db.QueryRowContext(ctx, `SELECT MAX(end_date), MAX(ann_date) FROM nt_shareholders WHERE `+notExcludedSQL("ts_code")).Scan(&end, &ann); err != nil {
 		return
 	}
 	if end.Valid {
@@ -457,7 +473,7 @@ func (s *Store) NTShareholderStocks(ctx context.Context, column, date string, li
 	return s.queryMaps(ctx,
 		`SELECT DISTINCT s.ts_code, b.name FROM nt_shareholders s
 		 LEFT JOIN nt_stock_basic b ON s.ts_code = b.ts_code
-		 WHERE s.`+column+` = ? LIMIT ?`, date, limit)
+		 WHERE s.`+column+` = ? AND `+notExcludedSQL("s.ts_code")+` LIMIT ?`, date, limit)
 }
 
 // NTLatestPrices 返回每只股票最新收盘价。
@@ -465,8 +481,10 @@ func (s *Store) NTLatestPrices(ctx context.Context) (map[string]float64, error) 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT t1.ts_code, t1.close FROM nt_market_data t1
 		INNER JOIN (
-			SELECT ts_code, MAX(trade_date) AS max_date FROM nt_market_data GROUP BY ts_code
-		) t2 ON t1.ts_code = t2.ts_code AND t1.trade_date = t2.max_date`)
+			SELECT ts_code, MAX(trade_date) AS max_date FROM nt_market_data
+			WHERE `+notExcludedSQL("ts_code")+` GROUP BY ts_code
+		) t2 ON t1.ts_code = t2.ts_code AND t1.trade_date = t2.max_date
+		WHERE `+notExcludedSQL("t1.ts_code"))
 	if err != nil {
 		return nil, err
 	}
@@ -478,6 +496,9 @@ func (s *Store) NTLatestPrices(ctx context.Context) (map[string]float64, error) 
 		if err := rows.Scan(&code, &closePx); err != nil {
 			return nil, err
 		}
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if closePx.Valid {
 			out[code] = closePx.Float64
 		}
@@ -485,10 +506,48 @@ func (s *Store) NTLatestPrices(ctx context.Context) (map[string]float64, error) 
 	return out, rows.Err()
 }
 
+// NTLatestDates 返回每只股票最新日线的交易日。
+func (s *Store) NTLatestDates(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT ts_code, MAX(trade_date) FROM nt_market_data WHERE `+notExcludedSQL("ts_code")+` GROUP BY ts_code`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var code string
+		var d sql.NullString
+		if err := rows.Scan(&code, &d); err != nil {
+			return nil, err
+		}
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
+		if d.Valid {
+			out[code] = d.String
+		}
+	}
+	return out, rows.Err()
+}
+
+// NTMarketRowsRange 返回某票指定日期区间日线（trade_date, amount, volume，按日期升序）。
+func (s *Store) NTMarketRowsRange(ctx context.Context, tsCode, start, end string) ([]map[string]any, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return []map[string]any{}, nil
+	}
+	return s.queryMaps(ctx,
+		`SELECT trade_date, amount, volume FROM nt_market_data
+		 WHERE ts_code = ? AND trade_date >= ? AND trade_date <= ? ORDER BY trade_date`,
+		tsCode, start, end)
+}
+
 // NTHistoryCostRows 返回全部历史成本档案。
 func (s *Store) NTHistoryCostRows(ctx context.Context) ([]map[string]any, error) {
 	return s.queryMaps(ctx,
-		`SELECT ts_code, holder_name, hist_cost, first_buy_date FROM nt_history_cost`)
+		`SELECT ts_code, holder_name, hist_cost, total_invest, total_shares,
+		        first_buy_date, basis_date, calc_version, calc_date
+		 FROM nt_history_cost`)
 }
 
 // NTShareholdersWithName 返回全部股东记录（附股票名称，按代码/机构/报告期排序）。
@@ -496,11 +555,15 @@ func (s *Store) NTShareholdersWithName(ctx context.Context) ([]map[string]any, e
 	return s.queryMaps(ctx, `
 		SELECT s.*, b.name FROM nt_shareholders s
 		LEFT JOIN nt_stock_basic b ON s.ts_code = b.ts_code
+		WHERE `+notExcludedSQL("s.ts_code")+`
 		ORDER BY s.ts_code, s.holder_name, s.end_date`)
 }
 
 // UpsertNTStockBasic 写入股票基础信息。
 func (s *Store) UpsertNTStockBasic(ctx context.Context, code, name string) error {
+	if stockcode.IsExcludedCode(code) {
+		return nil
+	}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT OR REPLACE INTO nt_stock_basic(ts_code, name) VALUES(?, ?)`, code, name)
 	return err
@@ -512,11 +575,18 @@ func (s *Store) UpsertNTStockBasics(ctx context.Context, rows []map[string]any) 
 		return nil
 	}
 	allowed := map[string]bool{"ts_code": true, "name": true}
+	rows = filterExcludedStockRows(rows, "ts_code")
+	if len(rows) == 0 {
+		return nil
+	}
 	return s.upsertGrouped(ctx, "nt_stock_basic", []string{"ts_code"}, allowed, rows)
 }
 
 // NTVWAP 返回指定区间的成交额与成交量合计。
 func (s *Store) NTVWAP(ctx context.Context, tsCode, start, end string) (amount, volume sql.NullFloat64, err error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return amount, volume, nil
+	}
 	err = s.db.QueryRowContext(ctx,
 		`SELECT SUM(amount), SUM(volume) FROM nt_market_data
 		 WHERE ts_code = ? AND trade_date >= ? AND trade_date <= ?`,
@@ -526,6 +596,9 @@ func (s *Store) NTVWAP(ctx context.Context, tsCode, start, end string) (amount, 
 
 // NTLatestPrice 返回某票最新收盘价（无数据为 0）。
 func (s *Store) NTLatestPrice(ctx context.Context, tsCode string) (float64, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return 0, nil
+	}
 	var closePx sql.NullFloat64
 	err := s.db.QueryRowContext(ctx,
 		`SELECT close FROM nt_market_data WHERE ts_code = ? ORDER BY trade_date DESC LIMIT 1`,
@@ -541,6 +614,9 @@ func (s *Store) NTLatestPrice(ctx context.Context, tsCode string) (float64, erro
 
 // NTFirstObsDate 返回首次被观察到的报告期。
 func (s *Store) NTFirstObsDate(ctx context.Context, tsCode, holder string) (*string, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return nil, nil
+	}
 	var v sql.NullString
 	err := s.db.QueryRowContext(ctx,
 		`SELECT MIN(end_date) FROM nt_shareholders WHERE ts_code = ? AND holder_name = ?`,
@@ -556,6 +632,9 @@ func (s *Store) NTFirstObsDate(ctx context.Context, tsCode, holder string) (*str
 
 // NTHistoryCostOf 返回某机构在某票上的历史成本与首次买入日期。
 func (s *Store) NTHistoryCostOf(ctx context.Context, tsCode, holder string) (float64, *string, error) {
+	if stockcode.IsExcludedCode(tsCode) {
+		return 0, nil, nil
+	}
 	var (
 		cost sql.NullFloat64
 		buy  sql.NullString
@@ -598,6 +677,7 @@ func (s *Store) ReplaceNTPositions(ctx context.Context, rows []map[string]any) e
 		return err
 	}
 
+	rows = filterExcludedStockRows(rows, "ts_code")
 	groups := make(map[string][]map[string]any)
 	keys := make([]string, 0)
 	for _, r := range rows {
@@ -699,6 +779,10 @@ func (s *Store) UpsertNTShareholders(ctx context.Context, rows []map[string]any)
 		"holder_name": true, "hold_amount": true, "hold_ratio": true,
 		"chg_amount": true, "rank": true,
 	}
+	rows = filterExcludedStockRows(rows, "ts_code")
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	if err := s.upsertGrouped(ctx, "nt_shareholders",
 		[]string{"ts_code", "holder_name", "end_date", "report_type"}, allowed, rows); err != nil {
 		return 0, err
@@ -711,6 +795,10 @@ func (s *Store) UpsertNTMarketData(ctx context.Context, rows []map[string]any) (
 	allowed := map[string]bool{
 		"ts_code": true, "trade_date": true, "open": true, "close": true,
 		"high": true, "low": true, "volume": true, "amount": true,
+	}
+	rows = filterExcludedStockRows(rows, "ts_code")
+	if len(rows) == 0 {
+		return 0, nil
 	}
 	if err := s.upsertGrouped(ctx, "nt_market_data",
 		[]string{"ts_code", "trade_date"}, allowed, rows); err != nil {
@@ -727,6 +815,10 @@ func (s *Store) UpsertNTFundamentals(ctx context.Context, rows []map[string]any)
 		"net_profit_growth": true, "gross_margin": true, "net_margin": true,
 		"div_rate": true, "update_date": true,
 	}
+	rows = filterExcludedStockRows(rows, "ts_code")
+	if len(rows) == 0 {
+		return 0, nil
+	}
 	if err := s.upsertGrouped(ctx, "nt_stock_fundamentals",
 		[]string{"ts_code"}, allowed, rows); err != nil {
 		return 0, err
@@ -738,39 +830,65 @@ func (s *Store) UpsertNTFundamentals(ctx context.Context, rows []map[string]any)
 // mode=full 全量；否则只处理 nt_history_cost 中缺失或为 0 的组合。
 func (s *Store) NTHistoryTraceTargets(ctx context.Context, mode string) ([]map[string]any, error) {
 	if mode == "full" {
-		return s.queryMaps(ctx, `SELECT DISTINCT ts_code, holder_name FROM nt_shareholders`)
+		return s.queryMaps(ctx, `SELECT DISTINCT ts_code, holder_name FROM nt_shareholders
+			WHERE `+notExcludedSQL("ts_code"))
 	}
 	return s.queryMaps(ctx, `
 		SELECT DISTINCT s.ts_code, s.holder_name
 		FROM nt_shareholders s
 		LEFT JOIN nt_history_cost h
 		  ON s.ts_code = h.ts_code AND s.holder_name = h.holder_name
-		WHERE h.hist_cost IS NULL OR h.hist_cost = 0`)
+		WHERE `+notExcludedSQL("s.ts_code")+` AND (
+			h.hist_cost IS NULL OR h.hist_cost = 0
+		   OR h.calc_version IS NULL OR h.calc_version < 2)`)
 }
 
 // NTMarketRows 返回某票全部日线（trade_date, amount, volume，按日期升序）。
 func (s *Store) NTMarketRows(ctx context.Context, code string) ([]map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return []map[string]any{}, nil
+	}
 	return s.queryMaps(ctx,
 		`SELECT trade_date, amount, volume FROM nt_market_data
 		 WHERE ts_code = ? ORDER BY trade_date`, code)
 }
 
+// NTHistoryCostRecord 是一条历史成本档案写入记录。
+//
+// 单位：TotalInvest 为万元、TotalShares 为万股（实际披露值）、HistCost 为元/股。
+// CalcVersion=2 时 HistCost/TotalInvest/TotalShares 对应 BasisDate 报告期口径；
+// CalcVersion=1 为旧版 first_buy_date 复权基准口径。
+type NTHistoryCostRecord struct {
+	HistCost    float64
+	TotalInvest float64
+	TotalShares float64
+	FirstBuy    string
+	BasisDate   string
+	CalcDate    string
+	CalcVersion int
+}
+
 // UpsertNTHistoryCost 写入历史成本档案。
-func (s *Store) UpsertNTHistoryCost(ctx context.Context, code, holder string,
-	histCost, totalInvest, totalShares float64, firstBuy, calcDate string) error {
+func (s *Store) UpsertNTHistoryCost(ctx context.Context, code, holder string, rec NTHistoryCostRecord) error {
+	if stockcode.IsExcludedCode(code) {
+		return nil
+	}
 	allowed := map[string]bool{
 		"ts_code": true, "holder_name": true, "hist_cost": true, "total_invest": true,
-		"total_shares": true, "first_buy_date": true, "calc_date": true,
+		"total_shares": true, "first_buy_date": true, "basis_date": true,
+		"calc_date": true, "calc_version": true,
 	}
 	rows := []map[string]any{{
 		"ts_code": code, "holder_name": holder,
-		"hist_cost": histCost, "total_invest": totalInvest, "total_shares": totalShares,
-		"first_buy_date": firstBuy, "calc_date": calcDate,
+		"hist_cost": rec.HistCost, "total_invest": rec.TotalInvest, "total_shares": rec.TotalShares,
+		"first_buy_date": rec.FirstBuy, "basis_date": rec.BasisDate,
+		"calc_date": rec.CalcDate, "calc_version": rec.CalcVersion,
 	}}
 	return s.upsertGrouped(ctx, "nt_history_cost", []string{"ts_code", "holder_name"}, allowed, rows)
 }
 
 // NTTargetCodesFromShareholders 返回有国家队持仓记录的股票代码。
 func (s *Store) NTTargetCodesFromShareholders(ctx context.Context) ([]string, error) {
-	return s.queryStrings(ctx, `SELECT DISTINCT ts_code FROM nt_shareholders ORDER BY ts_code`)
+	return s.queryStrings(ctx,
+		`SELECT DISTINCT ts_code FROM nt_shareholders WHERE `+notExcludedSQL("ts_code")+` ORDER BY ts_code`)
 }

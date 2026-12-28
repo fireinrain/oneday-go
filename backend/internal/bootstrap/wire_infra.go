@@ -56,6 +56,7 @@ type infra struct {
 	// backgrounds 是模块自建的后台 goroutine 管理器，App.Shutdown 时取消并等待。
 	backgrounds []backgroundStopper
 	klineFill   *klinefill.Ensurer
+	factorSync  *klinefill.FactorSyncer
 	proxyPool   *proxypool.Pool
 
 	sinaSource     *sina.Source
@@ -100,7 +101,8 @@ func wireInfra(cfg *config.Config, log *slog.Logger, db *sql.DB, dataStore *stor
 
 	// 首选通达信数据源；地址可由 TDX_ADDR 指定，为空时自动选择。
 	in.market = tdx.New(os.Getenv("TDX_ADDR"))
-	in.klineFill = klinefill.New(dataStore, in.market)
+	in.factorSync = klinefill.NewFactorSyncer(dataStore, in.market)
+	in.klineFill = klinefill.New(dataStore, in.market).WithFactors(in.factorSync)
 	in.indexAmount = in.market
 	in.klineRange = in.market
 

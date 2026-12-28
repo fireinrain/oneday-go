@@ -3,10 +3,13 @@ package strategy
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	"github.com/fireinrain/oneday-go/backend/migrations"
@@ -68,7 +71,7 @@ func TestKline(t *testing.T) {
 	svc.now = func() time.Time { return time.Date(2026, 1, 8, 16, 0, 0, 0, timeutil.CN) }
 	ctx := context.Background()
 
-	data, err := svc.Kline(ctx, "600000", "20260105", "20260107", false)
+	data, err := svc.Kline(ctx, "600000", "20260105", "20260107", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +83,7 @@ func TestKline(t *testing.T) {
 	}
 
 	// 默认区间覆盖到最新交易日。
-	data, err = svc.Kline(ctx, "600000", "", "", false)
+	data, err = svc.Kline(ctx, "600000", "", "", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +92,7 @@ func TestKline(t *testing.T) {
 	}
 
 	// 请求超过最新日期：带 error 字段但仍有已入库数据。
-	data, err = svc.Kline(ctx, "600000", "20260105", "20260110", false)
+	data, err = svc.Kline(ctx, "600000", "20260105", "20260110", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,7 @@ func TestKline(t *testing.T) {
 	}
 
 	// 未知代码：空列表 + error。
-	data, _ = svc.Kline(ctx, "999999", "", "", false)
+	data, _ = svc.Kline(ctx, "999999", "", "", "", false)
 	if data["error"] == nil || len(data["kline"].([]map[string]any)) != 0 {
 		t.Fatalf("unknown = %v", data)
 	}
@@ -124,7 +127,7 @@ func TestKlineFetchesWhenAllowed(t *testing.T) {
 		return err
 	})
 
-	data, err := svc.Kline(context.Background(), "600000", "20260105", "20260106", true)
+	data, err := svc.Kline(context.Background(), "600000", "20260105", "20260106", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,11 +139,84 @@ func TestKlineFetchesWhenAllowed(t *testing.T) {
 	}
 
 	// 无权限：不抓取，返回错误提示。
-	data, err = svc.Kline(context.Background(), "600000", "20260105", "20260107", false)
+	data, err = svc.Kline(context.Background(), "600000", "20260105", "20260107", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || data["error"] == nil {
 		t.Fatalf("calls=%d error=%v", calls, data["error"])
+	}
+}
+
+func TestKlineAdjustModes(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(context.Background(), db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO daily_kline(code,date,open,high,low,close) VALUES
+		('603596','20261109',27.5,28,27,27.11),
+		('603596','20261110',19.23,20,19,19.53)`); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(db)
+	if _, err := st.ReplaceAdjustEvents(ctx, "603596", []klineadjust.Event{{
+		Code: "603596", Date: "20261110", Songzhuangu: 4.2,
+	}}, "test", time.Date(2026, 12, 28, 18, 0, 0, 0, timeutil.CN).Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(st)
+	svc.now = func() time.Time { return time.Date(2026, 12, 28, 18, 0, 0, 0, timeutil.CN) }
+
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-4 }
+	// 默认 qfq：历史价换算到最新基准，最新价不变。
+	data, err := svc.Kline(ctx, "603596", "20261109", "20261110", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data["adjust"] != "qfq" || data["factor_count"] != 1 {
+		t.Fatalf("meta = %v", data)
+	}
+	qfq := data["kline"].([]map[string]any)
+	if !near(qfq[0]["close"].(float64), 27.11/1.42) || !near(qfq[1]["close"].(float64), 19.53) {
+		t.Fatalf("qfq = %+v", qfq)
+	}
+	raw := data["raw_kline"].([]map[string]any)
+	if raw[0]["close"].(float64) != 27.11 || !near(raw[1]["pre_close"].(float64), 27.11/1.42) {
+		t.Fatalf("raw = %+v", raw)
+	}
+
+	// hfq：除权后价格回溯到最早基准。
+	data, err = svc.Kline(ctx, "603596", "20261109", "20261110", "hfq", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hfq := data["kline"].([]map[string]any)
+	if !near(hfq[1]["close"].(float64), 19.53*1.42) {
+		t.Fatalf("hfq = %+v", hfq)
+	}
+
+	// none：展示原始价，但仍返回除权参考昨收供涨停判断。
+	data, err = svc.Kline(ctx, "603596", "20261109", "20261110", "none", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	none := data["kline"].([]map[string]any)
+	if data["adjust"] != "none" || none[0]["close"].(float64) != 27.11 {
+		t.Fatalf("none = %+v", data)
+	}
+	if !near(data["raw_kline"].([]map[string]any)[1]["pre_close"].(float64), 27.11/1.42) {
+		t.Fatalf("none raw pre_close missing")
+	}
+
+	// 非法参数返回校验错误。
+	if _, err := svc.Kline(ctx, "603596", "20261109", "20261110", "bad", false); err == nil {
+		t.Fatal("expected validation error")
+	} else if ae, ok := apperr.As(err); !ok || ae.Status != 422 {
+		t.Fatalf("err = %v", err)
 	}
 }

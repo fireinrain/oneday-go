@@ -9,9 +9,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -89,9 +92,19 @@ func (s *Service) Strategies() Registry {
 
 // Kline 返回日线。游客与管理员共用；Go 版不触发外部抓取，
 // 区间未覆盖时在响应里带 error 字段（与原游客分支一致）。
-func (s *Service) Kline(ctx context.Context, code, start, end string, canFetch bool) (map[string]any, error) {
+func (s *Service) Kline(ctx context.Context, code, start, end, adjust string, canFetch bool) (map[string]any, error) {
 	if s.store == nil {
 		return nil, apperr.New(502, 502, "数据库未配置")
+	}
+	if stockcode.IsExcludedCode(code) {
+		return nil, apperr.BadRequest("已按规则排除北交所/北证/新三板股票")
+	}
+	if normalized := stockcode.Normalize(code); normalized != "" {
+		code = normalized
+	}
+	mode, err := normalizeAdjustMode(adjust)
+	if err != nil {
+		return nil, err
 	}
 	now := s.now().In(timeutil.CN)
 	if end == "" {
@@ -125,11 +138,48 @@ func (s *Service) Kline(ctx context.Context, code, start, end string, canFetch b
 		}
 	}
 
-	out := map[string]any{"code": code, "kline": rows}
+	// 复权只影响展示与收益统计；raw_kline 始终保留原始价，
+	// 并附带 pre_close（按除权事件调整后的昨收）供前端独立判断涨停。
+	var events []klineadjust.Event
+	if len(rows) > 0 {
+		ev, err := s.store.AdjustEvents(ctx, code)
+		if err != nil {
+			slog.Default().Warn("策略: 读取复权因子失败，回退原始价", "code", code, "error", err)
+		} else {
+			events = ev
+		}
+	}
+	rawRows := klineadjust.WithReferenceClose(rows, events)
+	displayRows := rawRows
+	if mode != "none" && len(events) > 0 {
+		anchor := latestDate
+		if anchor == "" && len(rawRows) > 0 {
+			anchor = dbvalDate(rawRows[len(rawRows)-1])
+		}
+		displayRows = klineadjust.AdjustRows(rawRows, events, mode, anchor)
+	}
+
+	out := map[string]any{
+		"code": code, "kline": displayRows, "raw_kline": rawRows,
+		"adjust": mode, "factor_count": len(events),
+	}
 	if !covered() {
 		out["error"] = "本地日线未覆盖该区间，且补抓失败或无权限；请先在『数据』页补齐"
 	}
 	return out, nil
+}
+
+// normalizeAdjustMode 归一化复权参数：缺省为 qfq（自绘日K默认前复权）。
+func normalizeAdjustMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "":
+		return "qfq", nil
+	case "qfq", "hfq", "none":
+		return mode, nil
+	default:
+		return "", apperr.Validation("adjust 仅支持 qfq、hfq、none")
+	}
 }
 
 func dbvalDate(row map[string]any) string {

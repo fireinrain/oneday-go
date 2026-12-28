@@ -7,12 +7,14 @@ import (
 
 // CallAuctionDates 返回有竞价快照的日期（升序）。
 func (s *Store) CallAuctionDates(ctx context.Context) ([]string, error) {
-	return s.queryStrings(ctx, `SELECT DISTINCT date FROM call_auction_snapshot ORDER BY date`)
+	return s.queryStrings(ctx,
+		`SELECT DISTINCT date FROM call_auction_snapshot WHERE `+notExcludedSQL("code")+` ORDER BY date`)
 }
 
 // CallAuctionRows 返回某日快照明细（按代码）。
 func (s *Store) CallAuctionRows(ctx context.Context, date string) ([]map[string]any, error) {
-	return s.queryMaps(ctx, `SELECT * FROM call_auction_snapshot WHERE date = ? ORDER BY code`, date)
+	return s.queryMaps(ctx,
+		`SELECT * FROM call_auction_snapshot WHERE date = ? AND `+notExcludedSQL("code")+` ORDER BY code`, date)
 }
 
 // CallAuctionRowsForDates 返回多日快照（按日期、代码）。
@@ -26,18 +28,22 @@ func (s *Store) CallAuctionRowsForDates(ctx context.Context, dates []string) ([]
 		args = append(args, d)
 	}
 	return s.queryMaps(ctx,
-		`SELECT * FROM call_auction_snapshot WHERE date IN (`+ph+`) ORDER BY date, code`, args...)
+		`SELECT * FROM call_auction_snapshot WHERE date IN (`+ph+`) AND `+notExcludedSQL("code")+` ORDER BY date, code`, args...)
 }
 
 // CallAuctionDailyStatDates 返回已有按日汇总的日期。
 func (s *Store) CallAuctionDailyStatDates(ctx context.Context) ([]string, error) {
-	return s.queryStrings(ctx, `SELECT DISTINCT date FROM call_auction_daily_stat ORDER BY date`)
+	return s.queryStrings(ctx, `SELECT DISTINCT d.date FROM call_auction_daily_stat d
+		WHERE EXISTS (SELECT 1 FROM call_auction_snapshot s WHERE s.date = d.date AND `+notExcludedSQL("s.code")+`)
+		ORDER BY d.date`)
 }
 
 // CallAuctionDailyStats 返回最近 limit 天按日汇总（时间正序）。
 func (s *Store) CallAuctionDailyStats(ctx context.Context, limit int) ([]map[string]any, error) {
 	rows, err := s.queryMaps(ctx,
-		`SELECT * FROM call_auction_daily_stat ORDER BY date DESC LIMIT ?`, limit)
+		`SELECT d.* FROM call_auction_daily_stat d
+		 WHERE EXISTS (SELECT 1 FROM call_auction_snapshot s WHERE s.date = d.date AND `+notExcludedSQL("s.code")+`)
+		 ORDER BY d.date DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +69,7 @@ func (s *Store) RebuildCallAuctionDailyStats(ctx context.Context, dates []string
 		       SUM(CASE WHEN gap_pct > 0 THEN 1 ELSE 0 END),
 		       SUM(CASE WHEN gap_pct < 0 THEN 1 ELSE 0 END),
 		       SUM(amount), SUM(vol)
-		FROM call_auction_snapshot WHERE date IN (`+ph+`) GROUP BY date
+		FROM call_auction_snapshot WHERE date IN (`+ph+`) AND `+notExcludedSQL("code")+` GROUP BY date
 		ON CONFLICT(date) DO UPDATE SET
 		  count = excluded.count, avg_gap = excluded.avg_gap,
 		  gap_up = excluded.gap_up, gap_down = excluded.gap_down,
@@ -77,6 +83,10 @@ func (s *Store) RebuildCallAuctionDailyStats(ctx context.Context, dates []string
 
 // UpsertCallAuctionSnapshot 按 (date,code) 幂等写入竞价快照，返回行数。
 func (s *Store) UpsertCallAuctionSnapshot(ctx context.Context, rows []map[string]any) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}

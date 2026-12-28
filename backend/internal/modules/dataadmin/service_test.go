@@ -201,7 +201,7 @@ func TestHealth(t *testing.T) {
 	}
 
 	stock := data["stock_list"].(map[string]any)
-	if stock["total"] != 3 || stock["688"] != 1 || stock["non_sh_sz"] != 1 {
+	if stock["total"] != 2 || stock["688"] != 1 || stock["non_sh_sz"] != 0 {
 		t.Fatalf("stock_list = %v", stock)
 	}
 

@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // TrackFilter 是跟踪池筛选条件。
@@ -34,8 +36,9 @@ var trackSortColumns = map[string]bool{
 // 默认过滤终态（exited/expired）；显式传终态 status 时放开过滤。
 // view="todo" 且未显式指定 status 时，只保留「今天能动手」的票。
 func (s *Store) TrackPool(ctx context.Context, f TrackFilter) ([]map[string]any, error) {
-	clauses := make([]string, 0, 6)
+	clauses := make([]string, 0, 7)
 	args := make([]any, 0, 6)
+	clauses = append(clauses, notExcludedSQL("code"))
 
 	if !trackTerminalStatuses[f.Status] {
 		clauses = append(clauses, "status NOT IN ('exited','expired')")
@@ -90,7 +93,8 @@ func (s *Store) TrackPool(ctx context.Context, f TrackFilter) ([]map[string]any,
 
 // TrackByID 返回单条跟踪记录；不存在返回 nil。
 func (s *Store) TrackByID(ctx context.Context, id int64) (map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT * FROM track_pool WHERE id = ?`, id)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT * FROM track_pool WHERE id = ? AND `+notExcludedSQL("code"), id)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +171,7 @@ func (s *Store) TrackSummary(ctx context.Context, days int) (map[string]any, err
 		 SUM(CASE WHEN status='expired' THEN 1 ELSE 0 END),
 		 AVG(CASE WHEN status IN ('pulling_back','ready') THEN pull_pct END),
 		 AVG(CASE WHEN status='ready' AND entry_score IS NOT NULL THEN entry_score END)
-		FROM track_pool WHERE `+window, days).Scan(
+		FROM track_pool WHERE `+window+` AND `+notExcludedSQL("code"), days).Scan(
 		&total, &watching, &pulling, &ready, &entered, &exited, &expired, &avgPull, &avgScore)
 	if err != nil {
 		return nil, err
@@ -175,13 +179,13 @@ func (s *Store) TrackSummary(ctx context.Context, days int) (map[string]any, err
 
 	var confirmed, wins sql.NullInt64
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM track_pool WHERE `+window+` AND status IN ('entered','exited')`,
+		`SELECT COUNT(*) FROM track_pool WHERE `+window+` AND status IN ('entered','exited') AND `+notExcludedSQL("code"),
 		days).Scan(&confirmed); err != nil {
 		return nil, err
 	}
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM track_pool WHERE `+window+` AND status='exited'
-		 AND exit_reason IN ('take_profit','trailing_stop')`, days).Scan(&wins); err != nil {
+		 AND exit_reason IN ('take_profit','trailing_stop') AND `+notExcludedSQL("code"), days).Scan(&wins); err != nil {
 		return nil, err
 	}
 
@@ -228,6 +232,9 @@ func (s *Store) PurgeTrackDead(ctx context.Context, days int, dryRun bool) (map[
 	byRule := make(map[string]int, len(rules))
 	total := 0
 	conds := make([]string, 0, len(rules))
+	for i := range rules {
+		rules[i].cond = "(" + rules[i].cond + ") AND " + notExcludedSQL("code")
+	}
 	for _, r := range rules {
 		var n int
 		if err := s.db.QueryRowContext(ctx,
@@ -334,6 +341,9 @@ func (s *Store) TrackByCodeZT(ctx context.Context, code, ztDate string) (map[str
 
 // KlineRange 返回某票 [start, end] 的日线（升序）。
 func (s *Store) KlineRange(ctx context.Context, code, start, end string) ([]map[string]any, error) {
+	if stockcode.IsExcludedCode(code) {
+		return []map[string]any{}, nil
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT * FROM daily_kline WHERE code = ? AND date BETWEEN ? AND ? ORDER BY date`,
 		code, start, end)
@@ -359,6 +369,7 @@ func (s *Store) TrackExistingCodes(ctx context.Context, ztDate string) (map[stri
 
 // AddTrackPools 批量插入跟踪记录；同 (code, zt_date) 已存在的行保持原值，返回新写入行数。
 func (s *Store) AddTrackPools(ctx context.Context, rows []map[string]any) (int, error) {
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -380,6 +391,9 @@ func (s *Store) AddTrackPools(ctx context.Context, rows []map[string]any) (int, 
 // AddTrackPool 插入一行跟踪记录；同 (code, zt_date) 已存在时返回 0。
 func (s *Store) AddTrackPool(ctx context.Context, row map[string]any) (int64, error) {
 	code, _ := row["code"].(string)
+	if isExcludedCodeValue(code) {
+		return 0, fmt.Errorf("已按规则排除北交所/北证/新三板股票")
+	}
 	ztDate, _ := row["zt_date"].(string)
 	var existing int64
 	err := s.db.QueryRowContext(ctx,
@@ -470,8 +484,9 @@ type PickPerfFilter struct {
 }
 
 func (f PickPerfFilter) where() (string, []any) {
-	clauses := make([]string, 0, 6)
+	clauses := make([]string, 0, 7)
 	args := make([]any, 0, 6)
+	clauses = append(clauses, notExcludedSQL("code"))
 	if f.Start != "" {
 		clauses = append(clauses, "signal_date >= ?")
 		args = append(args, f.Start)

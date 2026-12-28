@@ -6,7 +6,9 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
@@ -46,10 +48,20 @@ func (s *Service) Predict(ctx context.Context, date string) (map[string]any, err
 		return nil, apperr.Internal(err)
 	}
 	baseRows := kline[base]
+	baseCodes := make([]string, 0, len(baseRows))
+	for code := range baseRows {
+		baseCodes = append(baseCodes, code)
+	}
+	sort.Strings(baseCodes)
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, baseCodes)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	yPrevClose := make(map[string]float64)
 	for code, v := range kline[yPrev] {
 		if v.Close != nil {
-			yPrevClose[code] = *v.Close
+			// 昨收换算为基准日的除权参考价，避免除权日被误判为弱势/强势。
+			yPrevClose[code] = klineadjust.ReferenceClose(*v.Close, yPrev, base, adjustEvents[code])
 		}
 	}
 	avgVol := make(map[string][]float64)
@@ -68,6 +80,9 @@ func (s *Service) Predict(ctx context.Context, date string) (map[string]any, err
 	ztMeta := make(map[string]map[string]any)
 	for _, r := range ztRows {
 		code := dbval.String(r, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if _, ok := ztMeta[code]; !ok {
 			ztMeta[code] = r
 		}
@@ -76,6 +91,9 @@ func (s *Service) Predict(ctx context.Context, date string) (map[string]any, err
 	// 候选池 ②：昨日收盘 ≥5% 且未涨停。
 	strongRows := make(map[string]map[string]any)
 	for code, v := range baseRows {
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		yc, ok := yPrevClose[code]
 		if !ok || yc <= 0 || v.Close == nil {
 			continue
@@ -166,6 +184,9 @@ func (s *Service) Predict(ctx context.Context, date string) (map[string]any, err
 	codes := make([]string, 0, len(cands))
 	for _, c1 := range cands {
 		code := dbval.String(c1, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		codes = append(codes, code)
 		if dbval.String(c1, "name") == "" {
 			if n, ok := names[code]; ok {
@@ -384,6 +405,10 @@ func (s *Service) Settle(ctx context.Context, date string, cands []map[string]an
 			}
 		}
 	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
 	kd, err := s.store.KlinesOnDate(ctx, date, codes)
 	if err != nil {
 		return nil, apperr.Internal(err)
@@ -393,14 +418,20 @@ func (s *Service) Settle(ctx context.Context, date string, cands []map[string]an
 	hits := 0
 	for _, c1 := range cands {
 		code := dbval.String(c1, "code")
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		v, ok := kd[code]
 		if !ok {
 			continue
 		}
-		yc, ok := baseClose[code+"|"+dbval.String(c1, "base")]
+		baseDate := dbval.String(c1, "base")
+		yc, ok := baseClose[code+"|"+baseDate]
 		if !ok || yc <= 0 {
 			continue
 		}
+		// 基准日昨收换算到结算日价格基准（含区间内除权事件）。
+		yc = klineadjust.QFQ(yc, baseDate, adjustEvents[code], date)
 		o, h, l, cl := dbval.OrZero(v.Open), dbval.OrZero(v.High), dbval.OrZero(v.Low), dbval.OrZero(v.Close)
 		name := dbval.String(c1, "name")
 		if name == "" {
@@ -454,6 +485,10 @@ func (s *Service) techMetrics(ctx context.Context, codes []string, end string) (
 	if err != nil {
 		return nil, err
 	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codes)
+	if err != nil {
+		return nil, err
+	}
 	byCode := make(map[string][]store.KlineLite)
 	for _, k := range rows {
 		byCode[k.Code] = append(byCode[k.Code], k)
@@ -466,8 +501,9 @@ func (s *Service) techMetrics(ctx context.Context, codes []string, end string) (
 		closes := make([]float64, 0, len(list))
 		highs := make([]float64, 0, len(list))
 		for _, x := range list {
-			closes = append(closes, dbval.OrZero(x.Close))
-			highs = append(highs, dbval.OrZero(x.High))
+			// 技术指标统一换算到查询基准日 end 的前复权价格轴。
+			closes = append(closes, klineadjust.QFQ(dbval.OrZero(x.Close), x.Date, adjustEvents[code], end))
+			highs = append(highs, klineadjust.QFQ(dbval.OrZero(x.High), x.Date, adjustEvents[code], end))
 		}
 		cur := closes[len(closes)-1]
 

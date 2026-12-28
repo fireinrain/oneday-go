@@ -14,6 +14,7 @@ func (s *Store) YesterdayZTPerfExists(ctx context.Context, date string) (bool, e
 
 // SaveYesterdayZTPerf 按 (date, code) upsert 昨涨停表现行。
 func (s *Store) SaveYesterdayZTPerf(ctx context.Context, rows []map[string]any) (int, error) {
+	rows = filterExcludedStockRows(rows, "code")
 	if len(rows) == 0 {
 		return 0, nil
 	}
@@ -37,7 +38,11 @@ func (s *Store) GetYesterdayZTPerf(ctx context.Context, date string) ([]map[stri
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	out, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterExcludedStockRows(out, "code"), nil
 }
 
 // YesterdayZTPerfStats 返回最近 days 天的昨涨停按日聚合（时间正序）。
@@ -52,7 +57,7 @@ func (s *Store) YesterdayZTPerfStats(ctx context.Context, days int) ([]map[strin
 		 ROUND(AVG(amplitude), 2) AS avg_amp,
 		 ROUND(AVG(change_pct), 2) AS avg_pct,
 		 SUM(CASE WHEN change_pct <= -5 THEN 1 ELSE 0 END) AS big_loss
-		FROM yesterday_zt_perf GROUP BY date ORDER BY date DESC LIMIT ?`, days)
+		FROM yesterday_zt_perf WHERE `+notExcludedSQL("code")+` GROUP BY date ORDER BY date DESC LIMIT ?`, days)
 	if err != nil {
 		return nil, err
 	}

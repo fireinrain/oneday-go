@@ -3,7 +3,7 @@ import { ref, watch, computed, nextTick } from 'vue'
 import { api } from '../api'
 import EChart from './EChart.vue'
 import { usePalette } from '../theme'
-import { limitUpOf, type LimitUpInfo } from '../utils/limitUp'
+import { limitUpOf, limitUpPrice, type LimitUpInfo } from '../utils/limitUp'
 import { openEmKline } from '../klineSwitch'
 
 const props = defineProps<{
@@ -27,6 +27,9 @@ function switchToEastmoney() {
 
 const loading = ref(false)
 const kline = ref<any[]>([])
+// 不复权原始日线：仅用于涨停标注（含后端算好的除权参考昨收 pre_close），
+// 展示与区间统计始终使用 kline 的复权序列。
+const rawKline = ref<any[]>([])
 const err = ref('')
 const chartInstance = ref<any>(null)
 
@@ -72,15 +75,19 @@ async function load() {
   pickStart.value = null
   rangeIdx.value = null
   rangeStats.value = null
+  rawKline.value = []
   try {
     if (props.kind === 'index') {
       // 指数不在本地股票池，直接走腾讯远程日K
       const r = await api.indicesKline(props.code, 240)
       kline.value = r.kline
+      rawKline.value = r.kline
       err.value = r.kline.length ? '' : '指数暂无日线数据'
     } else {
-      const r = await api.kline(props.code, props.start, props.end)
+      // 自绘日K默认展示前复权；涨停标注用返回的 raw_kline。
+      const r = await api.kline(props.code, props.start, props.end, 'qfq')
       kline.value = r.kline
+      rawKline.value = r.raw_kline ?? r.kline
       err.value = r.error || ''
     }
   } catch (e: any) {
@@ -98,9 +105,17 @@ const EMPTY_MARK: LimitUpInfo = { price: null, sealed: false, touched: false }
 const limitMarks = computed<LimitUpInfo[]>(() => {
   const rows = kline.value
   if (props.kind === 'index') return rows.map(() => EMPTY_MARK)
-  return rows.map((r, i) =>
-    i === 0 ? EMPTY_MARK : limitUpOf(rows[i - 1].close, r, props.code, props.name),
-  )
+  const raw = rawKline.value.length === rows.length ? rawKline.value : rows
+  return rows.map((r, i) => {
+    if (i === 0) return EMPTY_MARK
+    const rawRow = raw[i] || r
+    // 涨停判定只看不复权原始价；pre_close 已把当日除权事件折算成参考昨收。
+    const rawPrev = rawRow?.pre_close ?? raw[i - 1]?.close
+    const info = limitUpOf(rawPrev, rawRow, props.code, props.name)
+    // 标注价跟随复权价格轴，避免历史除权K线上出现与蜡烛错位的涨停价。
+    const displayPrice = limitUpPrice(rows[i - 1]?.close, props.code, props.name)
+    return { ...info, price: displayPrice ?? info.price }
+  })
 })
 const hasLimitUp = computed(() => limitMarks.value.some((m) => m.touched))
 

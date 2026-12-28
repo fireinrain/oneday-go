@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	"github.com/fireinrain/oneday-go/backend/migrations"
 )
@@ -271,5 +273,46 @@ func TestPurge(t *testing.T) {
 	}
 	if n != 0 {
 		t.Fatalf("track_daily 未清理: %d", n)
+	}
+}
+
+func TestConfirmAndExitAdjustsExDate(t *testing.T) {
+	svc, db := newEngineTestService(t)
+	ctx := context.Background()
+	if _, err := db.Exec(`INSERT INTO track_pool
+		(id, code, name, zt_date, zt_close, status, latest_date, entry_price, entry_stop, latest_close, meta_json)
+		VALUES (40,'600020','乙','20260102',10,'ready','20260105',10,9.5,5.45,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	// 涨停日 01-02 到入场日 01-05 间 10 转 10：基准日价格 10 对应入场日原始价 5，止损 9.5 → 4.75。
+	if _, err := db.Exec(`INSERT INTO adjust_factor(code,date,songzhuangu,qfq_mul,qfq_add,source)
+		VALUES('600020','20260105',10,0.5,0,'test')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Confirm(ctx, 40); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := svc.store.TrackByID(ctx, 40)
+	if dbval.OrZero(dbval.Float(row, "entry_price")) != 5 || dbval.OrZero(dbval.Float(row, "entry_stop")) != 4.75 {
+		t.Fatalf("entry_price=%v entry_stop=%v, want 5 / 4.75", row["entry_price"], row["entry_stop"])
+	}
+	meta := parseMeta(dbval.String(row, "meta_json"))
+	if meta["basis_date"] != "20260105" {
+		t.Fatalf("basis_date = %v", meta["basis_date"])
+	}
+
+	if _, err := db.Exec(`INSERT INTO daily_kline(code,date,open,high,low,close) VALUES
+		('600020','20260105',5.0,5.5,4.9,5.45),
+		('600020','20260106',5.5,5.8,5.4,5.6)`); err != nil {
+		t.Fatal(err)
+	}
+	svc.now = func() time.Time { return time.Date(2026, 1, 6, 15, 0, 0, 0, timeutil.CN) }
+	if err := svc.Exit(ctx, 40); err != nil {
+		t.Fatal(err)
+	}
+	row, _ = svc.store.TrackByID(ctx, 40)
+	meta = parseMeta(dbval.String(row, "meta_json"))
+	if p, _ := meta["exit_price"].(float64); p != 5.6 {
+		t.Fatalf("exit_price = %v, want 5.6", meta["exit_price"])
 	}
 }

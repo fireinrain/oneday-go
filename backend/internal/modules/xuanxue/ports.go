@@ -3,11 +3,13 @@ package xuanxue
 import (
 	"context"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Store 是本模块实际使用的数据访问能力（由消费方定义，*store.Store 天然满足）。
 type Store interface {
+	AdjustEventsMany(ctx context.Context, codes []string) (map[string][]klineadjust.Event, error)
 	DayKlines(ctx context.Context, dates []string) (map[string]map[string]store.KlineFull, error)
 	DistinctKlineDatesBefore(ctx context.Context, date string, limit int) ([]string, error)
 	GetPool(ctx context.Context, kind store.PoolKind, start string, end string) ([]map[string]any, error)

@@ -39,8 +39,8 @@ func TestPostgresIntegration(t *testing.T) {
 		WHERE table_schema='public' AND table_name <> 'schema_migrations'`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
-	if tables != 53 {
-		t.Fatalf("tables = %d, want 53", tables)
+	if tables != 56 {
+		t.Fatalf("tables = %d, want 56", tables)
 	}
 
 	// 2) 占位符重写 + Upsert + RETURNING。

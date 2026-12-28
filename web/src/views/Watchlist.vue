@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 import { useRoute, useRouter } from 'vue-router'
 import { api, type StockSearchHit, type WatchlistGroup, type WatchlistItem } from '../api'
 import { usePoll } from '../composables/usePoll'
@@ -581,6 +582,10 @@ function parseWlManual(text: string): Array<{ code: string; name: string; ok: bo
     }
     if (seen.has(code)) continue
     seen.add(code)
+    if (isExcludedBeijingCode(code) || isBeijingText(code) || isBeijingText(name)) {
+      out.push({ code, name, ok: false, reason: BEIJING_EXCLUDED_MSG })
+      continue
+    }
     const ok = /^\d{6}$/.test(code)
     out.push({ code, name, ok, reason: ok ? '' : '代码须为 6 位数字' })
   }

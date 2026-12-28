@@ -1,6 +1,11 @@
 package store
 
-import "context"
+import (
+	"context"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
+)
 
 // CBVolumeExists 表示可转债放量池是否有数据。
 func (s *Store) CBVolumeExists(ctx context.Context) (bool, error) {
@@ -19,7 +24,25 @@ func (s *Store) CBVolumeRows(ctx context.Context, start, end string) ([]map[stri
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return filterCBExcludedRows(list), nil
+}
+
+func filterCBExcludedRows(rows []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		stock := dbval.AsString(r["stock_code"])
+		if stockcode.IsExcludedCode(stock) || stockcode.IsBeijingMarket(dbval.AsString(r["stock_market"])) ||
+			stockcode.ContainsBeijingText(dbval.AsString(r["stock_name"])) ||
+			stockcode.ContainsBeijingText(dbval.AsString(r["name"])) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // CBVolumeDates 返回最近 limit 个有放量记录的日期（新 → 旧）。
@@ -30,6 +53,7 @@ func (s *Store) CBVolumeDates(ctx context.Context, limit int) ([]string, error) 
 
 // SaveCBVolumePool 按 (date,code) 幂等写入放量池，返回行数。
 func (s *Store) SaveCBVolumePool(ctx context.Context, rows []map[string]any) (int, error) {
+	rows = filterCBExcludedRows(rows)
 	if len(rows) == 0 {
 		return 0, nil
 	}

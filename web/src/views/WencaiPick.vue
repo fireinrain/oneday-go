@@ -6,7 +6,8 @@ import KlineModal from '../components/KlineModal.vue'
 import { openEmKline } from '../klineSwitch'
 import WencaiFavorites from '../components/WencaiFavorites.vue'
 import WencaiSubscriptions from '../components/WencaiSubscriptions.vue'
-import { extractWencaiTopN, findWencaiRangeIssues, fixWencaiRangeIssues, WENCAI_MAX_PER_PAGE, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { extractWencaiTopN, findWencaiRangeIssues, fixWencaiRangeIssues, isWencaiBeijingQuestion, WENCAI_MAX_PER_PAGE, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 
 const MAX_Q = 200
 const HISTORY_KEY = 'wencai-history-v1'
@@ -14,7 +15,7 @@ const HISTORY_MAX = 8
 const PAGE_SIZES = [20, 50, 100]
 
 const TYPE_OPTIONS: { value: WencaiQueryType; label: string; hint: string }[] = [
-  { value: 'stock', label: 'A股', hint: '沪深京上市公司' },
+  { value: 'stock', label: 'A股', hint: '沪深上市公司（不含北交所/北证/新三板）' },
   { value: 'zhishu', label: '指数', hint: '大盘/行业指数' },
   { value: 'fund', label: '基金', hint: '场内/场外基金' },
 ]
@@ -105,6 +106,7 @@ function normalizeQuestion(raw: string): string {
 
 // 前端直接提示问句格式问题：区间比较的第二个数值缺少单位时，上游会解析为空结果。
 const questionIssues = computed(() => findWencaiRangeIssues(question.value))
+const beijingQuestion = computed(() => isWencaiBeijingQuestion(question.value))
 
 function applyQuestionFix() {
   question.value = fixWencaiRangeIssues(question.value)
@@ -177,6 +179,10 @@ async function runSearch(questionOverride?: string) {
   const q = parsed.question
   if (q.length > MAX_Q) {
     err.value = `问句过长，请控制在 ${MAX_Q} 字以内（当前 ${q.length} 字）`
+    return
+  }
+  if (isWencaiBeijingQuestion(q)) {
+    err.value = BEIJING_EXCLUDED_MSG
     return
   }
   if (parsed.topN != null) {
@@ -591,6 +597,10 @@ async function toggleFavorite() {
     setAction(`问句过长，请控制在 ${MAX_Q} 字以内`, true)
     return
   }
+  if (isWencaiBeijingQuestion(q)) {
+    setAction(BEIJING_EXCLUDED_MSG, true)
+    return
+  }
   if (questionIssues.value.length) {
     setAction(`问句格式有问题：${wencaiRangeIssueMessage(questionIssues.value[0])}`, true)
     return
@@ -623,6 +633,10 @@ async function subscribeCurrent() {
   }
   if (queryType.value !== 'stock') {
     setAction('策略订阅目前仅支持 A 股问句（需要股票列表与日线回测）', true)
+    return
+  }
+  if (isWencaiBeijingQuestion(q)) {
+    setAction(BEIJING_EXCLUDED_MSG, true)
     return
   }
   if (questionIssues.value.length) {
@@ -742,6 +756,13 @@ function onSubscriptionsCount(n: number) {
           </svg>
           {{ loading ? '解析中…' : '问财一下' }}
         </button>
+      </div>
+
+      <div v-if="beijingQuestion" class="wc-format-warn" role="alert">
+        <div class="wc-format-head">
+          <span class="wc-format-title">问句不受支持</span>
+        </div>
+        <div class="wc-format-item">{{ BEIJING_EXCLUDED_MSG }}</div>
       </div>
 
       <div v-if="questionIssues.length" class="wc-format-warn" role="alert">

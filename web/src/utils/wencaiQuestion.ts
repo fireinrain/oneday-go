@@ -108,3 +108,8 @@ export function extractWencaiTopN(raw: string): WencaiTopNResult {
     rawSuffix: m[0].trim(),
   }
 }
+
+/** 判断问句是否包含北交所/北证/新三板等被系统排除的内容。 */
+export function isWencaiBeijingQuestion(text: string): boolean {
+  return /(北交所|北证|新三板|北京证券交易所|BSE|Beijing\s+Stock\s+Exchange)/i.test(text || '')
+}

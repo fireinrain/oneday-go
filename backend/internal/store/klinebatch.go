@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // klineBatchChunk 是 IN 查询单批的代码数量上限，避免占位符超过数据库参数上限。
@@ -20,6 +22,7 @@ type KlineCloseNext struct {
 // 替代「逐只股票读取全部历史日线再找相邻两根」的写法：只做两次批量查询（按 400 只分批）。
 func (s *Store) KlineCloseAndNext(ctx context.Context, codes []string, date string) (map[string]KlineCloseNext, error) {
 	out := make(map[string]KlineCloseNext, len(codes))
+	codes = filterAllowedCodes(codes)
 	if len(codes) == 0 {
 		return out, nil
 	}
@@ -53,6 +56,9 @@ func (s *Store) fillKlineClose(ctx context.Context, chunk []string, ph, date str
 		var close sql.NullFloat64
 		if err := rows.Scan(&code, &close); err != nil {
 			return err
+		}
+		if stockcode.IsExcludedCode(code) {
+			continue
 		}
 		item := out[code]
 		if close.Valid {
@@ -89,6 +95,9 @@ func (s *Store) fillKlineNext(ctx context.Context, chunk []string, ph, date stri
 		if err := rows.Scan(&code, &nextDate, &open); err != nil {
 			return err
 		}
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		item := out[code]
 		d := nextDate
 		item.NextDate = &d
@@ -103,6 +112,9 @@ func (s *Store) fillKlineNext(ctx context.Context, chunk []string, ph, date stri
 
 // KlineMaxDate 返回某只股票在日线表中的最新日期；无数据返回空串。
 func (s *Store) KlineMaxDate(ctx context.Context, code string) (string, error) {
+	if stockcode.IsExcludedCode(code) {
+		return "", nil
+	}
 	var d sql.NullString
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT MAX(date) FROM daily_kline WHERE code = ?`, code).Scan(&d); err != nil {
@@ -116,7 +128,7 @@ func (s *Store) KlineMaxDate(ctx context.Context, code string) (string, error) {
 
 // KlineRecent 返回某只股票最近的 limit 根日线（按日期升序）。
 func (s *Store) KlineRecent(ctx context.Context, code string, limit int) ([]map[string]any, error) {
-	if limit <= 0 {
+	if limit <= 0 || stockcode.IsExcludedCode(code) {
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx,
@@ -138,6 +150,7 @@ func (s *Store) KlineRecent(ctx context.Context, code string, limit int) ([]map[
 // LatestKlineMany 批量返回每只股票最新一根日线（完整列）。
 func (s *Store) LatestKlineMany(ctx context.Context, codes []string) (map[string]map[string]any, error) {
 	out := make(map[string]map[string]any, len(codes))
+	codes = filterAllowedCodes(codes)
 	if len(codes) == 0 {
 		return out, nil
 	}
@@ -169,4 +182,19 @@ func (s *Store) LatestKlineMany(ctx context.Context, codes []string) (map[string
 		}
 	}
 	return out, nil
+}
+
+// filterAllowedCodes 剔除北交所/北证/新三板代码，保留其余代码顺序。
+func filterAllowedCodes(codes []string) []string {
+	if len(codes) == 0 {
+		return codes
+	}
+	out := make([]string, 0, len(codes))
+	for _, c := range codes {
+		if c == "" || stockcode.IsExcludedCode(c) {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
 }

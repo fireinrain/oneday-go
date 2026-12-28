@@ -42,13 +42,14 @@ func (s *Store) UpdateGameSession(ctx context.Context, id int64, fields map[stri
 
 // GetGameSession 返回会话；不存在返回 nil。
 func (s *Store) GetGameSession(ctx context.Context, id int64) (map[string]any, error) {
-	return s.oneRow(ctx, `SELECT * FROM game_session WHERE id = ?`, id)
+	return s.oneRow(ctx,
+		`SELECT * FROM game_session WHERE id = ? AND (`+notExcludedSQL("code")+` OR code = '')`, id)
 }
 
 // ListGameSessions 按 id 倒序分页。
 func (s *Store) ListGameSessions(ctx context.Context, limit, offset int) ([]map[string]any, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT * FROM game_session ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
+		`SELECT * FROM game_session WHERE `+notExcludedSQL("code")+` ORDER BY id DESC LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,8 @@ func (s *Store) ListGameSessions(ctx context.Context, limit, offset int) ([]map[
 // CountGameSessions 返回会话总数。
 func (s *Store) CountGameSessions(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM game_session`).Scan(&n)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM game_session WHERE `+notExcludedSQL("code")).Scan(&n)
 	return n, err
 }
 

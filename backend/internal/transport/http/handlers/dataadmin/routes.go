@@ -22,4 +22,5 @@ func Register(g *echo.Group, h *Handler, readMW, writeMW, adminMW []echo.Middlew
 	d.GET("/backup/:task_id", h.BackupStatus, adminMW...)
 	d.POST("/backup/:task_id/cancel", h.BackupCancel, adminMW...)
 	d.GET("/backup/:task_id/download", h.BackupDownload, adminMW...)
+	d.POST("/purge-beijing", h.PurgeBeijing, adminMW...)
 }

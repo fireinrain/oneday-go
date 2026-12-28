@@ -19,6 +19,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/marketclock"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/marketdata"
 )
@@ -116,8 +117,11 @@ func (s *ChangesSource) Fetch(ctx context.Context, changeType string, filterST b
 	for _, it := range payload.Data.AllStock {
 		code := asString(it["c"])
 		name := asString(it["n"])
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if filterST {
-			if strings.HasPrefix(code, "4") || strings.HasPrefix(code, "9") {
+			if strings.HasPrefix(code, "9") {
 				continue
 			}
 			if strings.HasPrefix(name, "ST") || strings.HasPrefix(name, "*ST") {

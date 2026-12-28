@@ -67,6 +67,10 @@ func (s *Service) ListFavorites(ctx context.Context, userID int64) ([]Favorite, 
 	}
 	out := make([]Favorite, 0, len(rows))
 	for _, r := range rows {
+		// 历史存量收藏若包含北交所/北证/新三板问句，直接隐藏不再展示。
+		if isExcludedQuestion(r.Question) {
+			continue
+		}
 		out = append(out, favoriteView(r))
 	}
 	return out, nil

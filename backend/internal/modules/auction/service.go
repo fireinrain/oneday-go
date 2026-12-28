@@ -18,6 +18,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/platform/cache"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 )
@@ -121,7 +122,7 @@ func recentKlineDates(ctx context.Context, st Store, d string, n int) []string {
 func codesOf(rows []map[string]any) []string {
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
-		if c := dbval.AsString(r["code"]); c != "" {
+		if c := dbval.AsString(r["code"]); c != "" && !stockcode.IsExcludedCode(c) {
 			out = append(out, c)
 		}
 	}
@@ -355,6 +356,14 @@ func (s *Service) buildSnapshot(ctx context.Context, d string) (map[string]any, 
 func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]any,
 	industryMap map[string]string, klines map[string][]map[string]any) (
 	[]map[string]any, string, []string, error) {
+	cleanCur := make([]map[string]any, 0, len(cur))
+	for _, r := range cur {
+		if stockcode.IsExcludedCode(dbval.AsString(r["code"])) {
+			continue
+		}
+		cleanCur = append(cleanCur, r)
+	}
+	cur = cleanCur
 	allDates, err := s.store.CallAuctionDates(ctx)
 	if err != nil {
 		return nil, "", nil, err
@@ -372,6 +381,9 @@ func (s *Service) assembleItems(ctx context.Context, d string, cur []map[string]
 	sum5 := make(map[string]*volSum)
 	for _, r := range hist {
 		code := dbval.AsString(r["code"])
+		if stockcode.IsExcludedCode(code) {
+			continue
+		}
 		if dbval.AsString(r["date"]) == prevDate {
 			prevMap[code] = r
 		}

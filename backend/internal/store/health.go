@@ -4,6 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // HealthDateTables 是健康检查关注的表（均有 date 列）。
@@ -37,12 +40,25 @@ func (s *Store) MaxDateForTable(ctx context.Context, table string) (*string, err
 
 // StockListBasic 返回股票池的代码与市场。
 func (s *Store) StockListBasic(ctx context.Context) ([]map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT code, market FROM stock_list`)
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT code, market FROM stock_list WHERE `+notExcludedSQL("code"))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	list, err := scanRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	// 双重保险：历史 stock_list.market 可能标记为 bj。
+	out := make([]map[string]any, 0, len(list))
+	for _, r := range list {
+		if stockcode.IsBeijingMarket(dbval.AsString(r["market"])) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 // PickPerfCostGap 返回净收益列的回填缺口统计。

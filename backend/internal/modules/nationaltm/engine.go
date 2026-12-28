@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"sort"
 	"strings"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
@@ -23,29 +24,41 @@ const (
 
 var vwapWindows = []int{30, 60, 90}
 
+// historyCostRecord 是内存中的 nt_history_cost 行。
+type historyCostRecord struct {
+	Cost        float64
+	TotalInvest float64
+	TotalShares float64
+	FirstBuy    string
+	BasisDate   string
+	Version     int
+}
+
 // RunAnalysis 运行完整分析引擎 v2。
 func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	latestPrices, err := s.store.NTLatestPrices(ctx)
 	if err != nil {
 		latestPrices = map[string]float64{}
 	}
+	latestDates, err := s.store.NTLatestDates(ctx)
+	if err != nil {
+		latestDates = map[string]string{}
+	}
 
-	histCosts := make(map[string]float64)
-	histConf := make(map[string]string)
-	firstDates := make(map[string]*string)
+	histMap := make(map[string]historyCostRecord)
 	histRows, err := s.store.NTHistoryCostRows(ctx)
 	if err != nil {
-		slog.Default().Warn("国家队: 读取历史成本失败，降级为无回溯成本", "error", err)
+		slog.Default().Warn("国家队: 读取历史成本失败，降级为披露序列/近期估算", "error", err)
 	}
 	for _, r := range histRows {
 		key := dbval.String(r, "ts_code") + "|" + dbval.String(r, "holder_name")
-		if v := dbval.AsFloat(r["hist_cost"]); v != nil && *v > 0 {
-			histCosts[key] = *v
-			histConf[key] = "B" // nt_history_cost 无 confidence 列，原实现取默认 B
-		}
-		if d := dbval.AsString(r["first_buy_date"]); d != "" {
-			dd := d
-			firstDates[key] = &dd
+		histMap[key] = historyCostRecord{
+			Cost:        dbval.OrZero(dbval.AsFloat(r["hist_cost"])),
+			TotalInvest: dbval.OrZero(dbval.AsFloat(r["total_invest"])),
+			TotalShares: dbval.OrZero(dbval.AsFloat(r["total_shares"])),
+			FirstBuy:    dbval.String(r, "first_buy_date"),
+			BasisDate:   dbval.String(r, "basis_date"),
+			Version:     dbval.Int(r, "calc_version"),
 		}
 	}
 
@@ -60,6 +73,9 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	grouped := make(map[string][]map[string]any)
 	groupOrder := make([]string, 0)
 	for _, r := range rows {
+		if stockcode.IsExcludedCode(dbval.String(r, "ts_code")) {
+			continue
+		}
 		key := dbval.String(r, "ts_code") + "|" + dbval.String(r, "holder_name")
 		if _, ok := grouped[key]; !ok {
 			groupOrder = append(groupOrder, key)
@@ -77,8 +93,15 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 		slog.Default().Warn("国家队: 读取股票名称失败，基础信息名称留空", "error", err)
 	}
 	basicRows := make([]map[string]any, 0, len(codeSet))
+	codeList := make([]string, 0, len(codeSet))
 	for code := range codeSet {
+		codeList = append(codeList, code)
 		basicRows = append(basicRows, map[string]any{"ts_code": code, "name": nameMap[code]})
+	}
+	adjustEvents, err := s.store.AdjustEventsMany(ctx, codeList)
+	if err != nil {
+		slog.Default().Warn("国家队: 读取除权除息事件失败，降级为原始价口径", "error", err)
+		adjustEvents = map[string][]klineadjust.Event{}
 	}
 	if err := s.store.UpsertNTStockBasics(ctx, basicRows); err != nil {
 		return nil, err
@@ -90,24 +113,58 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	updateTime := s.now().In(timeutil.CN).Format(timeutil.DateTimeLayout)
 
 	for _, key := range groupOrder {
-		groupRows := grouped[key]
-		sort.SliceStable(groupRows, func(i, j int) bool {
-			return dbval.String(groupRows[i], "end_date") < dbval.String(groupRows[j], "end_date")
-		})
+		// 同一报告期可能同时存在 TOP10 / TOP10_FLOAT，先按总持股口径去重。
+		groupRows := normalizeHolderRows(grouped[key])
+		if len(groupRows) == 0 {
+			continue
+		}
 		tsCode, holder := splitKey(key)
+		evs := klineadjust.SortEvents(adjustEvents[tsCode])
+
+		vwap90At := func(date string) float64 {
+			return s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, date, evs)[90]
+		}
+		series := CalcSingleHolderSeries(groupRows, vwap90At, evs, holder)
+		statesByDate := make(map[string]HolderPeriodState, len(series.States))
+		for _, st := range series.States {
+			statesByDate[st.EndDate] = st
+		}
+		holderEvs := holderEventsFor(evs, holder, series.RightsParticipation)
+
+		// 自动回填/升级 nt_history_cost：旧版(calc_version<2)或缺失/落后于最新披露时，
+		// 直接用本地披露序列重建，无需人工全量 RunHistoryTrace(full)。
+		if latest, ok := latestEffectiveState(series.States); ok && latest.FirstBuyDate != nil && latest.EstCost > 0 {
+			rec, exists := histMap[key]
+			needsBackfill := !exists || rec.Cost <= 0 || rec.Version < historyCostVersion ||
+				rec.BasisDate == "" || rec.FirstBuy == "" || latest.EndDate > rec.BasisDate
+			if needsBackfill {
+				newRec := historyCostRecord{
+					Cost:        numutil.Round(latest.EstCost, 2),
+					TotalInvest: numutil.Round(latest.TotalInvest, 2),
+					TotalShares: numutil.Round(latest.ActualShares, 2),
+					FirstBuy:    *latest.FirstBuyDate,
+					BasisDate:   latest.EndDate,
+					Version:     historyCostVersion,
+				}
+				err := s.store.UpsertNTHistoryCost(ctx, tsCode, holder, store.NTHistoryCostRecord{
+					HistCost: newRec.Cost, TotalInvest: newRec.TotalInvest, TotalShares: newRec.TotalShares,
+					FirstBuy: newRec.FirstBuy, BasisDate: newRec.BasisDate,
+					CalcDate: updateTime, CalcVersion: newRec.Version,
+				})
+				if err != nil {
+					slog.Default().Warn("国家队: 自动回填历史成本失败", "code", tsCode, "holder", holder, "error", err)
+				} else {
+					histMap[key] = newRec
+				}
+			}
+		}
+		rec := histMap[key]
 
 		consecutive := 0
-		for i := range groupRows {
-			if i == 0 {
-				continue
-			}
+		for i := 1; i < len(groupRows); i++ {
 			prev, err1 := timeutil.ParseDate(dbval.String(groupRows[i-1], "end_date"))
 			cur, err2 := timeutil.ParseDate(dbval.String(groupRows[i], "end_date"))
-			if err1 != nil || err2 != nil {
-				consecutive = 0
-				continue
-			}
-			if cur.Sub(prev).Hours()/24 <= 200 {
+			if err1 == nil && err2 == nil && cur.Sub(prev).Hours()/24 <= 200 {
 				consecutive++
 			} else {
 				consecutive = 0
@@ -118,12 +175,43 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 		for idx, row := range groupRows {
 			endDate := dbval.String(row, "end_date")
 			isLatest := idx == len(groupRows)-1
+			state, hasState := statesByDate[endDate]
 
-			windowVwap := s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, endDate)
+			windowVwap := s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, endDate, evs)
 			w30, w60, w90 := windowVwap[30], windowVwap[60], windowVwap[90]
 			hasAllWindows := w30 > 0 && w60 > 0 && w90 > 0
 
-			histCost := histCosts[key]
+			// 1) 优先使用当前报告期的披露重建成本（自动覆盖旧分析结果）；
+			// 2) 若披露序列无法给出成本，再回退到 nt_history_cost（含全量考古结果）。
+			histCost := 0.0
+			switch {
+			case rec.Cost > 0 && rec.Version >= historyCostVersion && rec.BasisDate == endDate:
+				// 全量考古结果恰好落在该报告期时优先采用（其历史披露更完整）。
+				histCost = rec.Cost
+			case hasState && state.EstCost > 0:
+				histCost = state.EstCost
+			case rec.Cost > 0:
+				switch {
+				case rec.Version >= historyCostVersion && rec.BasisDate != "":
+					histCost = klineadjust.PriceToBasis(rec.Cost, endDate, rec.BasisDate, holderEvs)
+				case rec.FirstBuy != "":
+					// 旧版 first_buy_date 复权基准口径。
+					histCost = klineadjust.PriceToBasis(rec.Cost, endDate, rec.FirstBuy, evs)
+				default:
+					histCost = rec.Cost
+				}
+			}
+			if histCost < 0 {
+				histCost = 0
+			}
+			var firstBuy *string
+			if hasState && state.FirstBuyDate != nil {
+				firstBuy = state.FirstBuyDate
+			} else if rec.FirstBuy != "" {
+				fb := rec.FirstBuy
+				firstBuy = &fb
+			}
+
 			var (
 				estOpt, estBas, estCon float64
 				costSource             string
@@ -135,10 +223,7 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 				estBas = histCost
 				estCon = histCost * costConFactor
 				costSource = "⏳ 历史回溯"
-				confidence = histConf[key]
-				if confidence == "" {
-					confidence = "B"
-				}
+				confidence = "B"
 			case w60 > 0:
 				estOpt = numutil.Round(w60*costOptFactor, 2)
 				estBas = numutil.Round(w60, 2)
@@ -152,9 +237,15 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 			}
 
 			currPrice := latestPrices[tsCode]
+			currPeriod := currPrice
+			if currPrice > 0 {
+				// 持有人视角换算：现金分红按红利税率税后、配股按推定参与比例缩放，
+				// 避免未参与配股的机构被错误按足额配股口径调整价格。
+				currPeriod = klineadjust.PriceToBasis(currPrice, endDate, latestDates[tsCode], holderEvs)
+			}
 			calcProfit := func(cost float64) float64 {
-				if cost > 0 && currPrice > 0 {
-					return (currPrice - cost) / cost
+				if cost > 0 && currPeriod > 0 {
+					return (currPeriod - cost) / cost
 				}
 				return 0
 			}
@@ -163,8 +254,7 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 			profitCon := calcProfit(estCon)
 			status := classifyStatus(profitBas)
 
-			firstBuy := firstDates[key]
-			changeText := generateChangeAnalysis(row, prevRow, histCost, currPrice, firstBuy, windowVwap)
+			changeText := generateChangeAnalysis(row, prevRow, state, hasState, histCost, currPeriod, firstBuy, windowVwap)
 
 			var optAny, conAny, poAny, pcAny any
 			if estOpt > 0 {
@@ -200,9 +290,6 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 				"is_latest":       boolInt(isLatest),
 				"update_time":     updateTime,
 			})
-
-			// 每处理完一行就保留为下一行的对比基准，使变动分析能正确识别增持/减持/未变
-			// （原 Python 实现只在最新一行更新 prev_row，导致恒为首见；2026-12-27 经确认修正，见 D-023）。
 			prevRow = row
 		}
 	}
@@ -231,63 +318,34 @@ func (s *Service) RunAnalysis(ctx context.Context) (map[string]any, error) {
 	}, nil
 }
 
-// RepairAnalysis 修复现有分析结果的成本区间字段。
+// RepairAnalysis 修复历史遗留分析结果。
+//
+// K-051 后不再只修 est_cost_opt/est_cost_con：直接全量重建 nt_positions_analysis，
+// 并按新口径自动回填/升级 nt_history_cost（无需人工先跑 RunHistoryTrace(full)）。
 func (s *Service) RepairAnalysis(ctx context.Context) (map[string]any, error) {
-	rows, err := s.store.NTLatestPositions(ctx)
+	res, err := s.RunAnalysis(ctx)
 	if err != nil {
 		return map[string]any{"updated": 0, "error": truncate(err.Error(), 200)}, nil
 	}
-	vwapMemo := make(map[string]map[int]float64)
-	updates := make([]store.NTPositionCostUpdate, 0, len(rows))
-	for _, r := range rows {
-		tsCode := dbval.String(r, "ts_code")
-		endDate := dbval.String(r, "period_end")
-		currPrice := dbval.OrZero(dbval.AsFloat(r["curr_price"]))
-
-		windowVwap := s.multiWindowVWAPMemo(ctx, vwapMemo, tsCode, endDate)
-		w60 := windowVwap[60]
-		if w60 <= 0 {
-			continue
-		}
-		optCost := numutil.Round(w60*costOptFactor, 2)
-		conCost := numutil.Round(w60*costConFactor, 2)
-		var po, pc *float64
-		if optCost > 0 && currPrice > 0 {
-			v := numutil.Round((currPrice-optCost)/optCost, 4)
-			if v != 0 {
-				po = &v
-			}
-		}
-		if conCost > 0 && currPrice > 0 {
-			v := numutil.Round((currPrice-conCost)/conCost, 4)
-			if v != 0 {
-				pc = &v
-			}
-		}
-		updates = append(updates, store.NTPositionCostUpdate{
-			ID: int64(dbval.Int(r, "id")), OptCost: optCost, ConCost: conCost,
-			ProfitOpt: po, ProfitCon: pc,
-		})
-	}
-	if err := s.store.UpdateNTPositionCostsBatch(ctx, updates); err != nil {
-		return map[string]any{"updated": 0, "error": truncate(err.Error(), 200)}, nil
-	}
-	return map[string]any{"updated": len(updates)}, nil
+	updated := dbval.Int(res, "analysis_rows")
+	return map[string]any{
+		"updated": updated, "recomputed": true, "status": res["status"],
+	}, nil
 }
 
 // multiWindowVWAPMemo 按 (ts_code, end_date) 记忆化 VWAP 结果。
-func (s *Service) multiWindowVWAPMemo(ctx context.Context, memo map[string]map[int]float64, tsCode, endDate string) map[int]float64 {
+func (s *Service) multiWindowVWAPMemo(ctx context.Context, memo map[string]map[int]float64, tsCode, endDate string, events []klineadjust.Event) map[int]float64 {
 	key := tsCode + "|" + endDate
 	if v, ok := memo[key]; ok {
 		return v
 	}
-	v := s.multiWindowVWAP(ctx, tsCode, endDate)
+	v := s.multiWindowVWAP(ctx, tsCode, endDate, events)
 	memo[key] = v
 	return v
 }
 
-// multiWindowVWAP 计算 30/60/90 日 VWAP（元/股）。
-func (s *Service) multiWindowVWAP(ctx context.Context, tsCode, endDate string) map[int]float64 {
+// multiWindowVWAP 计算 30/60/90 日 VWAP（元/股），统一折算到 endDate 的复权口径。
+func (s *Service) multiWindowVWAP(ctx context.Context, tsCode, endDate string, events []klineadjust.Event) map[int]float64 {
 	out := map[int]float64{30: 0, 60: 0, 90: 0}
 	t, err := timeutil.ParseDate(endDate)
 	if err != nil {
@@ -295,9 +353,9 @@ func (s *Service) multiWindowVWAP(ctx context.Context, tsCode, endDate string) m
 	}
 	for _, w := range vwapWindows {
 		start := t.AddDate(0, 0, -w).Format(timeutil.DateLayout)
-		amount, volume, err := s.store.NTVWAP(ctx, tsCode, start, endDate)
-		if err == nil && volume.Valid && volume.Float64 > 0 {
-			out[w] = amount.Float64 / (volume.Float64 * 100)
+		rows, err := s.store.NTMarketRowsRange(ctx, tsCode, start, endDate)
+		if err == nil && len(rows) > 0 {
+			out[w] = windowVWAPInBasis(rows, start, endDate, endDate, events)
 		}
 	}
 	return out
@@ -332,8 +390,11 @@ func assignConfidence(hasHistCost bool, consecutivePeriods int, hasAllWindows bo
 }
 
 // generateChangeAnalysis 生成披露持仓变化文案。
-func generateChangeAnalysis(row, prevRow map[string]any, histCost, currPrice float64,
-	firstBuyDate *string, windowVwap map[int]float64) string {
+//
+// 传入 HolderPeriodState 后，会先剥离送转/配股导致的被动股数变化，再展示主动增减；
+// 纯被动变化不再误报为“披露增持/减持”。无公司行动时保持原格式，兼容既有展示。
+func generateChangeAnalysis(row, prevRow map[string]any, state HolderPeriodState, hasState bool,
+	histCost, currPrice float64, firstBuyDate *string, windowVwap map[int]float64) string {
 	endDate := dbval.String(row, "end_date")
 
 	if prevRow == nil {
@@ -351,22 +412,6 @@ func generateChangeAnalysis(row, prevRow map[string]any, histCost, currPrice flo
 		return "🆕 首次观察持仓"
 	}
 
-	holdNow := dbval.OrZero(dbval.AsFloat(row["hold_amount"]))
-	holdPrev := dbval.OrZero(dbval.AsFloat(prevRow["hold_amount"]))
-	if holdNow == holdPrev {
-		return "🔹 披露持仓未变（" + dbval.String(prevRow, "end_date") + "）"
-	}
-
-	diff := holdNow - holdPrev
-	pctChg := 0.0
-	if holdPrev > 0 {
-		pctChg = diff / holdPrev * 100
-	}
-	tag := "🔺 披露增持"
-	if diff < 0 {
-		tag = "🔻 披露减持"
-	}
-
 	w60 := windowVwap[60]
 	w60Str := "未知"
 	if w60 > 0 {
@@ -380,7 +425,58 @@ func generateChangeAnalysis(row, prevRow map[string]any, histCost, currPrice flo
 	if currPrice > 0 && w60 > 0 {
 		vsCurr = fmt.Sprintf(", 现价较其%+.1f%%", (currPrice-w60)/w60*100)
 	}
-	return fmt.Sprintf("(%s) %s%.1f%% | 60日VWAP≈%s%s%s", endDate, tag, math.Abs(pctChg), w60Str, vsFirst, vsCurr)
+	suffix := fmt.Sprintf(" | 60日VWAP≈%s%s%s", w60Str, vsFirst, vsCurr)
+
+	holdNow := dbval.OrZero(dbval.AsFloat(row["hold_amount"]))
+	holdPrev := dbval.OrZero(dbval.AsFloat(prevRow["hold_amount"]))
+	rawDiff := holdNow - holdPrev
+	activeDelta := rawDiff
+	passiveDelta := 0.0
+	if hasState {
+		activeDelta = state.ActiveDelta
+		passiveDelta = state.PassiveDelta
+	}
+
+	if math.Abs(activeDelta) <= shareTolerance && math.Abs(passiveDelta) <= shareTolerance {
+		return "🔹 披露持仓未变（" + dbval.String(prevRow, "end_date") + "）"
+	}
+
+	// 送转/配股增加被同期主动减持抵消：披露净额不变，但内部结构已变化。
+	if math.Abs(rawDiff) <= shareTolerance && math.Abs(passiveDelta) > shareTolerance {
+		return fmt.Sprintf("(%s) 🎁 送转/配股被动%+.2f万股（送转%.2f/配股%.2f），主动%+.2f万股，披露净额未变%s",
+			endDate, passiveDelta, state.BonusShares, state.RightsShares, activeDelta, suffix)
+	}
+
+	if hasState && math.Abs(passiveDelta) > shareTolerance {
+		if math.Abs(activeDelta) <= shareTolerance {
+			return fmt.Sprintf("(%s) 🎁 送转/配股被动%+.2f万股（送转%.2f/配股%.2f）%s",
+				endDate, passiveDelta, state.BonusShares, state.RightsShares, suffix)
+		}
+		pctChg := 0.0
+		if holdPrev > 0 {
+			pctChg = activeDelta / holdPrev * 100
+		}
+		tag := "🔺 主动增持"
+		if activeDelta < 0 {
+			tag = "🔻 主动减持"
+		}
+		return fmt.Sprintf("(%s) %s%.1f%%（含送转/配股被动%+.2f万股）%s",
+			endDate, tag, math.Abs(pctChg), passiveDelta, suffix)
+	}
+
+	diff := activeDelta
+	if !hasState {
+		diff = rawDiff
+	}
+	pctChg := 0.0
+	if holdPrev > 0 {
+		pctChg = diff / holdPrev * 100
+	}
+	tag := "🔺 披露增持"
+	if diff < 0 {
+		tag = "🔻 披露减持"
+	}
+	return fmt.Sprintf("(%s) %s%.1f%%%s", endDate, tag, math.Abs(pctChg), suffix)
 }
 
 func splitKey(key string) (string, string) {

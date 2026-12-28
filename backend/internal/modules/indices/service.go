@@ -117,7 +117,11 @@ func (s *Service) Minute(ctx context.Context) (map[string]any, error) {
 
 // Kline 返回指数日 K。days 由调用方校验（30~750）。
 func (s *Service) Kline(ctx context.Context, code string, days int) (map[string]any, error) {
-	rows, err := s.src.Kline(ctx, symbolOf(code), days)
+	idx, ok := findIndex(code)
+	if !ok {
+		return nil, apperr.New(400, 400, "不支持的指数代码，已按规则排除北交所/北证指数及非白名单指数")
+	}
+	rows, err := s.src.Kline(ctx, idx.Symbol, days)
 	if err != nil {
 		return nil, apperr.New(502, 502, "指数日K暂不可用："+err.Error())
 	}
@@ -137,11 +141,13 @@ func (s *Service) Kline(ctx context.Context, code string, days int) (map[string]
 	return map[string]any{"code": code, "kline": out}, nil
 }
 
-// symbolOf 把指数代码转成腾讯带市场前缀的 symbol：
-// 399 系为深证指数，其余（000001/000688 等）为沪市。
-func symbolOf(code string) string {
-	if len(code) >= 3 && code[:3] == "399" {
-		return "sz" + code
+// findIndex 按代码在白名单指数中查找；白名单仅含沪深主要指数，
+// 从根本上排除北证指数（如 899050）及其他未授权指数。
+func findIndex(code string) (Index, bool) {
+	for _, it := range Indexes {
+		if it.Code == code {
+			return it, true
+		}
 	}
-	return "sh" + code
+	return Index{}, false
 }

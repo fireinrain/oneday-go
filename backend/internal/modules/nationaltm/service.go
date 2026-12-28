@@ -15,6 +15,8 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
+
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 )
 
 // Group 是机构分组（含最新一期持仓数）。
@@ -117,6 +119,13 @@ func (s *Service) Rank(ctx context.Context, limit int, sortBy string) ([]map[str
 
 // StockDetail 返回单股详情；查询失败时返回带 error 字段的空结构。
 func (s *Service) StockDetail(ctx context.Context, tsCode string) map[string]any {
+	if stockcode.IsExcludedCode(tsCode) {
+		return map[string]any{
+			"positions": []map[string]any{}, "fundamentals": map[string]any{},
+			"klines": []map[string]any{}, "history_costs": []map[string]any{},
+			"error": "已按规则排除北交所/北证/新三板股票",
+		}
+	}
 	start := s.now().In(timeutil.CN).AddDate(-3, 0, 0).Format(timeutil.DateLayout)
 	data, err := s.store.NTStockDetail(ctx, tsCode, start)
 	if err != nil {
@@ -135,6 +144,9 @@ func (s *Service) StockDetail(ctx context.Context, tsCode string) map[string]any
 
 // HistoryCosts 返回历史成本档案；失败返回空列表。
 func (s *Service) HistoryCosts(ctx context.Context, tsCode string) []map[string]any {
+	if stockcode.IsExcludedCode(tsCode) {
+		return []map[string]any{}
+	}
 	rows, err := s.store.NTHistoryCosts(ctx, tsCode)
 	if err != nil {
 		return []map[string]any{}
@@ -144,6 +156,9 @@ func (s *Service) HistoryCosts(ctx context.Context, tsCode string) []map[string]
 
 // PositionHistory 返回单股单机构历史持仓；失败返回空列表。
 func (s *Service) PositionHistory(ctx context.Context, tsCode, holder string) []map[string]any {
+	if stockcode.IsExcludedCode(tsCode) {
+		return []map[string]any{}
+	}
 	rows, err := s.store.NTPositionHistory(ctx, tsCode, holder)
 	if err != nil {
 		return []map[string]any{}

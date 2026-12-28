@@ -118,9 +118,19 @@ func TestKlineMapping(t *testing.T) {
 	}
 }
 
-func TestSymbolOf(t *testing.T) {
-	if symbolOf("399001") != "sz399001" || symbolOf("000001") != "sh000001" || symbolOf("000688") != "sh000688" {
-		t.Fatal("指数市场前缀映射错误")
+func TestIndexWhitelist(t *testing.T) {
+	for code, want := range map[string]string{"399001": "sz399001", "000001": "sh000001", "000688": "sh000688"} {
+		idx, ok := findIndex(code)
+		if !ok || idx.Symbol != want {
+			t.Fatalf("findIndex(%s) = %+v, %v; want symbol %s", code, idx, ok, want)
+		}
+	}
+	// 北证指数与非白名单指数必须拒绝。
+	svc := NewService(&fakeSource{})
+	for _, code := range []string{"899050", "830001", "999999"} {
+		if _, err := svc.Kline(context.Background(), code, 30); err == nil {
+			t.Fatalf("Kline(%s) 应被拒绝", code)
+		}
 	}
 }
 

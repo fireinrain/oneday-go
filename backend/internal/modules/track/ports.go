@@ -3,11 +3,14 @@ package track
 import (
 	"context"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 )
 
 // Store 是本模块实际使用的数据访问能力（由消费方定义，*store.Store 天然满足）。
 type Store interface {
+	AdjustEvents(ctx context.Context, code string) ([]klineadjust.Event, error)
+	AdjustEventsMany(ctx context.Context, codes []string) (map[string][]klineadjust.Event, error)
 	AddTrackPool(ctx context.Context, row map[string]any) (int64, error)
 	AddTrackPools(ctx context.Context, rows []map[string]any) (int, error)
 	DistinctTrackZTDates(ctx context.Context) ([]string, error)

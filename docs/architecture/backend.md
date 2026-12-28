@@ -259,5 +259,5 @@ cmd/server/main.go
 轻量组：`pool`、`pool_catchup`、`market_amount`、`market_amount_backfill`、
 `snapshot`、`sector_flow`、`rank_boards`、`track_catchup`、`yesterday_zt`。
 
-重活组：`related_klines`、`market_klines`、`portfolio_refresh`、`track_refresh`、
+重活组：`related_klines`、`market_klines`、`adjust_factors`、`portfolio_refresh`（先结算组合公司行动再生效净值）、`track_refresh`、
 `track_purge`、`pick_perf`、`reconcile_orphans`、`kline_year_stat`、`wal_checkpoint`、`health`。

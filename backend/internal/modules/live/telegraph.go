@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 )
 
@@ -162,10 +163,15 @@ func (s *TelegraphSource) Fetch(ctx context.Context, category, before string, pa
 				break
 			}
 			if int64(ctime) <= dayEnd {
+				title := asString(it["title"])
+				content := asString(it["content"])
+				if stockcode.ContainsBeijingText(title) || stockcode.ContainsBeijingText(content) {
+					continue
+				}
 				items = append(items, TelegraphItem{
 					ID:      asString(it["id"]),
-					Title:   asString(it["title"]),
-					Content: asString(it["content"]),
+					Title:   title,
+					Content: content,
 					Time:    time.Unix(int64(ctime), 0).In(timeutil.CN).Format("15:04:05"),
 				})
 			}

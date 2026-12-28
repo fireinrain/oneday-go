@@ -59,5 +59,12 @@
 | K-048 | Go 缺少登录失败限流、旧版派生令牌仍默认可用、日更没有完整步骤、没有 OpenAPI 文档端点 | 已按 Python 补齐：LoginGuard（5/20/900s，429）、`allow_legacy_token` 默认关闭且默认密码下不启用、日更轻量组 9 步 + 重活组 10 步、`/api/openapi.json` + `/api/docs` |
 | K-028 | `ff/realtime-flow` 未迁移原实现的 socks5 代理池降级链 | 已实现 `platform/marketdata/proxypool` 并仅在 `eastmoney.RealtimeCapitalFlow` 直连失败时降级；注册 `proxy` 定时刷新任务（D-026 修订） |
 | K-043 | 前端 `echarts < 6.1.0` 的 XSS 通告（GHSA-fgmj-fm8m-jvvx） | 已评估：仅在使用 **lines 系列 + 内置 tooltip + data[i].name** 时触发；本前端只注册 Bar/Candlestick/Heatmap/Line/Pie/Scatter，未使用 lines 系列，不可触发。暂不升级（echarts 6 为破坏性升级，待有可视化回归测试后再评估） |
+| K-049 | 自绘日 K 未使用除权因子，除权日价格突变且收益/涨停误判 | 已新增 GBBQ 复权因子表与同步、K 线 `adjust` 参数、前端前复权展示与原始涨停判断；订阅至今表现改复权收益（D-032） |
+| K-050 | 复权口径后续边界 | `game` 经用户确认（2026-12-28）**维持原样**：直接记录，暂不考虑送转调整持股数、配股扣款、现金分红入账；历史已写入的 `picked` 表现、`track_daily` 行与旧无 `basis_date` 的跟踪记录不自动回溯；`xuanxue` 量能比未做送转股本调整。`portfolio` 后续已按用户要求补齐，见 D-034 / K-052 | 已确认（模拟交易不处理；其余为已知边界，见 D-033） |
+| K-051 | 国家队持仓复权复杂规则补齐（v2） | 已按 D-035 深度补齐：`CalcSingleHolderSeries` 按披露期重建实际股数与名义净成本，送转自动剥离、配股按“披露股数增量优先归因配股参与”推定参与比例（0~1），现金分红按机构类型简化税后（社保/汇金/证金/财政/国资等 0%，其他机构 10%）冲减成本；`nt_history_cost` 新增 `basis_date`/`calc_version`，`total_shares`/`total_invest` 改为实际披露股数/名义净成本（万元），`RunAnalysis` 自动回填/升级旧档案，`RepairAnalysis` 直接全量重建 `nt_positions_analysis`；`change_analysis` 不再把纯送转/配股误报为主动增持。剩余数据边界：披露只有报告期期末持仓，无法精确还原区间内每笔主动买卖时点，按“区间持续持有 + 除权日顺序模拟”拆分，主动增减归集到报告期；同一区间同时配股与主动买卖时参与比例只能推定；红利税按机构类型简化非税务意见；`curr_price` 仍为原始最新价，跨除权日不可直接与复权盈亏率相减核对 | 已实现（2026-12-28，D-035） |
 | K-044 | Python Q-012/Q-015 对应项（玄学整月涨停计数、国家队历史成本字段） | Go 版核对：Q-012（`CalendarMonth` 显式累加 `zt_dates`）原本即正确（K-022）；Q-015 存在同类问题——`RunHistoryTrace` 未把东财 `END_DATE`/`HOLD_NUM` 标准化为 `YYYYMMDD`/万股，且 `syncShareholders` 也写入原始格式。已按 Python 提交 `8e53c784` 口径修复并补测试 |
 
+| K-052 | 组合公司行动账本的历史边界与简化规则 | 组合已实现送转/配股/分红自动入账；但不做交易流水全量重放：旧库 `portfolio_position.opened_at` 迁移按最早买入交易回填，若旧持仓曾在除权日前后部分买卖，可能不是当前持仓段精确起点；旧 `portfolio_trade.pnl` 与历史 `portfolio_nav` 不回溯重算；补录早于已处理除权日的交易不会回溯调整；现金分红按含税不扣红利税；配股默认自动足额参与，不支持按事件单独选择参与/放弃；股数按四舍五入取整，不考虑碎股/停牌特殊规则 | 用户要求先落地核心复权处理；复杂规则仅记录，见 D-034 / `docs/architecture/corporate-action-ledger.md` |
+
+
+| K-053 | 北交所排除规则的存量数据与第三方内容边界 | 全系统已按 D-036 接入统一识别与过滤：代码/问句/文本拒绝或过滤，指数仅沪深白名单，原第三方全网热度列表 iframe/代理已停用（410）。剩余边界：生产库历史北交所行已提供线上物理清理入口（数据管理 → 本地状态 → 清理北交所，`POST /api/data/purge-beijing`，仅超级管理员，不可恢复，建议先备份）；历史问句收藏/订阅/运行结果读取时隐藏但不改写；第三方外部链接（非本站代理）不再提供入口 | 2026-12-28 已实现代码、清理入口与文档；生产库是否实际执行物理清理由线上操作者点击确认（K-053 / D-036） |

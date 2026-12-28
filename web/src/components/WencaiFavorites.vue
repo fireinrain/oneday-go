@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { api, type WencaiFavorite, type WencaiQueryType } from '../api'
-import { findWencaiRangeIssues, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { findWencaiRangeIssues, isWencaiBeijingQuestion, wencaiRangeIssueMessage } from '../utils/wencaiQuestion'
+import { BEIJING_EXCLUDED_MSG } from '../utils/stockScope'
 
 const props = defineProps<{
   items: WencaiFavorite[]
@@ -43,6 +44,10 @@ async function remove(f: WencaiFavorite) {
 
 async function subscribe(f: WencaiFavorite) {
   if (subscribingId.value) return
+  if (isWencaiBeijingQuestion(f.question)) {
+    notice.value = { text: BEIJING_EXCLUDED_MSG, kind: 'err' }
+    return
+  }
   const issues = findWencaiRangeIssues(f.question)
   if (issues.length) {
     notice.value = { text: `问句格式有问题：${wencaiRangeIssueMessage(issues[0])}`, kind: 'err' }

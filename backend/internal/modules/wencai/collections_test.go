@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/fireinrain/oneday-go/backend/internal/platform/database"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/apperr"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	"github.com/fireinrain/oneday-go/backend/internal/store"
 	"github.com/fireinrain/oneday-go/backend/migrations"
@@ -452,5 +454,50 @@ func TestPicksFromRowsDedupAndParsing(t *testing.T) {
 	}
 	if picks[1].Code != "000001" || picks[1].PickPrice == nil || *picks[1].PickPrice != 12 || picks[1].ChangePct == nil || *picks[1].ChangePct != -2.5 {
 		t.Fatalf("pick1 = %+v", picks[1])
+	}
+}
+
+func TestSubscriptionPerformanceUsesAdjustedReturn(t *testing.T) {
+	st, db := newWencaiStore(t)
+	execSQL(t, db, `INSERT INTO trade_calendar (cal_date, is_open) VALUES ('20261225', 1), ('20261228', 1)`)
+	q := &fakeQuerier{res: &libwencai.Result{RowCount: 1, Rows: []map[string]any{
+		{"股票代码": "605555.SH", "股票简称": "德昌股份", "最新价": "27.11", "最新涨跌幅": 0},
+	}}}
+	svc := NewService(q, nil).WithStore(st)
+	now := time.Date(2026, 12, 25, 15, 45, 0, 0, timeutil.CN)
+	svc.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	created, err := svc.CreateSubscription(ctx, 1, SubscriptionInput{Question: "今日涨停"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	run, err := svc.RunSubscriptionNow(ctx, 1, created.Item.ID)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	// 2026-12-26 除权：每 10 股转增 4.2 股；原始价 27.11 -> 19.53。
+	if _, err := st.ReplaceAdjustEvents(ctx, "605555", []klineadjust.Event{{
+		Code: "605555", Date: "20261226", Songzhuangu: 4.2,
+	}}, "test", "2026-12-28T00:00:00+08:00"); err != nil {
+		t.Fatalf("replace events: %v", err)
+	}
+	execSQL(t, db, `INSERT INTO daily_kline (code, date, close) VALUES ('605555', '20261225', 27.11), ('605555', '20261226', 19.53)`)
+
+	rd, err := svc.SubscriptionRunDetail(ctx, 1, created.Item.ID, run.ID)
+	if err != nil {
+		t.Fatalf("run detail: %v", err)
+	}
+	if len(rd.Picks) != 1 {
+		t.Fatalf("picks = %+v", rd.Picks)
+	}
+	p := rd.Picks[0]
+	if p.PickPrice == nil || *p.PickPrice != 27.11 || p.LatestPrice == nil || *p.LatestPrice != 19.53 {
+		t.Fatalf("raw prices = %+v", p)
+	}
+	// 复权后入选价 = 27.11 / 1.42 = 19.091549，收益约 +2.2967%，而不是 -27.96%。
+	want := (19.53/(27.11/1.42) - 1) * 100
+	if p.ReturnPct == nil || math.Abs(*p.ReturnPct-want) > 0.001 {
+		t.Fatalf("return = %v, want %.4f", p.ReturnPct, want)
 	}
 }
