@@ -161,7 +161,7 @@ async function loadQuotes() {
   }
 }
 
-// 观察池按日更落库、后端缓存 5 分钟，60s 拉一次足够；现价走 5s 轮询。
+// 观察池每日 18:00 后自动重扫落库、后端缓存 5 分钟，60s 拉一次足够；现价走 5s 轮询。
 usePoll(loadPool, { interval: 60000 })
 usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
 
@@ -231,7 +231,7 @@ async function addToWatchlist(it: CbVolumeItem) {
         <div v-if="loading && !result" class="empty"><span class="spin" />加载中…</div>
         <div v-else-if="!currentItems.length" class="panel">
           <p class="muted" style="padding: 18px 0; text-align: center">
-            该档位暂无显著放量的可转债。数据由每日日更扫描落库，点上方「重扫」可立即补一次。
+            该档位暂无显著放量的可转债。数据由每日 18:00 后自动重扫落库，点上方「重扫」可立即补一次。
           </p>
         </div>
         <div v-else class="panel">

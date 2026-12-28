@@ -292,13 +292,13 @@ func metaIntDefault(ctx context.Context, st *store.Store, key string, def int) i
 	return n
 }
 
-// CBRescanJob 凌晨 01:00 后对最近交易日重扫可转债放量（按交易日幂等）。
+// CBRescanJob 18:00 后对最近交易日重扫可转债放量（按交易日幂等）。
 func CBRescanJob(st *store.Store, rescan JobFunc, now Clock) *Job {
 	return &Job{
 		Name:  "cb-rescan",
 		Every: 5 * time.Minute,
 		ShouldRun: func(t time.Time) bool {
-			return t.Hour() >= 1
+			return t.Hour() >= 18
 		},
 		Run: func(ctx context.Context) error {
 			dates, err := st.PoolDates(ctx)

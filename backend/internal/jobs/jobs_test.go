@@ -474,7 +474,7 @@ func TestCBRescanJob(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code) VALUES('20260105','600000')`); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 1, 6, 1, 30, 0, 0, timeutil.CN)
+	now := time.Date(2026, 1, 6, 18, 30, 0, 0, timeutil.CN)
 	calls := 0
 	fail := false
 	job := CBRescanJob(st, func(context.Context) error {
@@ -485,11 +485,11 @@ func TestCBRescanJob(t *testing.T) {
 		return nil
 	}, func() time.Time { return now })
 
-	if job.ShouldRun(time.Date(2026, 1, 6, 0, 30, 0, 0, timeutil.CN)) {
-		t.Error("01:00 前不应运行")
+	if job.ShouldRun(time.Date(2026, 1, 6, 17, 59, 0, 0, timeutil.CN)) {
+		t.Error("18:00 前不应运行")
 	}
 	if !job.ShouldRun(now) {
-		t.Error("01:30 应运行")
+		t.Error("18:30 应运行")
 	}
 
 	if err := job.Run(ctx); err != nil {
@@ -510,7 +510,7 @@ func TestCBRescanJob(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code) VALUES('20260106','600000')`); err != nil {
 		t.Fatal(err)
 	}
-	now = time.Date(2026, 1, 7, 1, 30, 0, 0, timeutil.CN)
+	now = time.Date(2026, 1, 7, 18, 30, 0, 0, timeutil.CN)
 	fail = true
 	if err := job.Run(ctx); err == nil {
 		t.Fatal("应返回错误")
