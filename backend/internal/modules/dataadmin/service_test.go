@@ -30,7 +30,7 @@ func newTestService(t *testing.T) (*Service, *sql.DB) {
 	for _, stmt := range []string{
 		`INSERT INTO daily_kline(code, date, close) VALUES
 			('600000','20260105',10), ('600000','20260106',10.5), ('600000','20260107',11),
-			('000001','20260105',5)`,
+			('000001','20260105',5), ('830001','20260108',3)`,
 		`INSERT INTO limit_up_pool(date, code, name) VALUES
 			('20260105','600000','甲'), ('20260106','000001','乙')`,
 		`INSERT INTO break_pool(date, code, name) VALUES('20260106','600002','丙')`,

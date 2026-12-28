@@ -159,12 +159,25 @@ func (s *Store) SaveDailyKline(ctx context.Context, rows []map[string]any) (int,
 	return len(rows), nil
 }
 
-// KlineStatsFast 从物化汇总表推导「交易日数 / 股票数」，MAX(date) 走索引。
-// 汇总为空（新库或尚未重建）时退回全表统计。交易日按年互不重叠，可直接求和。
+// KlineStatsFast 返回日线覆盖的交易日数、股票数与最新日期。
+//
+// 交易日数先按 date 索引枚举已有交易日，再逐日用 EXISTS 判断是否存在未排除标的；
+// 避免对千万级 daily_kline 做带回表的 COUNT(DISTINCT date) 全表扫描
+// （大库上单次可拖到 15~30 秒，进而导致 /api/data/status 超时无响应）。
 func (s *Store) KlineStatsFast(ctx context.Context) (dates, codes int, maxDate string, err error) {
-	var sumDates sql.NullInt64
-	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT date) FROM daily_kline WHERE `+notExcludedSQL("code")).Scan(&sumDates); err != nil {
+	var n int64
+	if err = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM (SELECT DISTINCT date FROM daily_kline) d
+		WHERE EXISTS (
+			SELECT 1 FROM daily_kline k
+			WHERE k.date = d.date AND `+notExcludedSQL("k.code")+`
+		)`).Scan(&n); err != nil {
+		return
+	}
+	dates = int(n)
+	if err = s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM (SELECT DISTINCT code FROM daily_kline) c
+		WHERE `+notExcludedSQL("c.code")).Scan(&codes); err != nil {
 		return
 	}
 	var maxD *string
@@ -174,18 +187,6 @@ func (s *Store) KlineStatsFast(ctx context.Context) (dates, codes int, maxDate s
 	}
 	if maxD != nil {
 		maxDate = *maxD
-	}
-	if !sumDates.Valid || sumDates.Int64 == 0 {
-		return s.KlineStatsCounts(ctx)
-	}
-	dates = int(sumDates.Int64)
-	if err = s.db.QueryRowContext(ctx,
-		`SELECT COUNT(DISTINCT code) FROM kline_year_code_cnt WHERE `+notExcludedSQL("code")).Scan(&codes); err != nil {
-		return
-	}
-	if codes == 0 {
-		// 两张汇总表不一致（例如只重建了一张）时不能信汇总。
-		return s.KlineStatsCounts(ctx)
 	}
 	return
 }
