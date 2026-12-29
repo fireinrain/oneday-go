@@ -3,6 +3,8 @@ package dataadmin
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,6 +172,7 @@ func TestRefreshIncremental(t *testing.T) {
 		}}, nil
 	}
 	mgr := NewKlineJobManager(store.New(db), fetch, 0)
+	mgr.refreshWorkers = 1 // 保持请求顺序断言稳定
 	done, failed, err := mgr.RefreshIncremental(ctx,
 		[]string{"600000", "000001", "600001"}, "20260101", "20260108")
 	if err != nil {
@@ -189,5 +192,90 @@ func TestRefreshIncremental(t *testing.T) {
 	}
 	if closePx != 10.5 {
 		t.Fatalf("close = %v", closePx)
+	}
+}
+
+func TestRefreshIncrementalConcurrentFetchSerialWrites(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	codes := make([]string, 0, 8)
+	for i := 0; i < 8; i++ {
+		codes = append(codes, fmt.Sprintf("600%03d", i))
+	}
+	var mu sync.Mutex
+	inFlight, maxInFlight := 0, 0
+	fetch := func(_ context.Context, code, start, end string) ([]marketdata.DailyBar, error) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxInFlight {
+			maxInFlight = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(30 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		return []marketdata.DailyBar{{
+			Code: code, Time: time.Date(2026, 1, 6, 0, 0, 0, 0, timeutil.CN),
+			Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 100, Amount: 1000,
+		}}, nil
+	}
+	mgr := NewKlineJobManager(store.New(db), fetch, 0)
+	mgr.refreshWorkers = 4
+	started := time.Now()
+	done, failed, err := mgr.RefreshIncremental(ctx, codes, "20260105", "20260108")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done != len(codes) || failed != 0 {
+		t.Fatalf("done=%d failed=%d", done, failed)
+	}
+	if maxInFlight < 2 {
+		t.Fatalf("并发未生效 maxInFlight=%d", maxInFlight)
+	}
+	if elapsed := time.Since(started); elapsed > 180*time.Millisecond {
+		t.Fatalf("并发拉取耗时过长: %v", elapsed)
+	}
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM daily_kline WHERE date='20260106'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != len(codes) {
+		t.Fatalf("rows=%d, want %d", rows, len(codes))
+	}
+}
+
+func TestRefreshIncrementalFailsWhenTooManyFailures(t *testing.T) {
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if err := database.Migrate(ctx, db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	codes := make([]string, 0, refreshFailureMin)
+	for i := 0; i < refreshFailureMin; i++ {
+		codes = append(codes, fmt.Sprintf("600%03d", i))
+	}
+	fetch := func(context.Context, string, string, string) ([]marketdata.DailyBar, error) {
+		return nil, errors.New("upstream down")
+	}
+	mgr := NewKlineJobManager(store.New(db), fetch, 0)
+	mgr.refreshWorkers = 4
+	done, failed, err := mgr.RefreshIncremental(ctx, codes, "20260105", "20260108")
+	if err == nil {
+		t.Fatal("大量失败应返回错误，不能伪装成功")
+	}
+	if done != 0 || failed != len(codes) {
+		t.Fatalf("done=%d failed=%d", done, failed)
 	}
 }

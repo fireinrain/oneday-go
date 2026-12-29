@@ -23,6 +23,7 @@ type Store interface {
 	KlineDatesBefore(ctx context.Context, end string, n int, exclusive bool) ([]string, error)
 	KlineDatesRecent(ctx context.Context, limit int) ([]string, error)
 	KlineSeriesMany(ctx context.Context, codes []string, start string, end string) (map[string][]map[string]any, error)
+	LimitUpCodes(ctx context.Context, start string, end string) ([]string, error)
 	KlinesBetween(ctx context.Context, codes []string, start string, end string) ([]store.KlineLite, error)
 	NextOpenDays(ctx context.Context, date string, n int) ([]string, error)
 	NextOpenDaysMap(ctx context.Context, dates []string) (map[string]string, error)

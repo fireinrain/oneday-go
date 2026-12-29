@@ -69,11 +69,18 @@ func newDailySteps(d *dailyDeps) func(ctx context.Context, lightOnly bool) []str
 		log := d.in.log
 		failed := make([]string, 0, 16)
 		step := func(name string, fn func() error) {
-			if err := fn(); err != nil {
+			started := time.Now()
+			err := fn()
+			dur := time.Since(started).Milliseconds()
+			if err != nil {
 				if log != nil {
-					log.Warn("日更步骤失败", "step", name, "error", err)
+					log.Warn("日更步骤失败", "step", name, "duration_ms", dur, "error", err)
 				}
 				failed = append(failed, name)
+				return
+			}
+			if log != nil {
+				log.Info("日更步骤完成", "step", name, "duration_ms", dur)
 			}
 		}
 

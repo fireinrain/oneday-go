@@ -9,6 +9,7 @@ import (
 	"github.com/fireinrain/oneday-go/backend/internal/shared/dbval"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/klineadjust"
 	"github.com/fireinrain/oneday-go/backend/internal/shared/numutil"
+	"github.com/fireinrain/oneday-go/backend/internal/shared/timeutil"
 	sbase "github.com/fireinrain/oneday-go/backend/internal/strategy"
 
 	"github.com/fireinrain/oneday-go/backend/internal/shared/stockcode"
@@ -176,6 +177,9 @@ func mfeMaePct(entry *float64, bars []map[string]any) (*float64, *float64) {
 	return &mfe, &mae
 }
 
+// validationLimitUpLookbackDays 是历史验证股票池的涨停回看窗口（自然日，含最新快照日）。
+const validationLimitUpLookbackDays = 30
+
 // Validation 计算历史 AQS v2 得分与 T+1 可成交收益的验证（方向性检查，不是收益承诺）。
 //
 // 严格口径（与 Python auction.validation 一致）：
@@ -221,54 +225,44 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		}, nil
 	}
 
-	// 一次性取回验证日期以及它们各自前 5 个快照日的全部行，避免 assembleItems
-	// 在逐日循环里反复执行相同的区间查询。多取的历史日期只用于 PREV/5 日均量。
-	validationSet := make(map[string]bool, len(dates))
-	for _, d := range dates {
-		validationSet[d] = true
+	counted := map[string]int{
+		"snapshot_rows": 0, "no_score": 0, "not_rankable": 0,
+		"not_tradable": 0, "no_next_trading_day": 0,
+		"missing_kline_t": 0, "missing_kline_t1": 0,
+		"limit_up_locked_t": 0, "limit_down_locked_t1": 0,
+		"bad_price": 0, "used": 0,
 	}
-	fetchSet := make(map[string]bool, len(dates)+5)
-	for _, d := range dates {
-		fetchSet[d] = true
-		for _, hd := range historyDays(fullDates, d, 5) {
-			fetchSet[hd] = true
-		}
-	}
-	fetchDates := make([]string, 0, len(fetchSet))
-	for d := range fetchSet {
-		fetchDates = append(fetchDates, d)
-	}
-	sort.Strings(fetchDates)
 
-	curByDate := make(map[string][]map[string]any, len(dates))
-	rowsByDate := make(map[string][]map[string]any, len(fetchDates))
-	codeSet := make(map[string]bool)
-	allRows, err := s.store.CallAuctionRowsForDates(ctx, fetchDates)
+	// 股票池收口：只验证最近 30 个自然日（截至最新快照日）内出现过涨停的股票。
+	// 其余股票不参与计算，既符合业务目标，也避免全市场历史数据同时驻留。
+	latestDate := dates[len(dates)-1]
+	latest, err := timeutil.ParseDate(latestDate)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range allRows {
-		c := dbval.AsString(r["code"])
-		if stockcode.IsExcludedCode(c) {
-			continue
-		}
-		d := dbval.AsString(r["date"])
-		if !fetchSet[d] {
-			continue
-		}
-		rowsByDate[d] = append(rowsByDate[d], r)
-		if validationSet[d] {
-			curByDate[d] = append(curByDate[d], r)
-			if c != "" {
-				codeSet[c] = true
-			}
-		}
+	limitUpStart := latest.AddDate(0, 0, -(validationLimitUpLookbackDays - 1)).Format(timeutil.DateLayout)
+	universeCodes, err := s.store.LimitUpCodes(ctx, limitUpStart, latestDate)
+	if err != nil {
+		return nil, err
 	}
-	codes := make([]string, 0, len(codeSet))
-	for c := range codeSet {
+	universeSet := make(map[string]bool, len(universeCodes))
+	codes := make([]string, 0, len(universeCodes))
+	for _, c := range universeCodes {
+		if c == "" || stockcode.IsExcludedCode(c) || universeSet[c] {
+			continue
+		}
+		universeSet[c] = true
 		codes = append(codes, c)
 	}
 	sort.Strings(codes)
+	if len(codes) == 0 {
+		summary := validationSummary(nil, 20, 200)
+		return &ValidationResult{
+			Method: method, Dates: dates, UsedDates: []string{},
+			SnapshotsTotal: 0, Excluded: counted,
+			ValidationSummary: summary,
+		}, nil
+	}
 
 	industryMap, err := s.store.IndustryMapFor(ctx, codes)
 	if err != nil {
@@ -286,9 +280,9 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		switch {
 		case x < dates[0]:
 			before = append(before, x)
-		case x >= dates[0] && x <= dates[len(dates)-1]:
+		case x >= dates[0] && x <= latestDate:
 			inSpan = append(inSpan, x)
-		case x > dates[len(dates)-1]:
+		case x > latestDate:
 			after = append(after, x)
 		}
 	}
@@ -300,7 +294,7 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 	}
 	span := uniqueSorted(append(append(append([]string{}, before...), inSpan...), after...))
 
-	barMaps := make(map[string]map[string]map[string]any)
+	barMaps := make(map[string]map[string]map[string]any, len(codes))
 	var adjustEvents map[string][]klineadjust.Event
 	if len(codes) > 0 && len(span) > 0 {
 		klinesByCode, err := s.store.KlineSeriesMany(ctx, codes, span[0], span[len(span)-1])
@@ -320,13 +314,27 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		}
 	}
 
-	counted := map[string]int{
-		"snapshot_rows": 0, "no_score": 0, "not_rankable": 0,
-		"not_tradable": 0, "no_next_trading_day": 0,
-		"missing_kline_t": 0, "missing_kline_t1": 0,
-		"limit_up_locked_t": 0, "limit_down_locked_t1": 0,
-		"bad_price": 0, "used": 0,
+	// 逐日读取并过滤竞价快照，仅保留股票池内的行和当前日所需的近 6 日窗口。
+	// 这样 120 日历史验证不会把全市场所有日期的快照同时放进内存。
+	snapCache := make(map[string][]map[string]any, 6)
+	loadSnap := func(day string) ([]map[string]any, error) {
+		if rows, ok := snapCache[day]; ok {
+			return rows, nil
+		}
+		all, err := s.store.CallAuctionRows(ctx, day)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]map[string]any, 0, len(all))
+		for _, r := range all {
+			if universeSet[dbval.AsString(r["code"])] {
+				rows = append(rows, r)
+			}
+		}
+		snapCache[day] = rows
+		return rows, nil
 	}
+
 	// 批量推导每个日期的下一交易日（等价逐日 NextOpenDays(d, 1)）。
 	nextDays, err := s.store.NextOpenDaysMap(ctx, dates)
 	if err != nil {
@@ -338,7 +346,30 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		cur := curByDate[d]
+		histDays := historyDays(fullDates, d, 5)
+		window := make(map[string][]map[string]any, len(histDays)+1)
+		for _, hd := range histDays {
+			rows, err := loadSnap(hd)
+			if err != nil {
+				return nil, err
+			}
+			window[hd] = rows
+		}
+		cur, err := loadSnap(d)
+		if err != nil {
+			return nil, err
+		}
+		window[d] = cur
+		needed := make(map[string]bool, len(window))
+		for day := range window {
+			needed[day] = true
+		}
+		for day := range snapCache {
+			if !needed[day] {
+				delete(snapCache, day)
+			}
+		}
+
 		counted["snapshot_rows"] += len(cur)
 		if len(cur) == 0 {
 			continue
@@ -350,10 +381,10 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 		}
 
 		// 历史特征只能用严格早于当日的日 K（最多最近 21 根，与 Python 一致）。
-		featKlines := make(map[string][]map[string]any)
+		featKlines := make(map[string][]map[string]any, len(cur))
 		for _, r := range cur {
 			code := dbval.AsString(r["code"])
-			if code == "" || stockcode.IsExcludedCode(code) {
+			if code == "" {
 				continue
 			}
 			bm := barMaps[code]
@@ -378,7 +409,7 @@ func (s *Service) Validation(ctx context.Context, maxDates int) (*ValidationResu
 			featKlines[code] = list
 		}
 
-		items, _, _, err := s.assembleItemsWithHistory(ctx, d, cur, industryMap, featKlines, fullDates, rowsByDate)
+		items, _, _, err := s.assembleItemsWithHistory(ctx, d, cur, industryMap, featKlines, fullDates, window)
 		if err != nil {
 			return nil, err
 		}

@@ -161,6 +161,11 @@ func seedValidationDB(t *testing.T) *sql.DB {
 		if _, err := db.Exec(`INSERT INTO stock_industry(code, industry, updated_at) VALUES(?, '银行', '2026-01-01')`, code); err != nil {
 			t.Fatal(err)
 		}
+		// 历史验证股票池：默认三只股票在最新快照日都有涨停记录。
+		if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code, name) VALUES('20260106', ?, ?)`,
+			code, "测试"+code[5:]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return db
 }
@@ -193,6 +198,52 @@ func TestValidationEndToEnd(t *testing.T) {
 	}
 	if !res.SmallSample || res.ICMean == nil {
 		t.Fatalf("small=%v ic_mean=%v", res.SmallSample, res.ICMean)
+	}
+}
+
+func TestValidationOnlyRecentLimitUpStocks(t *testing.T) {
+	db := seedValidationDB(t)
+	ctx := context.Background()
+	// 只保留最近 30 个自然日（20251208..20260106）内有涨停的 000001；
+	// 000002 的涨停在窗口外，000003 没有涨停记录，都不应参与验证。
+	if _, err := db.Exec(`DELETE FROM limit_up_pool`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code, name) VALUES
+		('20260106', '000001', '窗口内'),
+		('20251207', '000002', '窗口外')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewService(store.New(db)).Validation(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.SnapshotsTotal != 1 || res.Excluded["snapshot_rows"] != 1 || res.Excluded["used"] != 1 {
+		t.Fatalf("validation universe not filtered: snapshots=%d excluded=%v", res.SnapshotsTotal, res.Excluded)
+	}
+	if res.Samples != 1 || len(res.UsedDates) != 1 || res.UsedDates[0] != "20260106" {
+		t.Fatalf("result = samples:%d used_dates:%v", res.Samples, res.UsedDates)
+	}
+}
+
+func TestValidationLimitUpLookbackBoundary(t *testing.T) {
+	db := seedValidationDB(t)
+	ctx := context.Background()
+	// 20260106 往前推 29 天 = 20251208，边界日应包含；20251207 不包含。
+	if _, err := db.Exec(`DELETE FROM limit_up_pool`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO limit_up_pool(date, code, name) VALUES
+		('20251208', '000001', '边界内'),
+		('20251207', '000002', '边界外')`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := NewService(store.New(db)).Validation(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Excluded["used"] != 1 || res.Excluded["snapshot_rows"] != 1 {
+		t.Fatalf("boundary filter wrong: %v", res.Excluded)
 	}
 }
 

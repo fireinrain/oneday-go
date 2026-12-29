@@ -48,6 +48,17 @@ func (s *Store) GetPool(ctx context.Context, kind PoolKind, start, end string) (
 	return filterExcludedStockRows(out, "code"), nil
 }
 
+// LimitUpCodes 返回 [start, end] 内曾出现在涨停池的股票代码（去重、升序）。
+// 用于将历史验证等重计算限制在近期有涨停记录的股票池内。
+func (s *Store) LimitUpCodes(ctx context.Context, start, end string) ([]string, error) {
+	if start == "" || end == "" || start > end {
+		return []string{}, nil
+	}
+	return s.queryStrings(ctx,
+		`SELECT DISTINCT code FROM limit_up_pool WHERE date BETWEEN ? AND ? AND `+notExcludedSQL("code")+` ORDER BY code`,
+		start, end)
+}
+
 // MarketAmount 是一日的两市成交额（单位：亿元）。
 type MarketAmount struct {
 	Date        string

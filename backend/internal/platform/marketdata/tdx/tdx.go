@@ -238,7 +238,14 @@ func (p *Provider) DailyKlineRange(ctx context.Context, code, startDate, endDate
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.GetKlineDayUntil(code, func(k tdxlib.Kline) bool {
+	client := c
+	// 真实 StConn 支持 WithContext 视图：取消/超时会及时终止等待与后续分页。
+	if cc, ok := c.(interface {
+		WithContext(context.Context) *tdxlib.StConn
+	}); ok {
+		client = cc.WithContext(ctx)
+	}
+	resp, err := client.GetKlineDayUntil(code, func(k tdxlib.Kline) bool {
 		return klineDate(k) <= startDate
 	})
 	if err != nil {

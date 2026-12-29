@@ -104,20 +104,22 @@ func AuctionValidationJob(st *store.Store, run JobFunc, now Clock) *Job {
 				return nil
 			}
 			err := run(ctx)
+			mctx, cancel := newJobMetaContext()
+			defer cancel()
 			if err == nil {
-				setMetaLog(ctx, st, retryKey, "")
-				setMetaLog(ctx, st, attemptsKey, "0")
-				return st.SetMeta(ctx, "auction:validation:daily:"+today, cur.Format(time.RFC3339))
+				_ = setMetaLog(mctx, st, retryKey, "")
+				_ = setMetaLog(mctx, st, attemptsKey, "0")
+				return st.SetMeta(mctx, "auction:validation:daily:"+today, cur.Format(time.RFC3339))
 			}
-			attempts := metaInt(ctx, st, attemptsKey) + 1
-			setMetaLog(ctx, st, attemptsKey, strconv.Itoa(attempts))
+			attempts := metaInt(mctx, st, attemptsKey) + 1
+			_ = setMetaLog(mctx, st, attemptsKey, strconv.Itoa(attempts))
 			if attempts >= 3 {
 				// 当天不再重试，次日重新开始。
 				tomorrow := cur.AddDate(0, 0, 1)
-				setMetaLog(ctx, st, retryKey,
+				_ = setMetaLog(mctx, st, retryKey,
 					time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, timeutil.CN).Format(time.RFC3339))
 			} else {
-				setMetaLog(ctx, st, retryKey, cur.Add(15*time.Minute).Format(time.RFC3339))
+				_ = setMetaLog(mctx, st, retryKey, cur.Add(15*time.Minute).Format(time.RFC3339))
 			}
 			return err
 		},
@@ -176,21 +178,23 @@ func DailyJob(st *store.Store, run JobFunc, now Clock) *Job {
 			}
 
 			err := run(ctx)
+			mctx, cancel := newJobMetaContext()
+			defer cancel()
 			if err == nil {
-				setMetaLog(ctx, st, "daily:retry:"+today, "")
-				setMetaLog(ctx, st, "daily:attempts:"+today, "0")
-				return st.SetFetchMeta(ctx, today, "daily")
+				_ = setMetaLog(mctx, st, "daily:retry:"+today, "")
+				_ = setMetaLog(mctx, st, "daily:attempts:"+today, "0")
+				return st.SetFetchMeta(mctx, today, "daily")
 			}
 
-			attempts := metaInt(ctx, st, "daily:attempts:"+today) + 1
-			setMetaLog(ctx, st, "daily:attempts:"+today, strconv.Itoa(attempts))
+			attempts := metaInt(mctx, st, "daily:attempts:"+today) + 1
+			_ = setMetaLog(mctx, st, "daily:attempts:"+today, strconv.Itoa(attempts))
 			if attempts >= 3 {
 				// 当天不再重试（次日重新开始）。
 				tomorrow := cur.AddDate(0, 0, 1)
-				setMetaLog(ctx, st, "daily:retry:"+today,
+				_ = setMetaLog(mctx, st, "daily:retry:"+today,
 					time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, timeutil.CN).Format(time.RFC3339))
 			} else {
-				setMetaLog(ctx, st, "daily:retry:"+today,
+				_ = setMetaLog(mctx, st, "daily:retry:"+today,
 					cur.Add(15*time.Minute).Format(time.RFC3339))
 			}
 			return err
@@ -266,6 +270,15 @@ func runYearCancellable(ctx context.Context, st *store.Store, runYear func(conte
 	cancel()
 	<-watchDone
 	return err
+}
+
+// jobMetaTimeout 是任务结束后写入重试/完成元数据的独立超时。
+// 任务超时失败时业务 ctx 已取消，不能再用它读写元数据，否则 attempts/retry 会静默丢失，
+// 导致调度器每个 tick 都立即重新执行重任务。
+const jobMetaTimeout = 3 * time.Second
+
+func newJobMetaContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), jobMetaTimeout)
 }
 
 func metaInt(ctx context.Context, st *store.Store, key string) int {

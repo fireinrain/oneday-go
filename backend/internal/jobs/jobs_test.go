@@ -641,3 +641,138 @@ func TestCronJobCancelledByRoot(t *testing.T) {
 		t.Fatal("root 取消后 Job 未收到取消")
 	}
 }
+
+// TestDailyJobPersistsRetryWhenContextDeadline 复现日更超时后 ctx 已取消的场景：
+// attempts/retry 必须仍能落库，避免每分钟立即重跑重任务。
+func TestDailyJobPersistsRetryWhenContextDeadline(t *testing.T) {
+	st, _ := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 5, 15, 26, 0, 0, timeutil.CN) // 周一
+	clock := func() time.Time { return now }
+
+	calls := 0
+	fail := true
+	var cancelCurrent context.CancelFunc
+	job := DailyJob(st, func(runCtx context.Context) error {
+		calls++
+		if fail {
+			cancelCurrent()
+			return runCtx.Err()
+		}
+		return nil
+	}, clock)
+	run := func() error {
+		runCtx, cancel := context.WithCancel(context.Background())
+		cancelCurrent = cancel
+		defer cancel()
+		return job.Run(runCtx)
+	}
+
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run err = %v, want context.Canceled", err)
+	}
+	if v, ok, _ := st.GetMeta(ctx, "daily:attempts:20260105"); !ok || v != "1" {
+		t.Fatalf("attempts = %q ok=%v, want 1", v, ok)
+	}
+	if v, ok, _ := st.GetMeta(ctx, "daily:retry:20260105"); !ok || v != now.Add(15*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("retry = %q ok=%v", v, ok)
+	}
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("冷却期内重跑: calls=%d", calls)
+	}
+
+	// 第 2 次失败：attempts=2，继续冷却。
+	now = now.Add(16 * time.Minute)
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second run err = %v", err)
+	}
+	if v, _, _ := st.GetMeta(ctx, "daily:attempts:20260105"); v != "2" {
+		t.Fatalf("attempts = %q, want 2", v)
+	}
+	// 第 3 次失败：当天停止重试。
+	now = now.Add(16 * time.Minute)
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("third run err = %v", err)
+	}
+	if v, _, _ := st.GetMeta(ctx, "daily:attempts:20260105"); v != "3" {
+		t.Fatalf("attempts = %q, want 3", v)
+	}
+	now = now.Add(time.Minute)
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("达到 3 次后仍重跑: calls=%d", calls)
+	}
+
+	// 次日恢复执行并成功落完成标记。
+	now = time.Date(2026, 1, 6, 15, 26, 0, 0, timeutil.CN)
+	fail = false
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 4 {
+		t.Fatalf("次日 calls=%d, want 4", calls)
+	}
+	if _, ok, _ := st.GetFetchMeta(ctx, "20260106", "daily"); !ok {
+		t.Fatal("成功执行后未写入 daily 完成标记")
+	}
+}
+
+// TestAuctionValidationJobPersistsRetryWhenContextDeadline 验证历史验证超时后
+// 同样按 15 分钟冷却、最多 3 次，而不是每 5 分钟无限重算。
+func TestAuctionValidationJobPersistsRetryWhenContextDeadline(t *testing.T) {
+	st, _ := newTestStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 1, 5, 17, 35, 0, 0, timeutil.CN) // 周一
+	clock := func() time.Time { return now }
+
+	calls := 0
+	var cancelCurrent context.CancelFunc
+	job := AuctionValidationJob(st, func(runCtx context.Context) error {
+		calls++
+		cancelCurrent()
+		return runCtx.Err()
+	}, clock)
+	run := func() error {
+		runCtx, cancel := context.WithCancel(context.Background())
+		cancelCurrent = cancel
+		defer cancel()
+		return job.Run(runCtx)
+	}
+
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first run err = %v", err)
+	}
+	if v, ok, _ := st.GetMeta(ctx, "auction:validation:attempts:20260105"); !ok || v != "1" {
+		t.Fatalf("attempts = %q ok=%v, want 1", v, ok)
+	}
+	if v, ok, _ := st.GetMeta(ctx, "auction:validation:retry:20260105"); !ok || v != now.Add(15*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("retry = %q ok=%v", v, ok)
+	}
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("冷却期内重跑: calls=%d", calls)
+	}
+
+	now = now.Add(16 * time.Minute)
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second run err = %v", err)
+	}
+	now = now.Add(16 * time.Minute)
+	if err := run(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("third run err = %v", err)
+	}
+	now = now.Add(5 * time.Minute)
+	if err := job.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 {
+		t.Fatalf("达到 3 次后仍重跑: calls=%d", calls)
+	}
+}

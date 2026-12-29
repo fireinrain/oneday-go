@@ -196,9 +196,16 @@ func TestQuoteCached(t *testing.T) {
 	ctx := context.Background()
 
 	_, _ = svc.Quote(ctx, []string{"600000"})
-	_, _ = svc.Quote(ctx, []string{"600000"})
+	res, err := svc.Quote(ctx, []string{"600000"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if calls != 1 {
 		t.Fatalf("行情应命中缓存, calls=%d", calls)
+	}
+	qmap, ok := res["quotes"].(map[string]Quote)
+	if !ok || len(qmap) != 1 || qmap["600000"].Name != "名称600000" {
+		t.Fatalf("缓存命中也必须返回行情, got=%#v", res)
 	}
 }
 

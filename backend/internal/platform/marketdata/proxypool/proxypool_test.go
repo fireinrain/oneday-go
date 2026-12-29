@@ -315,3 +315,92 @@ func TestRefreshRedisAndTryLoad(t *testing.T) {
 		t.Fatalf("tryLoad = %d", n)
 	}
 }
+
+type trackingTransport struct {
+	target string
+	mu     sync.Mutex
+	closed int
+}
+
+func (t *trackingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (t *trackingTransport) CloseIdleConnections() {
+	t.mu.Lock()
+	t.closed++
+	t.mu.Unlock()
+}
+
+func TestRefreshProxiesClosesStaleClients(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	lines := "socks5://1.1.1.1:1080 #cn\nsocks5://2.2.2.2:1080 #cn\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		body := lines
+		mu.Unlock()
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	clients := map[string]*trackingTransport{}
+	pool := New(Options{
+		SourceURL: srv.URL,
+		Log:       discardLog(),
+		ProxyClientFactory: func(node string) (*http.Client, error) {
+			tr := &trackingTransport{}
+			clients[node] = tr
+			return &http.Client{Transport: tr}, nil
+		},
+	})
+	if n := pool.RefreshProxies(ctx); n != 2 {
+		t.Fatalf("refresh = %d", n)
+	}
+	if c, err := pool.clientFor("1.1.1.1:1080"); err != nil || c == nil {
+		t.Fatalf("clientFor: %v", err)
+	}
+	if c, err := pool.clientFor("2.2.2.2:1080"); err != nil || c == nil {
+		t.Fatalf("clientFor: %v", err)
+	}
+
+	mu.Lock()
+	lines = "socks5://2.2.2.2:1080 #cn\n"
+	mu.Unlock()
+	if n := pool.RefreshProxies(ctx); n != 1 {
+		t.Fatalf("refresh = %d", n)
+	}
+	pool.mu.Lock()
+	_, keptStale := pool.proxyClients["1.1.1.1:1080"]
+	_, keptNew := pool.proxyClients["2.2.2.2:1080"]
+	pool.mu.Unlock()
+	if keptStale || !keptNew {
+		t.Fatalf("proxyClients stale=%v new=%v", keptStale, keptNew)
+	}
+	if clients["1.1.1.1:1080"].closed == 0 {
+		t.Fatal("被移除的代理客户端应关闭空闲连接")
+	}
+	if clients["2.2.2.2:1080"].closed != 0 {
+		t.Fatal("仍在使用的代理客户端不应被关闭")
+	}
+}
+
+func TestDisabledSourceUsesRedisAndDoesNotFetch(t *testing.T) {
+	ctx := context.Background()
+	mc := newMemCache()
+	mc.SetJSON(ctx, DefaultRedisKey, []string{"3.3.3.3:1080"}, time.Hour)
+	pool := New(Options{Cache: mc, Log: discardLog()})
+	if n := pool.RefreshProxies(ctx); n != 1 {
+		t.Fatalf("refresh = %d", n)
+	}
+	if got := pool.ListCNProxies(); len(got) != 1 || got[0] != "3.3.3.3:1080" {
+		t.Fatalf("proxies = %v", got)
+	}
+	if pool.LastRefreshTS().IsZero() {
+		t.Fatal("禁用源也应在刷新后记录时间，避免每轮重复尝试")
+	}
+	// 再刷一次仍不报错、不丢节点。
+	if n := pool.RefreshProxies(ctx); n != 1 {
+		t.Fatalf("refresh = %d", n)
+	}
+}

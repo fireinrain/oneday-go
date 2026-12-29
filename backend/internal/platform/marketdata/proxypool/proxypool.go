@@ -1,8 +1,9 @@
 // Package proxypool 提供大盘实时资金流接口的 socks5 代理池（cn 节点）。
 //
 // 与 Python app/proxy_pool.py 行为一致：
-//   - 数据源：GitHub HankNovic/ProxyClean 的 SOCKS5.txt，每行形如
-//     `socks5://ip:port #cn`，只保留 `#cn` 节点；
+//   - 数据源：可通过 SourceURL 配置自定义 SOCKS5 列表（每行形如
+//     `socks5://ip:port #cn`，只保留 `#cn` 节点）。原 GitHub ProxyClean 源已 404，
+//     默认不配置（SourceURL 为空）即禁用自动拉取，仅复用 Redis/内存中的已有节点；
 //   - 节点列表持久化到 Redis（key `proxy_pool:socks5_cn`，TTL 24h）；
 //   - 请求策略：直连优先（东财放行时自动回归直连，零额外开销）；直连失败后
 //     先试上次成功的 sticky 节点（1 小时内有效），再按列表顺序轮转；
@@ -33,7 +34,9 @@ import (
 
 // 默认常量与 Python 一致。
 const (
-	DefaultSourceURL       = "https://raw.githubusercontent.com/HankNovic/ProxyClean/refs/heads/main/SOCKS5.txt"
+	// DefaultSourceURL 默认为空：原 ProxyClean 源已失效，避免每 30 分钟无效请求和告警。
+	// 需要时通过 Options.SourceURL 配置可用的 socks5 列表源。
+	DefaultSourceURL       = ""
 	DefaultRedisKey        = "proxy_pool:socks5_cn"
 	DefaultMaxAttempts     = 6
 	DefaultDirectTimeout   = 4 * time.Second
@@ -70,9 +73,6 @@ type Options struct {
 }
 
 func (o Options) withDefaults() Options {
-	if o.SourceURL == "" {
-		o.SourceURL = DefaultSourceURL
-	}
 	if o.RedisKey == "" {
 		o.RedisKey = DefaultRedisKey
 	}
@@ -110,13 +110,14 @@ func (o Options) withDefaults() Options {
 type Pool struct {
 	opts Options
 
-	mu           sync.Mutex
-	proxies      []string
-	sticky       string
-	stickyAt     time.Time
-	cooldown     map[string]time.Time
-	lastRefresh  time.Time
-	proxyClients map[string]*http.Client
+	mu             sync.Mutex
+	proxies        []string
+	sticky         string
+	stickyAt       time.Time
+	cooldown       map[string]time.Time
+	lastRefresh    time.Time
+	proxyClients   map[string]*http.Client
+	disabledLogged bool
 }
 
 // New 创建代理池。
@@ -174,31 +175,73 @@ func (p *Pool) LastRefreshTS() time.Time {
 	return p.lastRefresh
 }
 
-// RefreshProxies 拉取并更新 cn 节点清单；网络不可用时回退 Redis/旧内存。
+// RefreshProxies 拉取并更新 cn 节点清单；未配置源时跳过拉取，网络不可用时回退 Redis/旧内存。
 // 返回当前可用的节点数。
 func (p *Pool) RefreshProxies(ctx context.Context) int {
+	if p.opts.SourceURL == "" {
+		if cached := p.loadRedis(ctx); len(cached) > 0 {
+			p.replaceProxies(cached, true)
+			p.mu.Lock()
+			p.lastRefresh = p.opts.Now()
+			p.mu.Unlock()
+			p.opts.Log.Info("proxy_pool: 未配置代理源，复用 redis 节点", "count", len(cached))
+			return len(cached)
+		}
+		p.mu.Lock()
+		p.lastRefresh = p.opts.Now()
+		n := len(p.proxies)
+		first := !p.disabledLogged
+		p.disabledLogged = true
+		p.mu.Unlock()
+		if first {
+			p.opts.Log.Info("proxy_pool: 未配置可用代理源，已禁用自动拉取，仅使用直连/已有节点")
+		}
+		return n
+	}
 	nodes, err := p.fetchList(ctx)
 	if err != nil {
 		p.opts.Log.Warn("proxy_pool: 拉取失败", "error", truncate(err.Error(), 120))
 		cached := p.loadRedis(ctx)
 		if len(cached) > 0 {
-			p.mu.Lock()
-			p.proxies = cached
-			p.mu.Unlock()
+			p.replaceProxies(cached, true)
 			p.opts.Log.Info("proxy_pool: 已从 redis 复用节点", "count", len(cached))
 			return len(cached)
 		}
 		return len(p.ListCNProxies())
 	}
 
+	p.replaceProxies(nodes, true)
 	p.mu.Lock()
-	p.proxies = nodes
 	p.lastRefresh = p.opts.Now()
-	p.cooldown = make(map[string]time.Time)
 	p.mu.Unlock()
 	p.saveRedis(ctx, nodes)
 	p.opts.Log.Info("proxy_pool: cn 节点", "count", len(nodes), "nodes", strings.Join(nodes, ", "))
 	return len(nodes)
+}
+
+// replaceProxies 原子替换节点列表，并关闭已不在列表中的代理客户端空闲连接，
+// 避免列表反复刷新后 proxyClients 只增不减、遗留大量 Transport/连接。
+func (p *Pool) replaceProxies(nodes []string, resetCooldown bool) {
+	keep := make(map[string]struct{}, len(nodes))
+	for _, n := range nodes {
+		keep[n] = struct{}{}
+	}
+	var stale []*http.Client
+	p.mu.Lock()
+	p.proxies = nodes
+	if resetCooldown {
+		p.cooldown = make(map[string]time.Time)
+	}
+	for node, c := range p.proxyClients {
+		if _, ok := keep[node]; !ok {
+			stale = append(stale, c)
+			delete(p.proxyClients, node)
+		}
+	}
+	p.mu.Unlock()
+	for _, c := range stale {
+		c.CloseIdleConnections()
+	}
 }
 
 // TryLoad 进程/定时触发：Redis 有数据直接用，否则在线刷新。
@@ -212,8 +255,8 @@ func (p *Pool) TryLoad(ctx context.Context) int {
 	p.mu.Unlock()
 
 	if cached := p.loadRedis(ctx); len(cached) > 0 {
+		p.replaceProxies(cached, true)
 		p.mu.Lock()
-		p.proxies = cached
 		p.lastRefresh = p.opts.Now()
 		p.mu.Unlock()
 		p.opts.Log.Info("proxy_pool: 复用 Redis 节点", "count", len(cached))

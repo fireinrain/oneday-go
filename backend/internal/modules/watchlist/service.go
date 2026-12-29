@@ -6,6 +6,7 @@ package watchlist
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -245,7 +246,7 @@ func (s *Service) Quote(ctx context.Context, codes []string) (map[string]any, er
 	if len(codes) == 0 {
 		return map[string]any{"quotes": map[string]Quote{}}, nil
 	}
-	load := func(ctx context.Context) (any, error) {
+	load := func(ctx context.Context) (map[string]Quote, error) {
 		if s.quotes == nil {
 			return map[string]Quote{}, nil
 		}
@@ -256,19 +257,32 @@ func (s *Service) Quote(ctx context.Context, codes []string) (map[string]any, er
 		return q, nil
 	}
 	var (
-		raw any
-		err error
+		quotes map[string]Quote
+		err    error
 	)
 	if s.cache != nil {
-		raw, err = s.cache.GetOrSet(ctx, cache.Key("api", "watchlist/quote",
-			map[string]any{"codes": codes}), quoteTTL, load)
+		// 用 JSON 缓存路径：Redis 命中会反序列化为 map[string]any，
+		// 不能再对缓存值做 map[string]Quote 类型断言，否则命中时永远返回空行情。
+		var raw json.RawMessage
+		raw, err = s.cache.GetOrSetJSON(ctx, cache.Key("api", "watchlist/quote",
+			map[string]any{"codes": codes}), quoteTTL, func(ctx context.Context) (any, error) {
+			return load(ctx)
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &quotes); err != nil {
+			return nil, apperr.Internal(err)
+		}
 	} else {
-		raw, err = load(ctx)
+		quotes, err = load(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
+	if quotes == nil {
+		quotes = map[string]Quote{}
 	}
-	quotes, _ := raw.(map[string]Quote)
 	for code := range quotes {
 		if stockcode.IsExcludedCode(code) {
 			delete(quotes, code)

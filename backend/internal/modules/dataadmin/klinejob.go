@@ -16,6 +16,9 @@ import (
 // ErrJobNotFound 表示任务不存在或已过期。
 var ErrJobNotFound = errors.New("job not found")
 
+// refreshFailureMin 是批量日线更新触发整体失败的最少失败股票数。
+const refreshFailureMin = 20
+
 // KlineFetcher 按日期区间拉取某票日线。
 type KlineFetcher func(ctx context.Context, code, start, end string) ([]marketdata.DailyBar, error)
 
@@ -53,6 +56,9 @@ type KlineJobManager struct {
 	now        func() time.Time
 	keep       time.Duration
 
+	// refreshWorkers 是 RefreshIncremental 并发拉取的 worker 数；DB 写入仍串行。
+	refreshWorkers int
+
 	// rootCtx 由 SetRootContext 注入，Shutdown/应用退出时取消并等待后台任务退出。
 	rootCtx context.Context
 	cancel  context.CancelFunc
@@ -64,7 +70,8 @@ func NewKlineJobManager(st Store, fetch KlineFetcher, delay time.Duration) *Klin
 	return &KlineJobManager{
 		jobs: make(map[string]*KlineJob), store: st, fetch: fetch,
 		delay: delay, fetchDelay: 300 * time.Millisecond, now: time.Now, keep: 60 * time.Minute,
-		rootCtx: context.Background(),
+		refreshWorkers: 8,
+		rootCtx:        context.Background(),
 	}
 }
 
@@ -155,10 +162,15 @@ func (m *KlineJobManager) RefreshIncremental(ctx context.Context, codes []string
 	if err != nil {
 		return 0, 0, err
 	}
-	done, failed := 0, 0
+
+	type refreshTask struct {
+		code  string
+		start string
+	}
+	tasks := make([]refreshTask, 0, len(codes))
 	for _, code := range codes {
 		if err := ctx.Err(); err != nil {
-			return done, failed, err
+			return 0, 0, err
 		}
 		maxD := maxDates[code]
 		if maxD != "" && maxD >= end {
@@ -175,18 +187,70 @@ func (m *KlineJobManager) RefreshIncremental(ctx context.Context, codes []string
 		if s > end {
 			continue
 		}
-		bars, err := m.fetch(ctx, code, s, end)
-		if err != nil {
+		tasks = append(tasks, refreshTask{code: code, start: s})
+	}
+	if len(tasks) == 0 {
+		return 0, 0, nil
+	}
+
+	workers := m.refreshWorkers
+	if workers <= 0 {
+		workers = 1
+	}
+	if workers > len(tasks) {
+		workers = len(tasks)
+	}
+	type fetchResult struct {
+		code string
+		bars []marketdata.DailyBar
+		err  error
+	}
+	jobs := make(chan refreshTask)
+	results := make(chan fetchResult)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range jobs {
+				bars, err := m.fetch(ctx, task.code, task.start, end)
+				select {
+				case results <- fetchResult{code: task.code, bars: bars, err: err}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, task := range tasks {
+			select {
+			case jobs <- task:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	done, failed := 0, 0
+	// 数据库写入留在调用方协程串行执行，避免 SQLite 并发写锁冲突。
+	for res := range results {
+		if res.err != nil {
 			failed++
 			continue
 		}
-		if len(bars) == 0 {
+		if len(res.bars) == 0 {
 			continue
 		}
-		rows := make([]map[string]any, 0, len(bars))
-		for _, b := range bars {
+		rows := make([]map[string]any, 0, len(res.bars))
+		for _, b := range res.bars {
 			rows = append(rows, map[string]any{
-				"code": code, "date": b.Time.In(timeutil.CN).Format(timeutil.DateLayout),
+				"code": res.code, "date": b.Time.In(timeutil.CN).Format(timeutil.DateLayout),
 				"open": b.Open, "high": b.High, "low": b.Low, "close": b.Close,
 				"volume": b.Volume, "amount": b.Amount,
 			})
@@ -196,6 +260,14 @@ func (m *KlineJobManager) RefreshIncremental(ctx context.Context, codes []string
 			continue
 		}
 		done++
+	}
+	if err := ctx.Err(); err != nil {
+		return done, failed, err
+	}
+	// 少量停牌/退市代码失败可容忍；若失败达到 20 只且占比 >= 10%，说明数据源异常，
+	// 必须返回错误让调用方重试，不能把全市场失败伪装成成功。
+	if failed >= refreshFailureMin && failed*10 >= len(tasks) {
+		return done, failed, fmt.Errorf("日线增量更新失败过多: %d/%d", failed, len(tasks))
 	}
 	return done, failed, nil
 }
