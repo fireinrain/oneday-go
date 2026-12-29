@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, type AuctionCaptureResult, type AuctionItem, type AuctionResult } from '../api'
 import { can } from '../auth'
+import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
@@ -34,7 +36,6 @@ const capturing = ref(false)
 const force = ref(false)
 
 let reqSeq = 0
-let pollTimer: number | undefined
 const switching = ref(false)          // 仅切日期时的加载反馈（后台轮询不要闪）
 const scrollEl = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
@@ -360,23 +361,20 @@ async function doCapture() {
   }
 }
 
-// 竞价窗口内轻量补刷：后端 60s 缓存 + 采集后主动失效，10s 一次成本很低。
-// 用 UTC+8 而不是本机时区，避免浏览器在别的时区时错过窗口。
-function inAuctionWindow(): boolean {
-  const d = new Date(Date.now() + 8 * 3600_000)
-  const hm = d.getUTCHours() * 100 + d.getUTCMinutes()
-  return hm >= 925 && hm <= 931
-}
+// 集合竞价窗口内轻量补刷（交易日 9:25-9:31，东八区）：后端 60s 缓存 + 采集后主动失效，
+// 10s 一次成本很低。窗口判断走共享交易日历，周末/节假日不会空转；
+// 页面隐藏时由 usePoll 自动暂停，窗口外只保留轻量唤醒检查。
+const { auctionWindow } = useCnTradingSession()
+usePoll(load, {
+  interval: 10_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => auctionWindow.value,
+})
 
 onMounted(async () => {
   await loadDates()
   await load()
-  pollTimer = window.setInterval(() => {
-    if (inAuctionWindow() && document.visibilityState === 'visible') void load()
-  }, 10_000)
-})
-onUnmounted(() => {
-  if (pollTimer !== undefined) window.clearInterval(pollTimer)
 })
 </script>
 

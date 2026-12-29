@@ -13,7 +13,7 @@ export const TRADING_DAY_CACHE_KEY = 'ffs-trading-day'
 
 const CN_TIME_ZONE = 'Asia/Shanghai'
 
-function cnParts(now: Date) {
+export function cnClockParts(now: Date) {
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: CN_TIME_ZONE,
     year: 'numeric',
@@ -37,7 +37,7 @@ function cnParts(now: Date) {
 
 /** 东八区日期键（YYYYMMDD），用于判断缓存是否属于今天。 */
 export function cnDateKey(now: Date): string {
-  const { year, month, day } = cnParts(now)
+  const { year, month, day } = cnClockParts(now)
   return `${year}${month}${day}`
 }
 
@@ -46,7 +46,7 @@ export function cnDateKey(now: Date): string {
  * 东八区无夏令时，一天固定 24 小时，按当天已过时长反推即可。
  */
 export function msUntilNextCnMidnight(now: Date): number {
-  const { hour, minute, second } = cnParts(now)
+  const { hour, minute, second } = cnClockParts(now)
   const elapsed = ((hour * 60 + minute) * 60 + second) * 1000 + now.getMilliseconds()
   return 24 * 60 * 60 * 1000 - elapsed
 }

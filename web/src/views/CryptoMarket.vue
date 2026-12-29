@@ -7,7 +7,8 @@ import { fmtUsdCn } from '../utils/formatMoney'
 import { coinglassUrl } from '../utils/chartLinks'
 import { SORT_TIP, useQuoteSort, type QuoteSortKey } from '../composables/useQuoteSort'
 
-// CoinLore 免费源只有「当下」：后端 15s 缓存，前端 15s 轮询；页面不可用时 usePoll 自动停。
+// CoinLore 免费源只有「当下」：加密市场 24 小时交易，不受 A 股收盘影响，
+// 保持 15s 轮询；页面不可见时由 usePoll 自动停。
 const data = ref<CryptoMarketResult | null>(null)
 const err = ref('')
 const refreshing = ref(false)

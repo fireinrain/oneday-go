@@ -14,11 +14,12 @@
  * 但两类提醒必须能分清：各自独立开关、异动文案带「盘口异动」前缀、
  * 同一时刻只让一条占用扬声器（预警优先，异动不打断预警）。
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { limitPct } from '../utils/limitUp'
 import type { WatchlistQuote } from '../api'
 import { can } from '../auth'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 
 export type RuleType =
   | 'price_up'
@@ -144,24 +145,6 @@ export function fmtDateTime(d: Date): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-/** 是否处于 A 股连续竞价时段（9:15–11:30 / 13:00–15:00，周一~周五） */
-export function inAlertWindow(now = cnNow()): boolean {
-  const wd = now.getDay()
-  if (wd === 0 || wd === 6) return false
-  const hm = now.getHours() * 100 + now.getMinutes()
-  return (hm >= 915 && hm <= 1130) || (hm >= 1300 && hm <= 1500)
-}
-
-/** 用于面板展示的市场状态：open=盘中 / lunch=午休 / closed=收盘或周末 */
-export function cnMarketStatus(now = cnNow()): 'open' | 'lunch' | 'closed' {
-  const wd = now.getDay()
-  if (wd === 0 || wd === 6) return 'closed'
-  const hm = now.getHours() * 100 + now.getMinutes()
-  if ((hm >= 915 && hm <= 1130) || (hm >= 1300 && hm <= 1500)) return 'open'
-  if (hm > 1130 && hm < 1300) return 'lunch'
-  return 'closed'
-}
-
 // ---------------------------------------------------------------- 持久化
 
 function readJson<T>(key: string, fallback: T): T {
@@ -261,7 +244,7 @@ export const toasts = ref<AlertEvent[]>([])
  * 与 toasts 分开：toast 会自己消失，这一条要等曲线回正才撤，且只在触发它的页面可见。
  */
 export const trendNotes = ref<Record<string, string>>({})
-export const marketStatus = ref<'open' | 'lunch' | 'closed'>(cnMarketStatus())
+export const marketStatus = ref<'open' | 'lunch' | 'closed'>('closed')
 export const scanning = ref(false)
 export const lastScanAt = ref<number | null>(null)
 export const scanNote = ref('')
@@ -1276,13 +1259,19 @@ export async function scan(force = false) {
     scanNote.value = '当前账号缺少自选观察写入权限（watchlist:write）'
     return { rules: enabled.length, checked: 0, fired: 0, skipped: 'forbidden' as const }
   }
-  if (!force && !inAlertWindow()) {
-    marketStatus.value = cnMarketStatus()
-    scanNote.value = marketStatus.value === 'lunch' ? '午间休市' : '非交易时段'
-    return { rules: enabled.length, checked: 0, fired: 0, skipped: 'window' as const }
+  const session = useCnTradingSession()
+  if (!session.isOpen.value) {
+    if (!force) {
+      marketStatus.value = session.marketStatus.value === 'trading'
+        ? 'open'
+        : session.marketStatus.value === 'lunch' ? 'lunch' : 'closed'
+      scanNote.value = session.marketStatus.value === null
+        ? '交易日历未就绪'
+        : session.marketStatus.value === 'lunch' ? '午间休市' : '非交易时段'
+      return { rules: enabled.length, checked: 0, fired: 0, skipped: 'window' as const }
+    }
   }
   if (!force && !holdsLease()) {
-    marketStatus.value = cnMarketStatus()
     scanNote.value = '其他标签页正在判定'
     return { rules: enabled.length, checked: 0, fired: 0, skipped: 'other-tab' as const }
   }
@@ -1295,7 +1284,6 @@ export async function scan(force = false) {
   try {
     const codes = [...new Set(enabled.map((r) => r.code))]
     const res = await api.watchlistQuote(codes)
-    marketStatus.value = res.market_status
     const quotes = (res.quotes || {}) as Record<string, Quote>
 
     // 休市日腾讯返回的是上一交易日的数据：`time` 不是今天就直接跳过，
@@ -1420,11 +1408,19 @@ function onAlertVisibility(): void {
 }
 
 /** App.vue 只调一次；重复调用无副作用 */
+let stopStatusWatch: (() => void) | null = null
+
 export function startAlertEngine(): void {
   if (engineStarted) return
   engineStarted = true
   // 音色列表是异步就绪的；提前绑定，等真的触发时不用再等 getVoices
   initVoices()
+  const session = useCnTradingSession()
+  const syncStatus = (v: 'trading' | 'lunch' | 'closed' | null) => {
+    marketStatus.value = v === 'trading' ? 'open' : v === 'lunch' ? 'lunch' : 'closed'
+  }
+  syncStatus(session.marketStatus.value)
+  stopStatusWatch = watch(session.marketStatus, syncStatus)
   window.addEventListener('storage', onAlertStorage)
   document.addEventListener('visibilitychange', onAlertVisibility)
   timer = setInterval(() => {
@@ -1436,6 +1432,10 @@ export function startAlertEngine(): void {
 export function stopAlertEngine(): void {
   if (timer) clearInterval(timer)
   timer = null
+  if (stopStatusWatch) {
+    stopStatusWatch()
+    stopStatusWatch = null
+  }
   window.removeEventListener('storage', onAlertStorage)
   document.removeEventListener('visibilitychange', onAlertVisibility)
   engineStarted = false

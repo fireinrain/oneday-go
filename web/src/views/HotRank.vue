@@ -3,11 +3,15 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, type HotRankLive, type HotRankRow, type HotRankSource } from '../api'
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
+import { isCnNight } from '../utils/marketSession'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import { useDialog } from '../composables/useDialog'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import { usePalette, useTheme } from '../theme'
+
+const { isOpen: cnMarketOpen } = useCnTradingSession()
 
 const loading = ref(false)
 const live = ref<HotRankSource[]>([])
@@ -455,10 +459,16 @@ async function silentRefresh() {
   }
 }
 
-// 5 分钟一轮的静默刷新，页面隐藏时停（见 composables/usePoll.ts）。
-// immediate:false —— 首屏已由 loadRank 拉过主数据，这里是静默刷新，
-// 没必要在挂载瞬间再打一次。
-usePoll(silentRefresh, { interval: 5 * 60_000, mode: 'interval', immediate: false })
+// 热榜盘后仍可能更新：交易时段 5 分钟、其他白天 30 分钟低频检查，
+// 东八区 23:00-07:00 停止轮询；页面隐藏时停由 usePoll 统一处理。
+// immediate:false —— 首屏已由 onMounted 的 loadLive/loadSnapshots 拉过，
+// 这里是静默刷新，没必要在挂载瞬间再打一次。
+usePoll(silentRefresh, {
+  interval: () => (cnMarketOpen.value ? 5 * 60_000 : 30 * 60_000),
+  mode: 'timeout',
+  immediate: false,
+  when: () => !isCnNight(new Date()),
+})
 
 // ---- 自选（热榜侧快捷关注）----
 </script>
@@ -470,7 +480,7 @@ usePoll(silentRefresh, { interval: 5 * 60_000, mode: 'interval', immediate: fals
         <div class="hr-title-row">
           <h1 class="page-title">全网热榜</h1>
         </div>
-        <div class="page-sub">同花顺 / 东方财富 / 淘股吧 热股榜 · 每25分钟快照 · 每5分钟自动刷新</div>
+        <div class="page-sub">同花顺 / 东方财富 / 淘股吧 热股榜 · 每25分钟快照 · 盘中每5分钟自动刷新，盘后每30分钟，夜间暂停</div>
       </div>
       <div class="toolbar" style="margin: 0">
         <div class="hr-slider">

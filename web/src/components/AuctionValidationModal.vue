@@ -151,6 +151,16 @@ const excludedText = computed(() => {
         </div>
       </div>
 
+      <div class="av-intro">
+        <div class="av-intro-title">功能说明</div>
+        <ul>
+          <li><b>用途：</b>用历史集合竞价快照检验 AQS v2 分数是否有效——高分股票在 T+1 收盘卖出时，表现是否整体优于低分股票。</li>
+          <li><b>样本范围：</b>只处理最近 30 个自然日内有过涨停记录的股票（以最新快照日向前回看），其余股票不参与验证。</li>
+          <li><b>结果怎么看：</b>IC 均值越高，说明分数与次日收益的正相关性越强，IC 为正的交易日占比越高越稳定；十分位 10 最强、1 最弱；AQS 候选为可排名、可交易且未一致过热的样本。</li>
+          <li><b>交易口径：</b>T 收盘买入、T+1 收盘卖出，并扣除往返交易成本；小样本仅作方向性参考，不构成收益承诺。</li>
+        </ul>
+      </div>
+
       <p v-if="jobStatus" class="av-warn">{{ jobStatus }}</p>
       <div v-if="loading" class="empty"><span class="spin" />加载历史验证…</div>
       <div v-else-if="err" class="empty">{{ err }}</div>
@@ -252,6 +262,14 @@ const excludedText = computed(() => {
   padding: 18px 20px;
 }
 .mb12 { margin-bottom: 12px; }
+.av-intro {
+  margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: 8px; background: color-mix(in srgb, var(--panel) 80%, var(--border));
+  font-size: 12px; line-height: 1.6; color: var(--text-dim);
+}
+.av-intro-title { margin-bottom: 4px; font-weight: 600; color: var(--text, inherit); }
+.av-intro ul { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.av-intro b { color: var(--text, inherit); }
 .av-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .av-warn {
   margin: 0 0 8px; padding: 8px 10px; font-size: 12px; line-height: 1.5;

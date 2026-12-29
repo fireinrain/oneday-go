@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { api, type UsMarketResult, type UsQuote } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { isUsMarketOpen } from '../utils/marketSession'
 import TreemapHeat from '../components/TreemapHeat.vue'
 import { fmtUsdCn } from '../utils/formatMoney'
 import { eastmoneyUsUrl } from '../utils/chartLinks'
 import { SORT_TIP, useQuoteSort, type QuoteSortKey } from '../composables/useQuoteSort'
 
-// 免费源只有「当下」：后端 15s 缓存，前端 15s 轮询；页面不可用时 usePoll 自动停。
+// 免费源只有「当下」：后端 15s 缓存，美股交易时段内前端 15s 轮询；
+// 非美股时段暂停轮询，但页面打开时仍先加载一次快照；页面不可见时 usePoll 自动停。
 const data = ref<UsMarketResult | null>(null)
 const err = ref('')
 const refreshing = ref(false)
@@ -36,7 +38,13 @@ async function load() {
   }
 }
 
-usePoll(load, { interval: 15_000 })
+onMounted(() => { void load() })
+usePoll(load, {
+  interval: 15_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => isUsMarketOpen(new Date()),
+})
 
 async function refresh() {
   refreshing.value = true

@@ -8,6 +8,7 @@ import EmChartModal from '../components/EmChartModal.vue'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 import { useLatest } from '../composables/useLatest'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import { useDialog } from '../composables/useDialog'
@@ -25,19 +26,16 @@ const err = ref('')
 const modal = ref<{ code: string; name: string; kind?: 'stock' | 'index'; market?: string } | null>(null)
 const emModal = ref<{ code: string; name: string; market?: string; kind?: 'stock' | 'index' } | null>(null)
 
+const { isOpen: cnMarketOpen, statusLabel: cnStatusLabel, marketStatus: cnMarketStatus } = useCnTradingSession()
 const indMinute = ref<IndicesMinute | null>(null)
 const indErr = ref('')
 const overviewReq = useLatest()
 
-const indStatusLabel = computed(() =>
-  indMinute.value?.market_status === 'open' ? '交易中' : indMinute.value?.market_status === 'lunch' ? '午休' : '已收盘',
-)
-
-function indInterval() {
-  if (indMinute.value?.market_status === 'open') return 10000
-  if (indMinute.value?.market_status === 'lunch') return 30000
-  return 60000
-}
+const indStatusLabel = computed(() => {
+  if (cnStatusLabel.value === '交易') return '交易中'
+  if (cnStatusLabel.value === '午休') return '午休'
+  return '已收盘'
+})
 
 async function loadIndices() {
   try {
@@ -54,7 +52,7 @@ async function loadIndices() {
 // 与资金走势报警共用斜率算法（adds/slope.ts 尾部 6 点回归 + 噪声校验），
 // 但文案前缀与开关独立，用户能明确分辨是哪一路在报警。
 function checkIndexTrend() {
-  if (indMinute.value?.market_status !== 'open') return
+  if (!cnMarketOpen.value || indMinute.value?.market_status !== 'open') return
   const items = indMinute.value?.items || []
   const pings: TrendPing[] = []
   for (const it of items) {
@@ -87,9 +85,14 @@ onBeforeUnmount(() => {
   clearTrendNotes(keys)
 })
 
-// 页面隐藏时停轮询，恢复可见时立刻补一次（见 composables/usePoll.ts）。
-// 指数 10s 一次最费电，后台标签页里跑纯属浪费。
-usePoll(loadIndices, { interval: indInterval, mode: 'timeout' })
+// 指数分时属于 A 股实时行情：只在交易日 9:15-11:30 / 13:00-15:00 每 10s 轮询；
+// 午休、收盘、节假日停止。页面隐藏时的暂停/恢复由 usePoll 统一处理。
+usePoll(loadIndices, {
+  interval: 10_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
+})
 
 const indXList = computed(() => (indMinute.value?.items[0]?.rows || []).map((r) => r.t))
 
@@ -211,9 +214,11 @@ async function loadDate() {
   }
 }
 
-onMounted(loadAll)
-// loadIndices 的首拉交给 usePoll（immediate 默认 true，挂载即拉）。
-// 不要再单独 onMounted 一次——会重复请求。
+onMounted(() => {
+  void loadAll()
+  // 首屏始终加载一次指数分时（收盘后也能看到最后快照）；轮询由 usePoll 门控。
+  void loadIndices()
+})
 
 const fmtYi = (v: number | null | undefined) =>
   v == null ? '—' : v >= 10000 ? (v / 10000).toFixed(2) + '万亿' : v.toFixed(0) + '亿'
@@ -508,7 +513,7 @@ const sortedLimitUp = computed(() => {
         </h3>
         <div style="display: flex; gap: 10px; align-items: center; font-size: 12px">
           <span v-if="indMinute" class="muted">交易日 {{ indMinute.date }}</span>
-          <span v-if="indMinute" class="tag" :class="'status-' + indMinute.market_status">{{ indStatusLabel }}</span>
+          <span v-if="indMinute" class="tag" :class="'status-' + (cnMarketStatus ?? 'closed')">{{ indStatusLabel }}</span>
           <span v-if="indErr" class="up" style="font-size: 12px">{{ indErr }}</span>
         </div>
       </div>

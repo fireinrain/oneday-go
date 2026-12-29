@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api, type WatchlistQuote, type ZengZtItem, type ZengZtResult } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
@@ -132,9 +133,26 @@ async function loadQuotes() {
   }
 }
 
-// 观察池按日更落库，后端已缓存 5 分钟，60s 拉一次足够；现价走 5s 轮询。
-usePoll(loadPool, { interval: 60000 })
-usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
+// 观察池是盘后落库数据：首屏加载一次 + 手动刷新；仅在交易日 18:00-23:00
+// 后台重扫窗口内每 5 分钟低频检查一次，其余时间不再轮询。
+const { isOpen: cnMarketOpen, poolRefreshWindow } = useCnTradingSession()
+onMounted(async () => {
+  await loadPool()
+  await loadQuotes()
+})
+usePoll(loadPool, {
+  interval: 300_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => poolRefreshWindow.value,
+})
+// 现价只在 A 股交易时段 5s 轮询；午休/收盘后保留最后一次价格，不再请求。
+usePoll(loadQuotes, {
+  interval: 5000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
+})
 
 async function addToWatchlist(it: ZengZtItem) {
   await wl.toggle(it.code, it.name)

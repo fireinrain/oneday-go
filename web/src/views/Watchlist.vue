@@ -4,6 +4,7 @@ import { isBeijingText, isExcludedBeijingCode, BEIJING_EXCLUDED_MSG } from '../u
 import { useRoute, useRouter } from 'vue-router'
 import { api, type StockSearchHit, type WatchlistGroup, type WatchlistItem } from '../api'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 import { useDialog } from '../composables/useDialog'
 import { can } from '../auth'
 import KlineModal from '../components/KlineModal.vue'
@@ -504,7 +505,20 @@ async function removeFromGroup(gid: number, wid: number) {
 
 // 自选行情 5s 一轮（后端 @cached(ttl=5)）。预警判定已经搬到服务端，
 // 这里只负责把最新价格画到屏幕上，不再在浏览器里算触发。
-usePoll(loadQuotes, { interval: 5000, mode: 'interval' })
+// 仅在「自选观察」页签且 A 股交易时段轮询；切到集合竞价等页签或收盘后必须停，
+// 否则父组件不卸载，会在后台每 5s 打一次 /api/watchlist/quote。
+const { isOpen: cnMarketOpen } = useCnTradingSession()
+const quotePoll = usePoll(loadQuotes, {
+  interval: 5000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => tab.value === 'watchlist' && canWatchlistWrite.value && cnMarketOpen.value,
+})
+watch([tab, canWatchlistWrite], ([t, allowed]) => {
+  // 交易时段内切回自选页签由 usePoll 的响应式门控立即补拉；
+  // 非交易时段不会轮询，但切换页签时仍补拉一次最新快照。
+  if (t === 'watchlist' && allowed && !cnMarketOpen.value) void loadQuotes()
+})
 
 async function removeWatchlist(wid: number) {
   wlOpErr.value = ''

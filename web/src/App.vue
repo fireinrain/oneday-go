@@ -6,9 +6,8 @@ import AlertCenter from './components/AlertCenter.vue'
 import KlineSwitchHost from './components/KlineSwitchHost.vue'
 import ThemePicker from './components/ThemePicker.vue'
 import { startAlertEngine, stopAlertEngine } from './alerts/localAlerts'
-import { http } from './api'
 import { useDialog } from './composables/useDialog'
-import { cnDateKey, msUntilNextCnMidnight, readCachedTradingDay, writeCachedTradingDay } from './utils/tradingDay'
+import { useCnTradingSession } from './composables/useCnTradingSession'
 
 const route = useRoute()
 const router = useRouter()
@@ -166,27 +165,11 @@ function onFullscreenChange() {
 }
 
 const nowTime = ref('')
-const isTradingDay = ref<boolean | null>(null)
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
-// A股盘面状态：交易日 9:15-11:30/13:00-15:00=交易，11:30-13:00=午休，其余/非交易日=休市。
-// 依赖 nowTime 的秒级 tick，确保边界自动切换。
-const marketStatus = computed<'trading' | 'lunch' | 'closed' | null>(() => {
-  if (isTradingDay.value !== true) return isTradingDay.value === false ? 'closed' : null
-  void nowTime.value
-  const now = new Date()
-  const hm = now.getHours() * 100 + now.getMinutes()
-  if ((hm >= 915 && hm < 1130) || (hm >= 1300 && hm < 1500)) return 'trading'
-  if (hm >= 1130 && hm < 1300) return 'lunch'
-  return 'closed'
-})
-
-const marketStatusLabel = computed(() => {
-  if (marketStatus.value === 'trading') return '交易'
-  if (marketStatus.value === 'lunch') return '午休'
-  if (marketStatus.value === 'closed') return '休市'
-  return ''
-})
+// A股盘面状态由共享的交易日会话统一维护：交易日历来自 /api/trading-day，
+// 时段按东八区计算，页面与 App 使用同一份状态，避免各页面各自判断。
+const { marketStatus, statusLabel: marketStatusLabel } = useCnTradingSession()
 
 function updateClock() {
   const now = new Date()
@@ -198,79 +181,6 @@ function updateClock() {
   const s = String(now.getSeconds()).padStart(2, '0')
   nowTime.value = `${y}-${mo}-${d} ${h}:${m}:${s}`
 }
-
-// 交易日状态每天只请求一次：成功结果（含服务端日期）缓存在 localStorage，
-// 当天刷新/重开页面直接复用，等到东八区零点后再强制刷新。
-// 网络失败不写缓存，5 分钟后重试，避免一次失败让状态空一整天。
-const TRADING_RETRY_MS = 300_000
-let tradingTimer: ReturnType<typeof setTimeout> | null = null
-let tradingGeneration = 0
-
-function clearTradingTimer() {
-  if (tradingTimer) clearTimeout(tradingTimer)
-  tradingTimer = null
-}
-
-function scheduleTradingRefresh(delay: number, generation: number) {
-  clearTradingTimer()
-  tradingTimer = setTimeout(() => {
-    tradingTimer = null
-    if (generation !== tradingGeneration || !isAdmin.value) return
-    void refreshTradingDay(generation)
-  }, delay)
-}
-
-async function refreshTradingDay(generation: number) {
-  // 跨日或失败重试时先清掉上一轮状态，避免把昨天的「交易/休市」显示到今天。
-  isTradingDay.value = null
-  try {
-    const res = await http.get('/api/trading-day')
-    if (generation !== tradingGeneration || !isAdmin.value) return
-    const data = res.data
-    if (typeof data?.is_trading_day !== 'boolean') throw new Error('invalid trading-day payload')
-    isTradingDay.value = data.is_trading_day
-    const serverDate = typeof data?.date === 'string' && /^\d{8}$/.test(data.date)
-      ? data.date
-      : cnDateKey(new Date())
-    writeCachedTradingDay(localStorage, { date: serverDate, isTradingDay: data.is_trading_day })
-    scheduleTradingRefresh(msUntilNextCnMidnight(new Date()) + 1000, generation)
-  } catch {
-    if (generation !== tradingGeneration || !isAdmin.value) return
-    // 失败只做重试，不落缓存；最多睡到次日零点附近，避免越过自然日。
-    const delay = Math.min(TRADING_RETRY_MS, msUntilNextCnMidnight(new Date()) + 1000)
-    scheduleTradingRefresh(delay, generation)
-  }
-}
-
-function startTradingDayWatch() {
-  stopTradingDayWatch()
-  const generation = tradingGeneration
-  const cached = readCachedTradingDay(localStorage, cnDateKey(new Date()))
-  if (cached) {
-    isTradingDay.value = cached.isTradingDay
-    scheduleTradingRefresh(msUntilNextCnMidnight(new Date()) + 1000, generation)
-    return
-  }
-  void refreshTradingDay(generation)
-}
-
-function stopTradingDayWatch() {
-  tradingGeneration += 1
-  clearTradingTimer()
-}
-
-// 交易日历需登录才能访问：仅在已登录时检查/拉取，游客不发请求；退出登录立刻停止并清空角标。
-watch(
-  isAdmin,
-  (v) => {
-    if (v) startTradingDayWatch()
-    else {
-      stopTradingDayWatch()
-      isTradingDay.value = null
-    }
-  },
-  { immediate: true },
-)
 
 onMounted(() => {
   verify()
@@ -286,7 +196,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (clockTimer) { clearInterval(clockTimer); clockTimer = null }
-  stopTradingDayWatch()
   stopAlertEngine()
   document.removeEventListener('fullscreenchange', onFullscreenChange)
   window.removeEventListener('resize', checkMobile)

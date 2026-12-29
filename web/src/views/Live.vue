@@ -5,6 +5,8 @@ import KlineModal from '../components/KlineModal.vue'
 import EmChartModal from '../components/EmChartModal.vue'
 import EChart from '../components/EChart.vue'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
+import { isCnNight } from '../utils/marketSession'
 import { useWatchlistToggle } from '../composables/useWatchlistToggle'
 import {
   previewChange,
@@ -100,7 +102,7 @@ function saveChType(type: string, items: ChangeItem[]): void {
   writeChCache(store)
 }
 
-const status = ref<'open' | 'lunch' | 'closed'>('closed')
+const { isOpen: cnMarketOpen, marketStatus: cnMarketStatus } = useCnTradingSession()
 const updatedAt = ref('')
 
 // ---- 财联社电报 ----
@@ -140,8 +142,8 @@ const yzStatsErr = ref('')
 const emModal = ref<{ code: string; name: string } | null>(null)
 const klineModal = ref<{ code: string; name: string } | null>(null)
 
-const statusLabel = computed(() => (status.value === 'open' ? '盘中' : status.value === 'lunch' ? '午休' : '已收盘'))
-const statusClass = computed(() => status.value)
+const statusLabel = computed(() => (cnMarketStatus.value === 'trading' ? '盘中' : cnMarketStatus.value === 'lunch' ? '午休' : '已收盘'))
+const statusClass = computed(() => (cnMarketStatus.value === 'trading' ? 'open' : cnMarketStatus.value === 'lunch' ? 'lunch' : 'closed'))
 
 type ChSort = 'none' | 'desc' | 'asc'
 const chSort = ref<ChSort>('none')
@@ -166,7 +168,6 @@ async function refreshTelegraph(append = false) {
   tgLoading.value = true
   try {
     const r = await api.liveTelegraph(tgTab.value, append ? tgCursor.value ?? undefined : undefined)
-    status.value = r.n as any
     const data = r.items || []
     const mapped = data.map((it) => {
       const isNew = !tgFresh && !tgSeen.has(it.id)
@@ -199,7 +200,6 @@ async function refreshChanges() {
       chSeen.clear()
     }
     const r = await api.liveChanges(chType.value, 1000)
-    status.value = r.n as any
     const firstLoad = chItems.value.length === 0 && chSeen.size === 0
     const byKey = new Map<string, ChangeItem>()
     // 先铺底已有/缓存数据，再用本轮接口覆盖，保证 9:25~15:00 的历史不会被顶掉
@@ -221,7 +221,7 @@ async function refreshChanges() {
     // 一轮只念一条：异动 5s 一刷，连着念既听不清也会把自选预警盖掉。
     // 首屏、切类型后的首刷（firstLoad）不播——那不是「新推送」，是历史列表。
     // 播报调度（开关/优先级/文案前缀）统一在 localAlerts.speakChange 里。
-    if (fresh.length && status.value === 'open' && !document.hidden) {
+    if (fresh.length && cnMarketOpen.value && !document.hidden) {
       const it = fresh[0]
       const label = CHANGE_TYPES[chType.value] || r.type_name || '盘口异动'
       speakChange(it.name, `${label}，${fmtPct(it.pct, true)}，今日第 ${it.times} 次`)
@@ -241,7 +241,6 @@ async function refreshYesterday() {
   yzLoading.value = true
   try {
     const r = await api.liveYesterdayZt()
-    status.value = r.n as any
     if (yzMode.value === 'today') {
       yzDate.value = r.date
       yzItems.value = r.items || []
@@ -301,35 +300,31 @@ function pickSeriesPoint(idx: number) {
 
 async function refreshAll() {
   await Promise.allSettled([refreshTelegraph(), refreshChanges(), refreshYesterday()])
-  maybePoll()
 }
 
-// ---- 轮询管理（盘中 15s/5s/60s，收盘/隐藏自动停） ----
-// 三个周期不同的独立轮询，每个都交给 usePoll：页面隐藏自动停、
-// 恢复可见各自立刻补一次。原先这里是手写的 timers[] + 手写 visibilitychange，
-// 与其它页面的行为各写各的，容易出现「这个页面忘了停」。
-// immediate:false —— refreshAll() 已经在 onMounted 里把这三个都拉过一次，
-// 让 usePoll 再首拉会重复打一遍接口。这里只接管后续轮询。
-const pTelegraph = usePoll(refreshTelegraph, { interval: 15000, mode: 'interval', immediate: false })
-const pChanges = usePoll(refreshChanges, { interval: 5000, mode: 'interval', immediate: false })
-const pYesterday = usePoll(refreshYesterday, { interval: 60000, mode: 'interval', immediate: false })
-
-function stopPolling() {
-  pTelegraph.stop()
-  pChanges.stop()
-  pYesterday.stop()
-}
-
-function startPolling() {
-  pTelegraph.start()
-  pChanges.start()
-  pYesterday.start()
-}
-
-function maybePoll() {
-  if (status.value === 'closed') stopPolling()
-  else if (!pChanges.running.value) startPolling()
-}
+// ---- 轮询管理 ----
+// 三个数据源的更新规律不同，分别门控（页面隐藏时仍由 usePoll 统一停止）：
+// - 电报：盘后/夜间仍可能更新，交易时段 15s，其他白天 120s，23:00-07:00 停止；
+// - 盘口异动：纯 A 股实时数据，只在交易日 9:15-11:30 / 13:00-15:00 每 5s 轮询；
+// - 昨日涨停：日级数据，白天 5 分钟低频检查，夜间 30 分钟。
+// immediate:false —— refreshAll() 已在 onMounted 首拉一次，这里只接管后续轮询。
+const pTelegraph = usePoll(refreshTelegraph, {
+  interval: () => (cnMarketOpen.value ? 15_000 : 120_000),
+  mode: 'timeout',
+  immediate: false,
+  when: () => !isCnNight(new Date()),
+})
+const pChanges = usePoll(refreshChanges, {
+  interval: 5000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
+})
+const pYesterday = usePoll(refreshYesterday, {
+  interval: () => (isCnNight(new Date()) ? 1_800_000 : 300_000),
+  mode: 'timeout',
+  immediate: false,
+})
 
 async function switchTab(key: string) {
   if (key === tgTab.value) return
@@ -487,7 +482,7 @@ onMounted(async () => {
     chSeen.clear()
     for (const it of cached) chSeen.add(`${it.time}_${it.code}`)
   }
-  await refreshAll() // 里面已含 maybePoll()，不要再调一次
+  await refreshAll()
 })
 </script>
 

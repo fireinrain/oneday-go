@@ -31,7 +31,7 @@
 | 可转债观察 | `routers/cb_volume.py`, `cb_fetcher.py` | `modules/cbvolume` | Watchlist | 测试通过 | 2/2 端点；观察池、懒补全、手动 backfill、凌晨重扫均已迁移 |
 | 加密观察 | `crypto.py` | `modules/crypto` | Watchlist | 测试通过 | CoinLore + Gate.io；前端页签联调通过 |
 | 美股观察 | `routers/usmarket.py` | `modules/usmarket` | Watchlist | 测试通过 | 腾讯行情 312 只 + 4 指数；前端页签联调通过 |
-| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job）；历史验证改为收盘后 17:35 后台预计算持久化（D-046），`GET /validation` 只读缓存，`POST /validation/refresh` 异步重算 + `GET /validation/task/:tid` 查询 |
+| 集合竞价 | `routers/auction.py`, `auction.py`, `auction_logic.py` | `modules/auction` | Watchlist | 测试通过 | 5/5 端点：dates/snapshot(AQS v2)/history/validation/capture；自由流通市值与历史验证已迁移；09:26~09:29 自动采集已注册（auction Job）；历史验证改为收盘后 17:35 后台预计算持久化（D-046），`GET /validation` 只读缓存，`POST /validation/refresh` 异步重算 + `GET /validation/task/:tid` 查询；2026-12-29 起只处理最新验证快照日前 30 个自然日内有涨停记录的股票，快照流式读取（K-070） |
 | 模拟游戏 | `routers/game.py` | `modules/game` | Game | 测试通过 | 6/6 路由；随机选股与分时模式已迁移 |
 | 组合模拟 | `routers/portfolio.py` | `modules/portfolio` | Portfolio | 测试通过 | 8/8 端点；缺 K 时补 400 天或指定日；已按 D-034 落地公司行动账本：送转加股、配股扣款、现金分红入账，详情新增 `corporate_actions`/`dividend_income`，前端展示公司行动流水；复杂/历史边界见 K-052 |
 | 复盘日记 | `routers/diary.py` | `modules/diary` | Diary | 测试通过 | 10 个端点全部迁移；导入/导出含 md/txt 解析；整组路由校验 `diary:write`（未登录 401 / viewer 403），已补 bootstrap 全端点权限测试 |
@@ -45,6 +45,7 @@
 | Redis 缓存 | `cache.py` | `platform/cache` | — | 测试通过 | 熔断 + 降级 + single-flight；多数模块已接入 |
 | 前端工程骨架 | `web/vite-app` | `web/` | 全部 | 测试通过 | 原前端源码整体移植，构建通过，CSS/结构像素级一致 |
 | 前端公共交互 / 可访问性（新增） | —（新增能力） | `web/src/composables/useDialog.ts`、`web/src/composables/usePoll.ts`、`web/src/api/error.ts`、`web/src/utils/reportMarkdown.ts` | 全部弹窗与表单页面 | 测试通过 | `useDialog` 统一弹窗栈/Esc/Tab 焦点圈定/焦点归还；全部自定义弹窗与抽屉已接入；symbol-only 按钮补 `aria-label`、统一 `:focus-visible` 焦点环；`describeApiError` 对 5xx/危险内部信息做前端兜底；Vitest 3 文件 31 项通过（P2-6 / D-044）；真实浏览器键盘回归未做 |
+| 前端轮询治理（新增） | —（新增能力） | `web/src/composables/usePoll.ts`、`useCnTradingSession.ts`、`utils/marketSession.ts`、`alerts/localAlerts.ts` | 全部轮询页面 | 测试通过 | 2026-12-29 D-048：统一交易日历缓存与时段纯函数；`usePoll` 支持 `when` 响应式门控+轻量唤醒；A 股实时仅交易日 9:15-11:30/13:00-15:00，盘后数据首屏+手动/有限窗口低频，新闻热榜盘后降频夜间停，美股按纽约时段，加密 24h，任务进度仅 queued/running；本地预警 API 同样门控；Vitest 50 项 + build 通过；设计文档 `docs/architecture/frontend-polling.md`；美股节假日历未接入（K-075） |
 | 登录页 | 前端登录框 | `web/src/views/Login.vue` | Login | 测试通过 | 独立现代化登录首页；全站强制登录（后端中间件 + 路由门禁） |
 | 每日复盘页 | `views/Review.vue` | `web/src/views/Review.vue` | Review | 测试通过 | 原页面源码；Go 后端数据渲染正常，样式与 Python 版一致 |
 | 资金趋势页 | `views/FundFlow.vue` | `web/src/views/FundFlow.vue` | FundFlow | 待测试 | 浏览器渲染与接口取数通过；交互未逐项验证 |

@@ -18,10 +18,14 @@ import EmChartModal from '../components/EmChartModal.vue'
 import { can } from '../auth'
 import { usePalette } from '../theme'
 import { usePoll } from '../composables/usePoll'
+import { useCnTradingSession } from '../composables/useCnTradingSession'
 import { useLatest } from '../composables/useLatest'
 import { useDialog } from '../composables/useDialog'
+import { isCnNight } from '../utils/marketSession'
 import { marketTrendAlert, trendNoteOf, clearTrendNotes, type TrendPing } from '../alerts/localAlerts'
 import { curveSlope, slopeFalling, slopeStrength } from '../alerts/slope'
+
+const { isOpen: cnMarketOpen, tradingDay, marketStatus: cnMarketStatus } = useCnTradingSession()
 
 const c = usePalette()
 
@@ -333,26 +337,37 @@ watch(histDays, () => loadHistory())
 
 onMounted(() => {
   loadAll()
-  // 盘中每分钟刷新一次成交额排行，权重变动较少用较慢频率
-  usePoll(loadMarketAmount, { interval: 60000, mode: 'timeout' })
-  usePoll(loadCyb, { interval: 300000, mode: 'timeout' })
+  void loadRealtime()
+  void loadSentiment()
+})
+// 成交额排行/创业板指属于 A 股实时数据：只在本交易日交易时段轮询，
+// 首屏已由 loadAll 加载一次，immediate:false 避免重复请求。
+usePoll(loadMarketAmount, {
+  interval: 60_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
+})
+usePoll(loadCyb, {
+  interval: 300_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
 })
 
 const rt = ref<FFRealtime | null>(null)
 const rtErr = ref('')
 
-const rtStatus = computed(() => rt.value?.market_status ?? 'closed')
+const rtStatus = computed(() => {
+  if (cnMarketStatus.value === 'trading') return 'open'
+  if (cnMarketStatus.value === 'lunch') return 'lunch'
+  return 'closed'
+})
 const rtStatusLabel = computed(() => (rtStatus.value === 'open' ? '交易中' : rtStatus.value === 'lunch' ? '午休' : '已收盘'))
 const rtTime = computed(() => {
   const rows = rt.value?.rows || []
   return rows.length ? rows[rows.length - 1].time.replace('-', '/') : ''
 })
-
-function rtInterval() {
-  if (rtStatus.value === 'open') return 10000
-  if (rtStatus.value === 'lunch') return 30000
-  return 60000
-}
 
 async function loadRealtime() {
   try {
@@ -378,7 +393,7 @@ const fundTrendNote = computed(() => trendNoteOf('fund'))
 onBeforeUnmount(() => clearTrendNotes(FUND_TREND_LINES.map((l) => l.key)))
 
 function checkFundTrend() {
-  if (rtStatus.value !== 'open') return
+  if (!cnMarketOpen.value || rtStatus.value !== 'open') return
   const rows = rt.value?.rows || []
   if (rows.length < 4) return
   const times = rows.map((r) => r.time.slice(11, 16))
@@ -405,9 +420,14 @@ function checkFundTrend() {
   marketTrendAlert('fund', pings)
 }
 
-// 动态间隔（盘中快、收盘慢）必须用递归 setTimeout，setInterval 改不了周期；
-// usePoll 顺带把「页面隐藏停轮询」也做了。
-usePoll(loadRealtime, { interval: rtInterval, mode: 'timeout' })
+// 实时资金流只在 A 股交易时段 10s 轮询；午休、收盘后停止并保留最后快照。
+// 页面隐藏时的暂停/恢复由 usePoll 统一处理。
+usePoll(loadRealtime, {
+  interval: 10_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value,
+})
 
 // ---------------------------------------------------------------- 市场情绪指数
 // 数据源：AShareHub 公开页内嵌的 sent_idx（J 值日序列），后端抓取并缓存 10 分钟。
@@ -434,8 +454,14 @@ async function loadSentiment() {
   }
 }
 
-// 日序列一天才更新一次，慢轮询即可（页面恢复可见会立刻补一次）
-usePoll(loadSentiment, { interval: 600000, mode: 'timeout' })
+// 市场情绪日序列一天才更新一次：交易日白天 30 分钟低频检查一次，
+// 夜间及非交易日停止（页面打开时仍会先加载一次）。
+usePoll(loadSentiment, {
+  interval: 1_800_000,
+  mode: 'timeout',
+  immediate: false,
+  when: () => cnMarketOpen.value || (!isCnNight(new Date()) && !!tradingDay.value),
+})
 
 const sentPoints = computed<MarketSentimentPoint[]>(() => {
   const all = sent.value?.points || []
