@@ -70,8 +70,7 @@ docker run -p 8080:8080 -v "$PWD/data:/app/data" oneday-go
 |---|---|---|
 | `ci.yml` | push main / PR | 后端 `go vet`、`go test`、`go test -race`、覆盖率门禁（store ≥40%、写路由 handler ≥25%）；前端 Vitest 与构建 |
 | `db-matrix.yml` | push main / PR / 手动 | SQLite 全量测试 + PostgreSQL 16 / MySQL 8 数据库层与关键 store/auth 集成测试（`-p 1`） |
-| `release.yml` | tag `v*` / 手动 | 前端产物 + linux/darwin/windows（amd64/arm64）二进制并发布 Release |
-| `docker.yml` | tag `v*` / 手动 | 构建并推送 `ghcr.io/fireinrain/oneday-go` 等镜像 |
+| `docker.yml` | tag `v*` / 手动 | 构建并推送 `linux/amd64` 镜像到 `ghcr.io/fireinrain/oneday-go` 等仓库 |
 
 - 发布 tag 示例：`git tag v1.0.0 && git push origin v1.0.0`。
 - 镜像标签：分支名、语义化版本、`latest`（默认分支）。

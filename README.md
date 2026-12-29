@@ -195,8 +195,7 @@ npm run build                # vue-tsc -b + vite build
 |---|---|---|
 | `ci.yml` | push main / PR | 后端 vet/test/race + 覆盖率门禁（含 OpenAPI 契约与路由权限测试）；前端 Vitest 与构建 |
 | `db-matrix.yml` | push main / PR / 手动 | SQLite 全量测试 + PostgreSQL 16 / MySQL 8 数据库层与关键 store 集成测试（`-p 1` 串行） |
-| `release.yml` | tag `v*` / 手动 | 前端产物 + 5 个平台二进制 + GitHub Release |
-| `docker.yml` | tag `v*` / 手动 | 推送 `ghcr.io/fireinrain/oneday-go` 等镜像 |
+| `docker.yml` | tag `v*` / 手动 | 构建并推送 `linux/amd64` 镜像到 `ghcr.io/fireinrain/oneday-go` 等仓库 |
 
 ## 文档索引
 
