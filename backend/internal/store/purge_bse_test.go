@@ -43,8 +43,8 @@ func TestPurgeBeijingData(t *testing.T) {
 		}
 	}
 	seed := []string{
-		`INSERT INTO daily_kline VALUES ('600000','20260105',10,1),('830001','20260105',5,1),('920001','20260105',5,1)`,
-		`INSERT INTO stock_list VALUES ('600000','浦发银行','sh'),('830001','北交所样本','bj')`,
+		`INSERT INTO daily_kline VALUES ('600000','20260105',10,1),('830001','20260105',5,1),('920001','20260105',5,1),(' 830001 ','20260105',5,1),('830001.BJ','20260105',5,1),('000001.BJ','20260105',5,1),('BJ830001','20260105',5,1)`,
+		`INSERT INTO stock_list VALUES ('600000','浦发银行','sh'),('830001','北交所样本','bj'),('BJ830001','前缀样本','bj')`,
 		`INSERT INTO kline_year_stat VALUES ('2026',1,3,3,'x')`,
 		`INSERT INTO kline_year_code_cnt VALUES ('2026','600000',1),('2026','830001',1)`,
 		`INSERT INTO call_auction_snapshot VALUES ('20260105','600000',1,100,100),('20260105','830001',2,50,50)`,
@@ -73,9 +73,17 @@ func TestPurgeBeijingData(t *testing.T) {
 	}
 
 	st := New(db)
-	res, err := st.PurgeBeijingData(context.Background())
+	var stages []string
+	lastProgress := -1
+	res, err := st.PurgeBeijingDataWithProgress(context.Background(), func(stage string, percent int) {
+		stages = append(stages, stage)
+		lastProgress = percent
+	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(stages) == 0 || lastProgress != 100 {
+		t.Errorf("progress stages = %v, last = %d, want stages and 100", stages, lastProgress)
 	}
 	checkCount := func(table string, want int) {
 		t.Helper()
@@ -122,7 +130,46 @@ func TestPurgeBeijingData(t *testing.T) {
 	if yearRows != 1 {
 		t.Errorf("kline_year_stat rows = %d, want 1", yearRows)
 	}
-	if res.TotalDeleted <= 0 || res.Tables["daily_kline"] != 2 {
+	if res.TotalDeleted <= 0 || res.Tables["daily_kline"] != 6 {
 		t.Errorf("result = %+v", res)
+	}
+}
+
+func TestPurgeBeijingDataSkipsKlineRefreshWhenNoResidual(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	stmts := []string{
+		`CREATE TABLE daily_kline(code TEXT, date TEXT, close REAL, volume REAL)`,
+		`CREATE TABLE kline_year_stat(year TEXT, dates INT, codes INT, rows INT, refreshed_at TEXT)`,
+		`CREATE TABLE kline_year_code_cnt(year TEXT, code TEXT, cnt INT)`,
+		`INSERT INTO daily_kline VALUES ('600000','20260105',10,1)`,
+		`INSERT INTO kline_year_stat VALUES ('2026', 99, 99, 99, 'keep')`,
+		`INSERT INTO kline_year_code_cnt VALUES ('2026','600000',1)`,
+	}
+	for _, q := range stmts {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("prepare: %v", err)
+		}
+	}
+	res, err := New(db).PurgeBeijingData(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalDeleted != 0 {
+		t.Fatalf("total_deleted = %d, want 0", res.TotalDeleted)
+	}
+	refreshed, _ := res.Refreshed["kline_year_stat"].(map[string]any)
+	if refreshed == nil || refreshed["skipped"] != true {
+		t.Fatalf("kline_year_stat refresh = %#v, want skipped", res.Refreshed["kline_year_stat"])
+	}
+	var rows int
+	if err := db.QueryRow(`SELECT rows FROM kline_year_stat WHERE year='2026'`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 99 {
+		t.Fatalf("kline_year_stat was unexpectedly rebuilt, rows = %d", rows)
 	}
 }

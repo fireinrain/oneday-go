@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, type AdminBackfill, type BackupJobState, type DataStatus, type FetchJobState, type PurgeBeijingResult } from '../api'
+import { api, type AdminBackfill, type BackupJobState, type DataStatus, type FetchJobState, type PurgeBeijingTask } from '../api'
 import TradeDatePicker from '../components/TradeDatePicker.vue'
 import UserManage from '../components/UserManage.vue'
 import { can } from '../auth'
@@ -35,7 +35,14 @@ let disposed = false
 // 清理北交所：物理删除，不可恢复，仅超级管理员可见。
 const purgeBusy = ref(false)
 const purgeMsg = ref('')
-const purgeResult = ref<PurgeBeijingResult | null>(null)
+const purgeProgress = ref(0)
+const purgeStage = ref('')
+const purgeResult = ref<PurgeBeijingTask | null>(null)
+let purgePollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopPurgePoll() {
+  if (purgePollTimer) { clearInterval(purgePollTimer); purgePollTimer = null }
+}
 const purgeDetail = computed(() => {
   const r = purgeResult.value
   if (!r) return ''
@@ -175,24 +182,59 @@ async function purgeBeijingData() {
     '确认物理清理数据库中的北交所/北证/新三板股票及相关记录？\n\n' +
     '将删除北交所代码对应的日线、复权因子、行情池、热榜、异动、国家队、竞价、自选、组合持仓/交易/公司行动、游戏、跟踪、策略选股/表现、问财收藏/订阅/运行/入选，以及名称或问句含“北交所/北证/新三板”的记录；' +
     '并重算 K 线年度统计、竞价日统计和选股快照计数。\n\n' +
-    '此操作不可恢复，建议先点击「数据备份」。确认继续？',
+    '任务将在后台执行，页面轮询显示进度，此操作不可恢复，建议先点击「数据备份」。确认继续？',
   )
   if (!ok) return
   purgeBusy.value = true
   purgeMsg.value = ''
   purgeResult.value = null
+  purgeProgress.value = 0
+  purgeStage.value = '提交清理任务…'
+  stopPurgePoll()
   try {
     const r = await api.purgeBeijing()
-    purgeResult.value = r
-    const n = r.total_deleted ?? 0
-    purgeMsg.value = (n > 0
-      ? `已清理 ${n} 条北交所相关数据（涉及 ${Object.values(r.tables || {}).filter((v) => v > 0).length} 张表）`
-      : '未发现需要清理的北交所数据') + (r.warnings?.length ? `；警告：${r.warnings.join('；')}` : '')
-    await loadStatus()
+    if (disposed) return
+    const tid = r.task_id
+    const apply = (s: PurgeBeijingTask) => {
+      purgeProgress.value = s.progress ?? 0
+      purgeStage.value = s.stage || ''
+      if (!s.finished) return
+      stopPurgePoll()
+      purgeBusy.value = false
+      if (s.status === 'cancelled') {
+        purgeMsg.value = s.error || '清理任务已取消'
+        return
+      }
+      if (s.status === 'failed' || s.error) {
+        purgeMsg.value = `清理失败：${s.error || '请稍后重试'}`
+        return
+      }
+      purgeResult.value = s
+      const n = s.total_deleted ?? 0
+      purgeMsg.value = (n > 0
+        ? `已清理 ${n} 条北交所相关数据（涉及 ${Object.values(s.tables || {}).filter((v) => v > 0).length} 张表）`
+        : '未发现需要清理的北交所数据') + (s.warnings?.length ? `；警告：${s.warnings.join('；')}` : '')
+      loadStatus().catch(() => {})
+    }
+    const poll = async () => {
+      try {
+        const s = await api.purgeBeijingStatus(tid)
+        if (disposed) return
+        apply(s)
+      } catch (e: any) {
+        if (disposed) return
+        stopPurgePoll()
+        purgeBusy.value = false
+        purgeMsg.value = '进度查询失败：' + (e?.message || '请刷新页面确认状态')
+      }
+    }
+    await poll()
+    if (purgeBusy.value && !disposed) {
+      purgePollTimer = setInterval(poll, 1500)
+    }
   } catch (e: any) {
-    purgeMsg.value = '清理失败：' + (e?.message || '请稍后重试')
-  } finally {
     purgeBusy.value = false
+    purgeMsg.value = '清理启动失败：' + (e?.message || '请稍后重试')
   }
 }
 
@@ -459,6 +501,7 @@ onUnmounted(() => {
   stopBfPoll()
   stopDailyPoll()
   stopBackupPoll()
+  stopPurgePoll()
 })
 
 function stopPoll() {
@@ -770,6 +813,12 @@ const dbSizeNote = computed(() => {
       </div>
 
       <div v-if="backupMsg" :class="backupMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">{{ backupMsg }}</div>
+      <div v-if="purgeBusy" class="mt12" style="font-size:12px; margin-bottom:8px">
+        <div class="progress" style="height:6px; border-radius:3px; background:var(--muted-bg,#eee); overflow:hidden">
+          <div class="progress-bar" :style="{ width: purgeProgress + '%', background: 'var(--accent,#4a90d9)' }" />
+        </div>
+        <div class="muted" style="margin-top:4px">{{ purgeStage || '清理中…' }} · {{ purgeProgress }}%</div>
+      </div>
       <div v-if="purgeMsg" :class="purgeMsg.includes('失败') ? 'up' : 'accent'" style="font-size:12px; margin-bottom:8px">
         {{ purgeMsg }}
         <span v-if="purgeDetail" class="muted">（{{ purgeDetail }}）</span>

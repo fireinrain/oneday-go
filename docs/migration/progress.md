@@ -8,6 +8,24 @@
 > 编号说明：2026-12-28 全局审查后的轮次编号从「第一百三十七轮」重新起算，
 > 与历史归档中的部分轮次（如 12-25 第 151、12-21 第 137–139）存在重号；引用时请带日期。
 
+## 2026-12-29（第一百五十四轮：北交所数据清理异步化与查询优化）
+
+### 背景
+
+线上点击「清理北交所」后网页超时：原接口同步执行，`daily_kline` 的 `TRIM(code) LIKE ...` 删除约 29 秒，随后 `RefreshKlineYearStat` 两次千万行全表聚合约 43 秒，合计超过前端 65 秒与后端 60 秒写超时。
+
+### 实现摘要
+
+- Store：新增 `PurgeBeijingDataWithProgress(ctx, progress)`，保留 `PurgeBeijingData(ctx)` 兼容包装；删除代码列改为索引友好的原始前缀范围条件（`4/8/92`、`BJ/BSE`），与名称/问句文本条件拆分执行；20 万行以内小表追加脏数据兜底扫描；仅当删除过 `daily_kline` 或年度汇总仍残留北交所代码时才重算年度统计；`RefreshKlineYearStat` 改为一次 `(year, code)` 聚合 + 日期索引枚举交易日，减少一次全表聚合；进度回调覆盖扫描/清理/提交/重算各阶段。
+- dataadmin：新增 `PurgeManager` 后台任务管理器（同一时间单任务、root Context 生命周期、Shutdown 等待、60 分钟保留、失败文案脱敏、完成后失效 `api:` 缓存）；`POST /api/data/purge-beijing` 改为启动任务并返回 `task_id`；新增 `GET /api/data/purge-beijing/:task_id` 查询进度；权限仍为 `user:manage`（仅超级管理员）。
+- 前端：`DataManage.vue` 点击清理后改为轮询任务状态并展示进度条与当前阶段，完成后展示清理条数/表分布/告警并刷新状态；`api` 增加 `purgeBeijingStatus` 与 `PurgeBeijingTask` 类型；页面卸载时清理轮询定时器。
+- 测试与文档：补充 Store 清理（含前缀/后缀/空白脏数据、进度回调、无删除跳过年度重算）与异步管理器单测；同步 `beijing-exchange-exclusion.md`、`decisions.md`、`known-issues.md`、`feature-matrix.md`、`data-lineage.md` 和 OpenAPI 契约。
+
+### 验证
+
+- 本地 1.8GB / 1024 万行数据库副本实测：清理接口 SQL 阶段约 3.2 秒（原约 72 秒）；需要重算年度统计时约 32 秒，但已由后台任务执行并上报阶段，不再占用 HTTP 请求；清理后全库代码/文本关键词检查无北交所残留。
+- `go test ./internal/store ./internal/modules/dataadmin ./internal/bootstrap ./internal/transport/http` 通过；前端 `npx vue-tsc --noEmit` 通过。
+
 ## 2026-12-28（第一百五十三轮：trading-day 按日缓存）
 
 ### 改动

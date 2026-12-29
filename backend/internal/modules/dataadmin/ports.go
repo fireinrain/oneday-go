@@ -32,4 +32,5 @@ type Store interface {
 	TradingDaysBetween(ctx context.Context, start string, end string) ([]string, error)
 	UpdateLimitUpReasons(ctx context.Context, date string, reasons map[string]string) (int, error)
 	PurgeBeijingData(ctx context.Context) (*store.PurgeBeijingResult, error)
+	PurgeBeijingDataWithProgress(ctx context.Context, progress store.PurgeProgressFunc) (*store.PurgeBeijingResult, error)
 }

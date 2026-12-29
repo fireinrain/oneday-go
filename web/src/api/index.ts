@@ -1483,6 +1483,18 @@ export interface PurgeBeijingResult {
   warnings?: string[]
 }
 
+/** 北交所数据清理后台任务状态。 */
+export interface PurgeBeijingTask extends PurgeBeijingResult {
+  task_id: string
+  status: 'running' | 'done' | 'failed' | 'cancelled'
+  progress: number
+  stage: string
+  finished: boolean
+  error: string | null
+  created?: string
+  finished_at?: string | null
+}
+
 export interface HotRankRow {
   rank: number | null
   code: string
@@ -1794,7 +1806,10 @@ export const api = {  health: () => http.get('/api/health').then((r) => r.data),
   kline: (code: string, start?: string, end?: string, adjust: KlineAdjust = 'qfq') =>
     http.get(`/api/stock/${code}/kline`, { params: { start, end, adjust } }).then((r) => r.data as KlineResp),
   dataStatus: () => http.get('/api/data/status').then((r) => r.data as DataStatus),
-  purgeBeijing: () => http.post('/api/data/purge-beijing', undefined, { timeout: LONG_REQUEST_TIMEOUT }).then((r) => r.data as PurgeBeijingResult),
+  purgeBeijing: () =>
+    http.post('/api/data/purge-beijing').then((r) => r.data as { task_id: string; status: string; message?: string }),
+  purgeBeijingStatus: (tid: string) =>
+    http.get(`/api/data/purge-beijing/${tid}`).then((r) => r.data as PurgeBeijingTask),
   fetchJobStart: (start: string, end: string) =>
     http.post('/api/data/fetch', { start, end }).then((r) => r.data as { job_id: string | null; requested: number; finished: boolean }),
   fetchJobPoll: (jid: string) =>

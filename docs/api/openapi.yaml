@@ -2473,6 +2473,66 @@ paths:
             tags:
                 - data
             x-required-permission: user:manage
+    /api/data/purge-beijing/{task_id}:
+        get:
+            description: 认证：需要登录且具备权限点 user:manage。
+            operationId: get_api_data_purge_beijing_task_id
+            parameters:
+                - in: path
+                  name: task_id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/Envelope'
+                    description: 成功（统一信封 {code:0, message, data}）
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数错误或请求体格式错误
+                "401":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 未登录或会话失效
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 权限不足
+                "422":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 参数校验失败
+                "429":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 请求过于频繁或任务队列已满
+                "503":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorEnvelope'
+                    description: 依赖不可用或服务正在关闭
+            security:
+                - cookieAuth: []
+                - bearerAuth: []
+            summary: GET /api/data/purge-beijing/:task_id
+            tags:
+                - data
+            x-required-permission: user:manage
     /api/data/status:
         get:
             description: 认证：需要登录且具备权限点 data:read。

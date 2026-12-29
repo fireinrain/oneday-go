@@ -3,11 +3,15 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
 )
+
+// PurgeProgressFunc 接收清理阶段名称和大致进度（0~100）。
+type PurgeProgressFunc func(stage string, percent int)
 
 // PurgeBeijingResult 是物理清理北交所/北证/新三板数据的执行结果。
 type PurgeBeijingResult struct {
@@ -25,13 +29,29 @@ type PurgeBeijingResult struct {
 //   - 可转债池中正股 stock_code 为北交所的行（不删除可转债自身 code）；
 //   - 股票/板块名称、问财问句等文本含“北交所/北证/新三板/北京证券交易所”的行；
 //   - 依赖父表的孤立子行（K 线跟踪、游戏、自选分组、问财订阅运行/入选等）；
-//   - 清理后重算 K 线年度统计、集合竞价日统计和选股快照计数。
+//   - 清理后按需重算 K 线年度统计，并重算集合竞价日统计和选股快照计数。
 //
 // 不处理用户私有内容（users/diary/portfolio 名称/watchlist_group 名称），也不解析
 // backtest_runs 等 JSON 文本块；清理过程在单事务内完成，聚合重算在提交后执行。
 func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, error) {
+	return s.PurgeBeijingDataWithProgress(ctx, nil)
+}
+
+// PurgeBeijingDataWithProgress 与 PurgeBeijingData 相同，但会汇报阶段进度，
+// 供异步清理任务前端轮询展示。删除条件优先使用索引友好的前缀范围，
+// 避免对 daily_kline 等千万行大表做 TRIM/UPPER 导致的整表扫描。
+func (s *Store) PurgeBeijingDataWithProgress(ctx context.Context, progress PurgeProgressFunc) (*PurgeBeijingResult, error) {
+	report := func(stage string, percent int) {
+		if progress != nil {
+			progress(stage, percent)
+		}
+	}
+	report("扫描数据库结构", 5)
 	tables, err := s.inspectTables(ctx)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -63,6 +83,7 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 		return nil
 	}
 
+	report("清理关联子表", 10)
 	// 1. 先删依赖父表的子行，避免外键约束和孤儿记录。
 	if tables.hasTable("game_session") && tables.hasColumns("game_session", "id", "code") {
 		parent := `SELECT id FROM ` + s.Dialect().QuoteIdent("game_session") + ` WHERE ` + s.codeCond("code")
@@ -131,7 +152,7 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 		}
 	}
 
-	// 2. 通用按表清理：代码列与名称/问句等文本列。
+	// 2. 通用按表清理：代码列快速前缀范围优先，再清理名称/问句文本。
 	skipTables := map[string]bool{
 		"schema_migrations": true, "meta": true, "users": true, "auth_session": true,
 		"diary": true, "portfolio": true, "watchlist_group": true, "trade_calendar": true,
@@ -143,53 +164,94 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 		"sector_fund_flow": true, "sector_fund_flow_cls": true, "cls_industry_board_snapshot": true,
 	}
 	// cb_volume_pool.code 是可转债代码，只按正股 stock_code/stock_name 清理。
-
+	// 大表只做索引友好的快速代码清理和文本清理；小表额外做 TRIM/大小写/后缀的脏数据兜底扫描。
 	names := make([]string, 0, len(tables))
 	for name := range tables {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, table := range names {
+	totalTables := len(names)
+	for idx, table := range names {
 		if skipTables[table] || strings.HasPrefix(table, "sqlite_") {
 			continue
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		report("清理数据表："+table, 12+idx*48/maxInt(1, totalTables))
 		cols := tables[table]
-		var conds []string
+		var codeCols, textCols []string
 		if table == "cb_volume_pool" {
-			if cols["stock_code"] {
-				conds = append(conds, s.codeCond("stock_code"))
-			}
-			if cols["stock_name"] {
-				conds = append(conds, s.textCond("stock_name"))
-			}
-			if cols["name"] {
-				conds = append(conds, s.textCond("name"))
-			}
+			codeCols = []string{"stock_code"}
+			textCols = []string{"stock_name", "name"}
 		} else {
-			codeCols := []string{"code", "ts_code", "stock_code"}
+			codeCols = []string{"code", "ts_code", "stock_code"}
 			if sectorCodeTables[table] {
 				codeCols = []string{"leader_code"}
 			}
-			for _, col := range codeCols {
-				if cols[col] {
-					conds = append(conds, s.codeCond(col))
-				}
-			}
-			for _, col := range []string{"name", "question", "stock_name"} {
-				if cols[col] {
-					conds = append(conds, s.textCond(col))
-				}
+			textCols = []string{"name", "question", "stock_name"}
+		}
+
+		var fastConds []string
+		for _, col := range codeCols {
+			if cols[col] {
+				fastConds = append(fastConds, s.codeCondFast(col))
 			}
 		}
-		if len(conds) == 0 {
+		if len(fastConds) > 0 {
+			if err := exec(table, strings.Join(fastConds, " OR ")); err != nil {
+				return nil, err
+			}
+		}
+
+		var textConds []string
+		for _, col := range textCols {
+			if cols[col] {
+				textConds = append(textConds, s.textCond(col))
+			}
+		}
+		if len(textConds) > 0 {
+			if err := exec(table, strings.Join(textConds, " OR ")); err != nil {
+				return nil, err
+			}
+		}
+		if len(fastConds) == 0 && len(textConds) == 0 {
 			continue
 		}
-		if err := exec(table, strings.Join(conds, " OR ")); err != nil {
-			return nil, err
+
+		// 小表再做一次完整的脏数据兜底（前后空白、后缀 .BJ/.BSE、大小写 BJ/BSE 前缀等）。
+		// 大表（如千万行 daily_kline）跳过这一步，因为其标准 6 位代码和带交易所后缀的代码
+		// 已被上面的前缀范围覆盖，避免再次触发整表扫描。
+		small, err := s.tableRowCountAtMost(ctx, tx, table, 200000)
+		if err != nil {
+			return nil, fmt.Errorf("检查表 %s 行数失败: %w", table, err)
+		}
+		if !small {
+			continue
+		}
+		var dirtyConds []string
+		for _, col := range codeCols {
+			if cols[col] {
+				dirtyConds = append(dirtyConds, s.codeCond(col))
+			}
+		}
+		for _, col := range textCols {
+			if cols[col] {
+				dirtyConds = append(dirtyConds, s.textCond(col))
+			}
+		}
+		if len(dirtyConds) > 0 {
+			if err := exec(table, strings.Join(dirtyConds, " OR ")); err != nil {
+				return nil, err
+			}
 		}
 	}
 
+	report("提交删除事务", 62)
 	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
@@ -197,16 +259,37 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 	warn := func(format string, args ...any) {
 		res.Warnings = append(res.Warnings, fmt.Sprintf(format, args...))
 	}
+
+	// K 线年度统计只在本次确实删除了 daily_kline 行，或汇总表里还残留北交所代码时才重算。
+	// 这样反复点击清理时，不会每次都重新扫描千万行日线。
 	if tables.hasTable("kline_year_stat") && tables.hasTable("kline_year_code_cnt") && tables.hasTable("daily_kline") {
-		years, codeYears, err := s.RefreshKlineYearStat(ctx)
-		if err != nil {
-			slog.Default().Error("清理北交所后重算 K 线年度统计失败", "error", err)
-			warn("重算 K 线年度统计失败，请稍后重试")
+		needRefresh := res.Tables["daily_kline"] > 0
+		if !needRefresh {
+			var dirty bool
+			dirty, err = s.klineYearCodeHasExcluded(ctx)
+			if err != nil {
+				slog.Default().Warn("检查 K 线年度统计北交所残留失败，将执行重算", "error", err)
+				needRefresh = true
+			} else {
+				needRefresh = dirty
+			}
+		}
+		if !needRefresh {
+			res.Refreshed["kline_year_stat"] = map[string]any{"skipped": true}
 		} else {
-			res.Refreshed["kline_year_stat"] = map[string]int{"years": years, "code_years": codeYears}
+			report("重算 K 线年度统计", 70)
+			years, codeYears, rerr := s.RefreshKlineYearStat(ctx)
+			if rerr != nil {
+				slog.Default().Error("清理北交所后重算 K 线年度统计失败", "error", rerr)
+				warn("重算 K 线年度统计失败，请稍后重试")
+			} else {
+				res.Refreshed["kline_year_stat"] = map[string]int{"years": years, "code_years": codeYears}
+			}
+			report("K 线年度统计完成", 90)
 		}
 	}
 	if tables.hasTable("call_auction_snapshot") && tables.hasTable("call_auction_daily_stat") {
+		report("重算竞价日统计", 92)
 		q := s.Dialect().QuoteIdent
 		rebuild := func() (int, error) {
 			if _, err := s.db.ExecContext(ctx, `DELETE FROM `+q("call_auction_daily_stat")); err != nil {
@@ -239,6 +322,7 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 	}
 	if tables.hasTable("pick_perf_snapshot") && tables.hasColumns("pick_perf_snapshot", "signal_date", "strategy", "signal_count", "tradeable_count") &&
 		tables.hasColumns("strategy_pick_perf", "signal_date", "strategy", "tradeable") {
+		report("重算选股快照计数", 96)
 		q := `UPDATE ` + s.Dialect().QuoteIdent("pick_perf_snapshot") + ` SET ` +
 			s.Dialect().QuoteIdent("signal_count") + ` = (SELECT COUNT(*) FROM ` + s.Dialect().QuoteIdent("strategy_pick_perf") + ` p WHERE p.signal_date = pick_perf_snapshot.signal_date AND p.strategy = pick_perf_snapshot.strategy), ` +
 			s.Dialect().QuoteIdent("tradeable_count") + ` = (SELECT COUNT(*) FROM ` + s.Dialect().QuoteIdent("strategy_pick_perf") + ` p WHERE p.signal_date = pick_perf_snapshot.signal_date AND p.strategy = pick_perf_snapshot.strategy AND p.tradeable = 1)`
@@ -250,7 +334,33 @@ func (s *Store) PurgeBeijingData(ctx context.Context) (*PurgeBeijingResult, erro
 		}
 	}
 
+	report("清理完成", 100)
 	return res, nil
+}
+
+// tableRowCountAtMost 判断表行数是否不超过 limit；大表最多读取 limit+1 行即停止。
+func (s *Store) tableRowCountAtMost(ctx context.Context, tx *sql.Tx, table string, limit int) (bool, error) {
+	var n int64
+	q := `SELECT COUNT(*) FROM (SELECT 1 FROM ` + s.Dialect().QuoteIdent(table) + ` LIMIT ?) AS x`
+	if err := tx.QueryRowContext(ctx, q, limit+1).Scan(&n); err != nil {
+		return false, err
+	}
+	return n <= int64(limit), nil
+}
+
+// klineYearCodeHasExcluded 检查按年票汇总表是否还残留北交所代码。
+func (s *Store) klineYearCodeHasExcluded(ctx context.Context) (bool, error) {
+	var one int
+	q := `SELECT 1 FROM ` + s.Dialect().QuoteIdent("kline_year_code_cnt") +
+		` WHERE NOT (` + notExcludedSQL("code") + `) LIMIT 1`
+	err := s.db.QueryRowContext(ctx, q).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // tableColumns 是表名 → 列名集合的映射。
@@ -371,7 +481,17 @@ func (s *Store) inspectTables(ctx context.Context) (tableColumns, error) {
 	return out, nil
 }
 
-// codeCond 返回判定股票代码属于北交所/北证/新三板的 SQL 条件。
+// codeCondFast 返回索引友好的北交所代码条件：直接对原始列做前缀范围比较，
+// 不套 TRIM/UPPER、不使用前导模糊 LIKE，便于 SQLite 主键/索引走范围扫描。
+func (s *Store) codeCondFast(col string) string {
+	q := s.Dialect().QuoteIdent(col)
+	return `((` + q + ` >= '4' AND ` + q + ` < '5') OR (` + q + ` >= '8' AND ` + q + ` < '9')` +
+		` OR (` + q + ` >= '92' AND ` + q + ` < '93')` +
+		` OR (` + q + ` >= 'BJ' AND ` + q + ` < 'BK') OR (` + q + ` >= 'BSE' AND ` + q + ` < 'BSF')` +
+		` OR (` + q + ` >= 'bj' AND ` + q + ` < 'bk') OR (` + q + ` >= 'bse' AND ` + q + ` < 'bsf'))`
+}
+
+// codeCond 返回判定股票代码属于北交所/北证/新三板的 SQL 条件（兼容脏数据，供小表兜底）。
 func (s *Store) codeCond(col string) string {
 	c := `TRIM(` + s.Dialect().QuoteIdent(col) + `)`
 	u := `UPPER(` + c + `)`
@@ -385,4 +505,11 @@ func (s *Store) codeCond(col string) string {
 func (s *Store) textCond(col string) string {
 	c := `TRIM(` + s.Dialect().QuoteIdent(col) + `)`
 	return `(` + c + ` LIKE '%北交所%' OR ` + c + ` LIKE '%北证%' OR ` + c + ` LIKE '%新三板%' OR ` + c + ` LIKE '%北京证券交易所%')`
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }

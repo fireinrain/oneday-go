@@ -17,11 +17,12 @@ type Handler struct {
 	svc       *dataadmin.Service
 	backups   *dataadmin.BackupManager
 	klineJobs *dataadmin.KlineJobManager
+	purges    *dataadmin.PurgeManager
 }
 
-// NewHandler 创建处理器；backups / klineJobs 可为 nil（对应端点返回 503）。
-func NewHandler(svc *dataadmin.Service, backups *dataadmin.BackupManager, klineJobs *dataadmin.KlineJobManager) *Handler {
-	return &Handler{svc: svc, backups: backups, klineJobs: klineJobs}
+// NewHandler 创建处理器；backups / klineJobs / purges 可为 nil（对应端点返回 503）。
+func NewHandler(svc *dataadmin.Service, backups *dataadmin.BackupManager, klineJobs *dataadmin.KlineJobManager, purges *dataadmin.PurgeManager) *Handler {
+	return &Handler{svc: svc, backups: backups, klineJobs: klineJobs, purges: purges}
 }
 
 // Status 处理 GET /api/data/status。
@@ -206,12 +207,26 @@ func (h *Handler) Today(c *echo.Context) error {
 	return httpx.Success(c, res)
 }
 
-// PurgeBeijing 处理 POST /api/data/purge-beijing：物理清理北交所/北证/新三板数据。
+// PurgeBeijing 处理 POST /api/data/purge-beijing：启动北交所/北证/新三板数据清理后台任务。
 // 仅超级管理员可调用（与数据备份同组 adminMW），不可恢复，前端需二次确认。
 func (h *Handler) PurgeBeijing(c *echo.Context) error {
-	res, err := h.svc.PurgeBeijing(c.Request().Context())
-	if err != nil {
-		return err
+	if h.purges == nil {
+		return apperr.Unavailable("北交所数据清理功能未配置")
 	}
-	return httpx.Success(c, res)
+	return httpx.Success(c, h.purges.Start())
+}
+
+// PurgeBeijingStatus 处理 GET /api/data/purge-beijing/:task_id：查询清理任务进度。
+func (h *Handler) PurgeBeijingStatus(c *echo.Context) error {
+	if h.purges == nil {
+		return apperr.Unavailable("北交所数据清理功能未配置")
+	}
+	st, err := h.purges.Get(c.Param("task_id"))
+	if errors.Is(err, dataadmin.ErrPurgeNotFound) {
+		return apperr.NotFound("task not found or expired")
+	}
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	return httpx.Success(c, st)
 }

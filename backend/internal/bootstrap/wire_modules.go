@@ -570,13 +570,15 @@ func wireModules(in *infra) *moduleWiring {
 			WithPoolFetcher(poolFetch).SetRootContext(in.root)
 		backupMgr := dataadmin.NewBackupManager(in.db, in.store.DatabasePath()).
 			SetDialect(in.store.Dialect()).SetRootContext(in.root)
-		in.backgrounds = append(in.backgrounds, klineMgr, backupMgr)
+		purgeMgr := dataadmin.NewPurgeManager(in.store).WithCache(in.cache).SetRootContext(in.root)
+		in.backgrounds = append(in.backgrounds, klineMgr, backupMgr, purgeMgr)
 		w.mount(func(api *echo.Group) {
 			dataadminh.Register(api,
-				dataadminh.NewHandler(dataadmin.NewService(in.store).WithCache(in.cache).WithPoolFetcher(poolFetch).
-					WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons),
+				dataadminh.NewHandler(dataadmin.NewService(in.store).WithPoolFetcher(poolFetch).
+					WithSnapshotSource(snapshotSource).WithUpReasonSource(clsSource.UpReasons).WithCache(in.cache),
 					backupMgr,
-					klineMgr),
+					klineMgr,
+					purgeMgr),
 				dataReadMW, dataTaskMW, superMW)
 		})
 

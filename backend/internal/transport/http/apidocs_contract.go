@@ -28,7 +28,7 @@ func routeAccessFor(method, path string) routeAccess {
 	case strings.HasPrefix(path, "/api/users"):
 		return routeAccess{Permission: "user:manage"}
 	case strings.HasPrefix(path, "/api/data/backup"),
-		path == "/api/data/purge-beijing":
+		strings.HasPrefix(path, "/api/data/purge-beijing"):
 		return routeAccess{Permission: "user:manage"}
 	case strings.HasPrefix(path, "/api/data/"):
 		if method == "GET" {

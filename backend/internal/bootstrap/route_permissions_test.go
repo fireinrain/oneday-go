@@ -82,6 +82,7 @@ func TestWriteRoutePermissionMatrix(t *testing.T) {
 		{http.MethodPost, "/api/data/backup", auth.PermUserManage},
 		{http.MethodPost, "/api/data/backup/task-1/cancel", auth.PermUserManage},
 		{http.MethodPost, "/api/data/purge-beijing", auth.PermUserManage},
+		{http.MethodGet, "/api/data/purge-beijing/task-1", auth.PermUserManage},
 		{http.MethodPost, "/api/admin/backfill", auth.PermDataWrite},
 		{http.MethodPost, "/api/admin/backfill/delete", auth.PermDataWrite},
 		{http.MethodPost, "/api/admin/backfill/rebuild-coverage", auth.PermDataWrite},
