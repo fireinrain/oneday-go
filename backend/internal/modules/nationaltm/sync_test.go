@@ -44,7 +44,9 @@ func TestSyncAllAndIncremental(t *testing.T) {
 			return bars, nil
 		}).
 		WithSpotFetcher(func(context.Context, []string) (map[string]SpotQuote, error) {
-			return map[string]SpotQuote{"600000": {Price: fp(12), TotalMV: fp(1e10)}}, nil
+			return map[string]SpotQuote{"600000": {
+				Price: fp(12), TotalMV: fp(1e10), PE: fp(23.01), PB: fp(6.97),
+			}}, nil
 		})
 	svc.now = func() time.Time { return time.Date(2026, 6, 1, 12, 0, 0, 0, timeutil.CN) }
 
@@ -88,6 +90,13 @@ func TestSyncAllAndIncremental(t *testing.T) {
 	}
 	if n := count(`SELECT COUNT(*) FROM nt_stock_fundamentals`); n != 1 {
 		t.Fatalf("fundamentals = %d", n)
+	}
+	var peTTM, pb *float64
+	if err := db.QueryRow(`SELECT pe_ttm, pb FROM nt_stock_fundamentals WHERE ts_code='600000'`).Scan(&peTTM, &pb); err != nil {
+		t.Fatal(err)
+	}
+	if peTTM == nil || *peTTM != 23.01 || pb == nil || *pb != 6.97 {
+		t.Fatalf("基本面 PE/PB = %v/%v, want 23.01/6.97", peTTM, pb)
 	}
 	if n := count(`SELECT COUNT(*) FROM nt_positions_analysis`); n == 0 {
 		t.Fatal("分析结果为空")

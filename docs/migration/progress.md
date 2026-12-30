@@ -575,7 +575,7 @@ cd web && npm run build              vue-tsc + vite build 通过
 - 历史验证默认结果只在有涨停股票池时才有数据；`SnapshotsTotal` 为过滤后的快照行数。
 - 日更失败阈值容忍少量停牌/退市代码失败；达到阈值才让日更步骤失败以便重试。
 - 生产环境是否 OOM 尚未通过服务器 `docker inspect OOMKilled` / `dmesg` 验证；本次为代码侧内存与超时风险修复。
-- 未执行 commit / push。
+- 已提交 `a544c99`；未部署。
 
 
 ## 2026-12-29（前端全站轮询治理：按数据类型与交易日历门控）
@@ -607,4 +607,26 @@ cd web && npm run build              vue-tsc + vite build 通过
 - 未接入美股交易所节假日历：美股页面在纽约工作日时段遇美国法定节假日仍会轮询；其余 A 股页面使用交易日历。
 - 后端 `/api/trading-day` 对未收录年份按工作日近似（既有行为）。
 - 真实浏览器跨 9:15/11:30/13:00/15:00/18:00/23:00 长时间挂机验收尚未执行。
-- 未执行 commit / push / 部署。
+- 已提交 `6b4595a`（`v1.0.5`）；未部署。
+
+
+## 2026-12-30（K-027 修订：国家队基本面补齐 PE(TTM)/PB）
+
+### 已完成
+
+- 复核腾讯 `qt.gtimg.cn` 快照字段：字段 39 为 PE(TTM)，字段 46 为 PB；此前 K-027“腾讯快照不提供 PE/PB”的判断不准确，仅 ROE 等财务指标不在实时快照中。
+- `marketdata/tencent.Snapshot` 增加 `PE`/`PB`，`Snapshots` 解析字段 39/46，缺失或非法值保持 nil。
+- `bootstrap/wire_modules.go` 的 `ntQuotes` 将 `snap.PE`/`snap.PB` 传入 `nationaltm.SpotQuote`。
+- `nationaltm.syncFundamentals` 写入 `pe_ttm`/`pb`；不再把 PE(TTM) 同时写入 `pe_dyn`，避免字段语义失真。
+- 补测试：腾讯快照 PE/PB 解析、缺失为 nil；`SyncAll` 将 PE/PB 落库可查询。
+- 文档：更新 `known-issues.md` K-027（部分解决）、D-049、`data-lineage.md`、`marketdata-capabilities.md`。
+
+### 验证
+
+- `gofmt -l` 无输出；`go test ./internal/platform/marketdata/tencent ./internal/modules/nationaltm` 通过。
+
+### 边界
+
+- ROE、股息率、营收增长、净利增长、毛利率、净利率仍需接入财务指标源；腾讯实时快照不提供。
+- `pe_dyn` 暂为空，等待动态 PE 数据源。
+- 随 `v1.0.6` 提交发布；未部署。

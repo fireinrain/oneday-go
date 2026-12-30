@@ -24,8 +24,8 @@ type SpotQuote struct {
 	Price   *float64
 	TotalMV *float64
 	FloatMV *float64
-	PE      *float64
-	PB      *float64
+	PE      *float64 // PE(TTM)
+	PB      *float64 // PB
 }
 
 // SpotFetcher 批量获取行情。
@@ -192,7 +192,7 @@ func (s *Service) syncFundamentals(ctx context.Context, codes []string) (int, er
 		}
 		rows = append(rows, map[string]any{
 			"ts_code": code, "curr_price": q.Price, "total_mv": totalMV,
-			"pe_ttm": q.PE, "pe_dyn": q.PE, "pb": q.PB, "update_date": today,
+			"pe_ttm": q.PE, "pb": q.PB, "update_date": today,
 		})
 	}
 	if len(rows) == 0 {

@@ -206,13 +206,16 @@ type Snapshot struct {
 	Turnover  *float64 // %
 	FloatMV   *float64 // 元
 	TotalMV   *float64 // 元
+	PE        *float64 // 市盈率（TTM，字段 39；缺失为 nil）
+	PB        *float64 // 市净率（字段 46；缺失为 nil）
 }
 
 // Snapshots 批量获取行情快照。
 //
 // 字段下标与原项目唯一解析点一致：
 // [1]名称 [3]现价 [4]昨收 [5]今开 [30]时间戳 [31]涨跌额 [32]涨跌幅
-// [33]最高 [34]最低 [37]成交额(万元) [38]换手% [44]流通市值(亿) [45]总市值(亿)
+// [33]最高 [34]最低 [37]成交额(万元) [38]换手% [39]PE(TTM) [44]流通市值(亿)
+// [45]总市值(亿) [46]PB
 func (s *Source) Snapshots(ctx context.Context, codes ...string) (map[string]Snapshot, error) {
 	raw, err := s.rawQuotes(ctx, codes...)
 	if err != nil {
@@ -237,6 +240,8 @@ func (s *Source) Snapshots(ctx context.Context, codes ...string) (map[string]Sna
 			Turnover:  fieldNum(f, 38),
 			FloatMV:   fieldNumScale(f, 44, 1e8),
 			TotalMV:   fieldNumScale(f, 45, 1e8),
+			PE:        fieldNum(f, 39),
+			PB:        fieldNum(f, 46),
 		}
 	}
 	return out, nil

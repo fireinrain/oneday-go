@@ -64,6 +64,45 @@ func TestMarketAmountDateMismatch(t *testing.T) {
 	}
 }
 
+func TestSnapshotPEAndPB(t *testing.T) {
+	fields := make([]string, 47)
+	fields[1] = "贵州茅台"
+	fields[2] = "600519"
+	fields[3] = "1512.61"
+	fields[39] = "23.01"
+	fields[46] = "6.97"
+	body := `v_sh600519="` + strings.Join(fields, "~") + `";`
+	s := testServer(t, body)
+
+	got, err := s.Snapshots(context.Background(), "600519")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn, ok := got["600519"]
+	if !ok {
+		t.Fatalf("缺少 600519: %v", got)
+	}
+	if sn.PE == nil || *sn.PE != 23.01 {
+		t.Fatalf("PE = %v, want 23.01", sn.PE)
+	}
+	if sn.PB == nil || *sn.PB != 6.97 {
+		t.Fatalf("PB = %v, want 6.97", sn.PB)
+	}
+}
+
+func TestSnapshotPEAndPBMissing(t *testing.T) {
+	body := quoteLine("600519", "20250609150001", "12345.6")
+	s := testServer(t, body)
+	got, err := s.Snapshots(context.Background(), "600519")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sn := got["600519"]
+	if sn.PE != nil || sn.PB != nil {
+		t.Fatalf("缺失字段必须为 nil: PE=%v PB=%v", sn.PE, sn.PB)
+	}
+}
+
 func TestTxSymbol(t *testing.T) {
 	cases := map[string]string{
 		"600000": "sh600000",

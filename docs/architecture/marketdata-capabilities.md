@@ -8,7 +8,7 @@
 
 | 能力 | 主来源 | 备用/降级来源 | 关键契约 | 实现 |
 |---|---|---|---|---|
-| 实时个股行情 / 批量报价 | 腾讯 `qt.gtimg.cn` | 无 | 价格单位元；成交量单位为手；带行情时间戳；字段缺失保持 null | `marketdata/tencent::Snapshots` |
+| 实时个股行情 / 批量报价 | 腾讯 `qt.gtimg.cn` | 无 | 价格单位元；成交量单位为手；带行情时间戳；字段缺失保持 null；PE(TTM)=字段 39、PB=字段 46 | `marketdata/tencent::Snapshots` |
 | 个股日 K（区间/历史） | 通达信 tdx（`injoyai/tdx` v2） | 本地 `daily_kline` 读 | 价格元；成交额元；日期 `YYYYMMDD`；前复权口径一致 | `marketdata/tdx`、`marketdata/klinefill` |
 | 可转债日 K | 腾讯 `newfqkline` | 无 | 成交额万元 → 元；涨跌幅相邻收盘补算 | `marketdata/tencent::CBKline` |
 | 指数分时 / 日 K | 腾讯 `web.ifzq.gtimg.cn` | 无 | 价格元；日期/时间字符串 | `modules/indices` |

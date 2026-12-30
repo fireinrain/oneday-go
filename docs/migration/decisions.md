@@ -495,3 +495,15 @@
   - `localAlerts` 的本地 5s 扫描保留，但非强制模式只在共享会话 `open` 时调用行情接口；`App.vue` 删除重复的交易日请求/本地时区状态逻辑。
 - **替代方案**：各页面分别手写 `setInterval` 与 visibility 判断（重复且易漏清理）；在前端维护节假日表（易过期且与后端 `trade_calendar` 不一致）；交易日状态未知时按工作日近似（节假日仍空转）；引入 Pinia 管理轮询状态（当前为单例 composable 已足够）。
 - **影响/边界**：设计记录见 `docs/architecture/frontend-polling.md`；新增 `marketSession.test.ts`（10 项）、`usePoll.test.ts`（5 项）。当前未接入美股交易所节假日历（纽约工作日时段内遇美国节假日仍会轮询），后端未收录年份的交易日仍按既有工作日近似；真实浏览器跨时段挂机验收待上线后进行。
+
+
+## D-049 K-027 修订：补齐国家队基本面 PE(TTM)/PB
+
+- **背景**：D-025 以“腾讯快照不提供 PE/PB/ROE”为由接受 `nt/sync` 只写现价与市值。2026-12-30 复核腾讯 `qt.gtimg.cn` 原始字段后确认：字段 39 为 PE(TTM)、字段 46 为 PB，原判断对 PE/PB 不成立；ROE 等财务指标确实不在实时行情快照中。
+- **选择**：
+  - `marketdata/tencent.Snapshot` 增加 `PE`/`PB`，分别解析字段 39/46；缺失或非法值保持 nil。
+  - `bootstrap/wire_modules.go` 的 `ntQuotes` 将 `snap.PE`/`snap.PB` 写入 `nationaltm.SpotQuote`。
+  - `nationaltm.syncFundamentals` 写入 `pe_ttm`、`pb`；不再把 PE(TTM) 同时写入 `pe_dyn`（避免字段语义失真），`pe_dyn` 留给后续动态 PE 数据源。
+  - 补测试：腾讯快照 PE/PB 解析及缺失为 nil；`SyncAll` 将 PE/PB 落库并可查询。
+- **替代方案**：用 `hithink` 财务指标接口一次补齐 PE/PB/ROE（依赖可选 Key，不适合作为日更默认路径）；继续接受现状（PE/PB 明明可从现有快照低成本获取，不合理）。
+- **影响/边界**：国家队持仓详情页的 PE(TTM)/PB 将从空值变为真实值；ROE、股息率、营收/净利增长、毛利率、净利率等仍需接入东财/同花顺财务指标源，K-027 保持“部分解决”；`pe_dyn` 暂为空。

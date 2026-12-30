@@ -239,6 +239,7 @@ func wireModules(in *infra) *moduleWiring {
 			for code, sn := range snaps {
 				out[code] = nationaltm.SpotQuote{
 					Price: sn.Price, TotalMV: sn.TotalMV, FloatMV: sn.FloatMV,
+					PE: sn.PE, PB: sn.PB,
 				}
 			}
 			return out, nil

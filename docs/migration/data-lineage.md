@@ -93,7 +93,7 @@
 | `nt_shareholders` | 东财 datacenter 十大股东 |
 | `nt_market_data` | 东财 / 腾讯 / akshare 日线 |
 | `nt_stock_basic` | 股票池名称 |
-| `nt_stock_fundamentals` | 行情快照（价格/市值/PE/PB 等；Go 仅价格与市值，K-027） |
+| `nt_stock_fundamentals` | 行情快照（价格/市值/PE(TTM)/PB；Go 已补齐 PE/PB，ROE 等仍未迁移，K-027） |
 | `nt_history_cost` | 持仓考古/自动回填（东财历史股东或本地披露 + `nt_market_data` 90 日 VWAP + `adjust_factor` 公司行动；v2 口径 `calc_version=2`：`total_shares` 为最新实际披露股数（万股）、`total_invest` 为名义净成本投入（万元）、`basis_date` 为成本对应报告期；`calc_version=1` 为旧 `first_buy_date` 基准口径） |
 | `nt_positions_analysis` | 分析引擎（VWAP 成本、置信度、盈亏率；按披露序列重建每期实际股数/名义净成本，剥离送转/配股被动增减，现金分红按机构类型简化税后冲减，`curr_price` 保留原始最新价；`RunAnalysis` 会自动升级旧 `nt_history_cost`/重建旧分析结果） |
 | `nt_corporate_actions` | 基线遗留表，当前 Go 代码无写入路径（国家队复权改由 `adjust_factor` 与披露仓合作计算） |
@@ -136,7 +136,7 @@
 - `market_snapshot` 由 `bootstrap/wire_modules.go` 的 `snapshotSource` 写入：用腾讯 `RawBatch` 批量抓全市场现价/市值等，经 `dataadmin.SpotRowsFromRaw` 标准化并过滤北交所后落 `market_snapshot`；`today` 补齐当日快照与财联社涨停原因（K-026）。
 - `nt_corporate_actions` 是基线遗留表，当前 Go 代码不写入；国家队复权与公司行动处理使用 `adjust_factor`。
 - 同花顺历史涨停事件、龙虎榜异动等独有原生能力仍不可得（D-018 / K-024）；盘面 changes/人气榜已改走官方 hithink。
-- 腾讯快照不提供 PE/PB/ROE 等基本面衍生字段（K-027，用户已确认接受）。
+- 腾讯快照提供 PE(TTM)（字段 39）与 PB（字段 46），Go 已写入 `nt_stock_fundamentals`；ROE、股息率、营收/净利增长、毛利率、净利率等财务衍生字段仍不提供（K-027 部分解决）。
 
 
 ## 6. 北交所 / 北证 / 新三板排除（硬性数据边界，2026-12-28）
