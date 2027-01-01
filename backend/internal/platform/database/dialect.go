@@ -21,6 +21,8 @@ type Dialect interface {
 	QuoteIdent(s string) string
 	// TableExistsQuery 返回检查表是否存在的 SQL（占位符 ? 为表名）。
 	TableExistsQuery() string
+	// ColumnExistsQuery 返回检查列是否存在的 SQL（占位符 ? 依次为表名、列名）。
+	ColumnExistsQuery() string
 	// ListTablesQuery 返回业务表清单（排除迁移表与内部表）。
 	ListTablesQuery() string
 	// Concat 生成字符串拼接表达式。
@@ -82,6 +84,10 @@ func (sqliteDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name=?`
 }
 
+func (sqliteDialect) ColumnExistsQuery() string {
+	return `SELECT COUNT(1) FROM pragma_table_info(?) WHERE name = ?`
+}
+
 func (sqliteDialect) ListTablesQuery() string {
 	return `SELECT name FROM sqlite_master WHERE type='table'
 		AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations' ORDER BY name`
@@ -122,6 +128,11 @@ func (mysqlDialect) QuoteIdent(s string) string {
 func (mysqlDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM information_schema.tables
 		WHERE table_schema = DATABASE() AND table_name = ?`
+}
+
+func (mysqlDialect) ColumnExistsQuery() string {
+	return `SELECT COUNT(1) FROM information_schema.columns
+		WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`
 }
 
 func (mysqlDialect) ListTablesQuery() string {
@@ -166,6 +177,11 @@ func (postgresDialect) QuoteIdent(s string) string {
 func (postgresDialect) TableExistsQuery() string {
 	return `SELECT COUNT(1) FROM information_schema.tables
 		WHERE table_schema = 'public' AND table_name = ?`
+}
+
+func (postgresDialect) ColumnExistsQuery() string {
+	return `SELECT COUNT(1) FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = ? AND column_name = ?`
 }
 
 func (postgresDialect) ListTablesQuery() string {

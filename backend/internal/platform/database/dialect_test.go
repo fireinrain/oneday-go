@@ -107,6 +107,11 @@ func TestDialectCapabilities(t *testing.T) {
 			t.Errorf("TableExistsQuery[%d] = %q", i, sqls[i])
 		}
 	}
+	for _, d := range []Dialect{SQLiteDialect(), MySQLDialect(), PostgresDialect()} {
+		if d.ColumnExistsQuery() == "" {
+			t.Errorf("%s: ColumnExistsQuery 为空", d.Name())
+		}
+	}
 	if !reflect.DeepEqual([]string{SQLiteDialect().BackupStrategy()}, []string{"sqlite snapshot / VACUUM INTO"}) {
 		t.Error("backup strategy")
 	}

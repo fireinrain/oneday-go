@@ -27,6 +27,7 @@
 - `0008_portfolio_corporate_action_identity.sql`：PostgreSQL 手工方言补丁——`0005` 生成的 `portfolio_corporate_action.id` 遗漏自增序列，现绑定 `portfolio_corporate_action_id_seq` 并 `setval` 兼容存量行；SQLite/MySQL 为空操作占位，保持三方言版本号一致（后续重新生成基线时可吸收该修正）。
 - `postgres/`、`mysql/`：由 `backend/scripts/gen_{pg,mysql}_schema.py` 从基线生成的方言迁移集，
   由 `MigrateDialect` 执行；除经审阅的方言修正（如 `0008`）外不要手工改生成文件，改基线后重新生成并人工核对（重点检查 PG 自增序列）。
+- **Python 共库兼容**：Python 项目先启动时可能已建出与 Go 迁移重叠的表/列，但 Go 的 `schema_migrations` 里尚无对应记录。迁移执行器在 `adoptExistingSchema` 中处理：四张问财表已存在且主表含 `question_hash` 时登记 `0003`（旧 `user_id` 结构后续由 `0007` 升级）；问财已是无 `user_id` 的全局结构时同时登记 `0007`；`nt_history_cost` 已有 `basis_date` 时只补缺失的 `calc_version`，避免重复 `ADD COLUMN`。新库与未受 Python 影响的旧库仍按原 SQL 顺序执行。
 - 连接串通过 `STOCK_DATABASE_URL` 指定（`sqlite:///...`、`postgres://...`、`mysql://...`），
   数据迁移工具见 `cmd/migrate-db`。
 

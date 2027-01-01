@@ -630,3 +630,18 @@ cd web && npm run build              vue-tsc + vite build 通过
 - ROE、股息率、营收增长、净利增长、毛利率、净利率仍需接入财务指标源；腾讯实时快照不提供。
 - `pe_dyn` 暂为空，等待动态 PE 数据源。
 - 随 `v1.0.6` 提交发布；未部署。
+
+## 2027-01-01（K-076 修订：Python 共库问财表结构兼容）
+
+### 已完成
+
+- 复现并定位启动报错：Python 最新单租户结构已移除 `wencai_favorite` / `wencai_subscription` 的 `user_id`，但 Go 的 `schema_migrations` 缺少 `0003`，重新执行建索引语句时报 `no such column: user_id`。
+- `database.MigrateDialect` 新增 `adoptExistingSchema`：问财四表已存在且主表含 `question_hash` 时登记 `0003`；两主表均无 `user_id` 时登记 `0007`；`nt_history_cost` 已存在 `basis_date` 时只补 `calc_version`。
+- `Dialect` 增加 `ColumnExistsQuery`，覆盖 SQLite / MySQL / PostgreSQL。
+- 新增回归测试：`TestMigrateSharedPythonSchema`、`TestWencaiLegacySchemaAdoptedThenUpgraded`，覆盖 Python 最新全局结构、旧 `user_id` 结构自动升级、`nt_history_cost` 部分列补齐。
+- 文档：更新 `backend/migrations/README.md`、`known-issues.md` K-076。
+
+### 验证
+
+- `go test ./...` 通过。
+- `go vet ./...`、`go build ./...` 通过。

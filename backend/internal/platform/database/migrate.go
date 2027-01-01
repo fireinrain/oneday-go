@@ -12,7 +12,19 @@ import (
 
 // baselineVersion 是原 Python 项目 schema 的快照。
 // 对已存在业务表的旧库，直接记为已应用，而不是重复执行建表。
-const baselineVersion = "0001_baseline.sql"
+const (
+	baselineVersion              = "0001_baseline.sql"
+	wencaiSubscriptionsMigration = "0003_wencai_subscriptions.sql"
+	ntHistoryCostV2Migration     = "0006_nationaltm_history_cost_v2.sql"
+	wencaiGlobalScopeMigration   = "0007_wencai_global_scope.sql"
+)
+
+var wencaiTables = []string{
+	"wencai_favorite",
+	"wencai_subscription",
+	"wencai_subscription_run",
+	"wencai_subscription_pick",
+}
 
 // Migrate 按 SQLite 方言执行迁移。
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
@@ -65,6 +77,21 @@ func MigrateDialect(ctx context.Context, db *sql.DB, fsys fs.FS, d Dialect) erro
 				}
 				continue
 			}
+		}
+
+		// Python 项目与 Go 共用 stock.db 时，Python 可能先一步建出问财四张表
+		// （旧版带 user_id，或单租户改造后不再带 user_id）。此时 0003 的
+		// CREATE INDEX ... (user_id) / 0007 的 DROP COLUMN user_id 都不能再直接执行；
+		// 表结构已经存在时按“已应用”登记，由现有数据继续供业务使用。
+		handled, err := adoptExistingSchema(ctx, db, d, name)
+		if err != nil {
+			return err
+		}
+		if handled {
+			if err := recordMigration(ctx, db, name); err != nil {
+				return err
+			}
+			continue
 		}
 
 		body, err := fs.ReadFile(fsys, name)
@@ -132,6 +159,107 @@ func tableExists(ctx context.Context, db *sql.DB, d Dialect, name string) (bool,
 		return false, fmt.Errorf("检查表 %s: %w", name, err)
 	}
 	return n > 0, nil
+}
+
+func columnExists(ctx context.Context, db *sql.DB, d Dialect, table, column string) (bool, error) {
+	var n int
+	err := db.QueryRowContext(ctx, d.ColumnExistsQuery(), table, column).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("检查列 %s.%s: %w", table, column, err)
+	}
+	return n > 0, nil
+}
+
+// adoptExistingSchema 处理 Python 与 Go 共用数据库时的“表结构已先行”场景。
+// 返回 true 表示该迁移的结构效果已经具备，调用方只需登记版本、不再执行 SQL。
+func adoptExistingSchema(ctx context.Context, db *sql.DB, d Dialect, name string) (bool, error) {
+	switch name {
+	case wencaiSubscriptionsMigration:
+		return wencaiTablesPresent(ctx, db, d)
+	case wencaiGlobalScopeMigration:
+		return wencaiGlobalSchemaPresent(ctx, db, d)
+	case ntHistoryCostV2Migration:
+		return adoptNTHistoryCostV2(ctx, db, d)
+	default:
+		return false, nil
+	}
+}
+
+// wencaiTablesPresent 判断 0003 要求的四张问财表是否已经存在。
+// Python create_all 会一次性建齐四张表，但当时 Go 的 schema_migrations 里还没有 0003。
+func wencaiTablesPresent(ctx context.Context, db *sql.DB, d Dialect) (bool, error) {
+	for _, table := range wencaiTables {
+		exists, err := tableExists(ctx, db, d, table)
+		if err != nil {
+			return false, err
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	for _, table := range []string{"wencai_favorite", "wencai_subscription"} {
+		exists, err := columnExists(ctx, db, d, table, "question_hash")
+		if err != nil {
+			return false, err
+		}
+		if !exists {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// wencaiGlobalSchemaPresent 判断问财收藏/订阅是否已经是单租户全局结构（无 user_id）。
+// 是则 0007 已由 Python 侧完成，直接登记，避免 DROP COLUMN user_id 报错。
+func wencaiGlobalSchemaPresent(ctx context.Context, db *sql.DB, d Dialect) (bool, error) {
+	ok, err := wencaiTablesPresent(ctx, db, d)
+	if err != nil || !ok {
+		return false, err
+	}
+	for _, table := range []string{"wencai_favorite", "wencai_subscription"} {
+		hasUserID, err := columnExists(ctx, db, d, table, "user_id")
+		if err != nil {
+			return false, err
+		}
+		if hasUserID {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// adoptNTHistoryCostV2 处理 0006 的部分结构已由 Python 建好的情况：
+// Python 新库已带 basis_date，Go 只需补 calc_version。两列都缺失时仍走原迁移 SQL。
+func adoptNTHistoryCostV2(ctx context.Context, db *sql.DB, d Dialect) (bool, error) {
+	exists, err := tableExists(ctx, db, d, "nt_history_cost")
+	if err != nil || !exists {
+		return false, err
+	}
+	hasBasis, err := columnExists(ctx, db, d, "nt_history_cost", "basis_date")
+	if err != nil {
+		return false, err
+	}
+	hasCalcVersion, err := columnExists(ctx, db, d, "nt_history_cost", "calc_version")
+	if err != nil {
+		return false, err
+	}
+	if !hasBasis && !hasCalcVersion {
+		return false, nil
+	}
+	table := d.QuoteIdent("nt_history_cost")
+	if !hasBasis {
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s VARCHAR(16)", table, d.QuoteIdent("basis_date"))
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return false, fmt.Errorf("补齐 nt_history_cost.basis_date: %w", err)
+		}
+	}
+	if !hasCalcVersion {
+		stmt := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s INTEGER NOT NULL DEFAULT 1", table, d.QuoteIdent("calc_version"))
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			return false, fmt.Errorf("补齐 nt_history_cost.calc_version: %w", err)
+		}
+	}
+	return true, nil
 }
 
 // splitStatements 按分号拆分 SQL，跳过字符串、标识符与 -- 行注释。
